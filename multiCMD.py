@@ -2571,9 +2571,9 @@ def _validate_sudo():
 	In the terminal's foreground sudo can ask for a password, and what it then remembers for the terminal is what the
 	commands ( sudo -n, in process groups of their own, same session ) run on. In a background process group it could only
 	stop ( or loop, with SIGTTIN ignored ), so there it runs as sudo -n -v, which asks nothing, and its refusal ( stderr )
-	goes nowhere: written to the terminal from a background group it stops sudo for good under `stty tostop` ( SIGTTOU ),
-	and this call would wait for ever. Each command reports its own refusal on its own pipes. With no terminal it runs as
-	it always has ( an askpass helper, a sign-in with no question ).
+	goes nowhere: written to the terminal from a background group under `stty tostop` it stops the whole group ( SIGTTOU )
+	until someone brings it to the foreground, and this call waits. Each command reports its own refusal on its own pipes.
+	With no terminal it runs as it always has ( an askpass helper, a sign-in with no question ).
 	'''
 	try:
 		if _terminal() is False:

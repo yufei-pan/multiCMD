@@ -75,8 +75,8 @@ def test_no_sudo_asks_nothing_of_the_terminal(monkeypatch):
 	assert used is False and tasks[0].command == ['id']
 
 
-# the background one writes its refusal nowhere ( stderr to /dev/null ): to the terminal, under `stty tostop`, it stops sudo for
-# good; the others keep sudo's own stderr, which is what an operator reads of a failed sign-in
+# the background one writes its refusal nowhere ( stderr to /dev/null ): to the terminal, under `stty tostop`, it stops the
+# process group; the others keep sudo's own stderr, which is what an operator reads of a failed sign-in
 @pytest.mark.parametrize('where, argv, kwargs', [(None, ['/usr/bin/sudo', '-v'], {}), (True, ['/usr/bin/sudo', '-v'], {}),
 	(False, ['/usr/bin/sudo', '-n', '-v'], {'stderr': subprocess.DEVNULL})])
 def test_sudo_v_asks_only_in_the_terminals_foreground(monkeypatch, where, argv, kwargs):
@@ -178,7 +178,7 @@ def test_terminal_on_a_real_pty(kind, expected):
 
 
 # a program using the library, with `stty tostop` on its terminal and nothing remembered by sudo: sudo's refusal, written to the
-# terminal from a background process group, stopped it ( SIGTTOU ) and the call waited for ever. The stand-in sudo refuses
+# terminal from a background process group, stopped the group ( SIGTTOU ) and the call waited. The stand-in sudo refuses
 # as sudo does, on stderr. The probe is the terminal's session leader ( in its foreground ); the background run forks a child
 # into a process group of its own, which makes the call and exits 0 when the refusal came back as the command's own
 # stderr. LIMIT: the call takes milliseconds, so a regression waits the whole of it, 10 s, and the stopped group is killed
