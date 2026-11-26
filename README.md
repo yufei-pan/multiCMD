@@ -544,20 +544,22 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 
 ## Upgrading to 1.71 from 1.70
 
-- Nothing needs doing with a password sudo, NOPASSWD rules, or no terminal (cron, `ssh` without `-t`): those run as
-  before.
-- Fix: with `--sudo` / `use_sudo`, a command whose sudo wants a password at that moment (`timestamp_timeout=0`, or the
-  remembered password ran out mid-run) fails at once with `sudo: a password is required` (1.70 stopped at sudo's prompt
-  until a Ctrl-C, showed a password typed there on the screen, or with `mcmd` failed after a counted failed login). On a
-  terminal each command runs as `sudo -n`; `Task.command` and `--dry-run` show the `-n`.
-- Fix: `sudo -v` asks only where `mcmd` (or the program using multiCMD) is in its terminal's foreground. In a background
-  job (`mcmd --sudo ... &`) or under another `mcmd` it runs as `sudo -n -v`, so a run with nothing remembered fails at
-  once (1.70: sudo's prompt printed thousands of times a second, or a sudo using a whole CPU, until a Ctrl-C). Run it in
-  the foreground, or `sudo -v` first.
+- Nothing needs doing for a run in the foreground of a terminal whose sudo remembers the password between commands (the
+  default), for NOPASSWD rules, or with no terminal (cron, `ssh` without `-t`): those run as before.
+- Fix: with `--sudo` / `use_sudo` on a terminal each command runs as `sudo -n`, so one that sudo would ask a password for
+  at that moment (`timestamp_timeout=0`, or the remembered password ran out mid-run) fails at once with
+  `sudo: a password is required`. 1.70 waited at sudo's prompt until a Ctrl-C (a password typed there showed on the
+  screen), or under `mcmd` printed the prompt over and over, or failed after a failed login that pam_faillock counted.
+  `Task.command` and `--dry-run` show the `-n`.
+- Fix: `sudo -v` asks for the password only where multiCMD is in its terminal's foreground. In a background job
+  (`mcmd --sudo ... &`) or under another `mcmd` it runs as `sudo -n -v` and asks nothing, so a run with nothing
+  remembered fails at once (1.70 hung there, and a password typed at the prompt went to the shell). Run `sudo -v` first,
+  or run in the foreground.
 - Changed: on a terminal, a sudo that signs in with no question (an ssh agent through pam_ssh_agent_auth, Kerberos) and
   remembers nothing at that moment is refused where 1.70 ran the command: with `timestamp_timeout=0`, once the remembered
-  sign-in ran out mid-run, and in the background or under another `mcmd`. Give the commands NOPASSWD, or set
-  `Defaults noninteractive_auth` (sudo 1.9.10 and later).
+  sign-in ran out mid-run, and in the background or under another `mcmd` when no `sudo -v` ran first. Give the commands
+  NOPASSWD. `Defaults noninteractive_auth` (sudo 1.9.10 and later) lets `sudo -n` sign in with no question, but then
+  pam_faillock counts each refusal of a password sudo as a failed login.
 
 ## Upgrading to 1.70 from 1.69
 
