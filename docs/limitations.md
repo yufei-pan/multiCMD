@@ -377,10 +377,10 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-11-23, chief's decision (C207), not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
 
-### `use_sudo` stops at sudo's password prompt and the run waits until a Ctrl-C
-- Kind: deferred (1.71)
-- What the operator sees: a run with `use_sudo` (or `set_sudo(True)`) whose sudo wants a password at that moment (nothing remembered: `timestamp_timeout=0`, or a timeout run out) and that has a terminal: the sudo multiCMD starts, in a process group of its own with stdin from /dev/null, tries to read the password from the terminal and is stopped (state T), with or without a prompt shown, and the run waits until a Ctrl-C. Measured on 1.69 with sudo 1.9.16 by statbtrfs 0.46's build, which fixed its own calls; 1.70 the same.
-- Why: found while building statbtrfs 0.46 (2026-11-23); not a hold for 1.70, which does not touch the sudo path.
-- Plan (1.71): add `-n` to the sudo multiCMD prefixes where the process has a controlling terminal (`/dev/tty` opens), so a sudo that would ask fails at once with its own message, and keep the foreground `sudo -v` as the place that asks. Without a terminal keep plain `sudo`: `-n` there refuses a sudo that signs in with no question (an ssh agent, Kerberos), and statbtrfs 0.46's reviews found that plain `sudo` with no terminal counts each refused command as a failed login in pam_faillock: weigh both, as statbtrfs 0.46 and 0.47 do, and measure.
-- Revisit when: 1.71.
-- Noted: 2026-11-23, the main session (from statbtrfs 0.46's build and reviews); a deferral, not asked.
+### With no terminal, a password sudo counts each refused command as a failed login
+- Kind: deferred (1.72)
+- What the operator sees: a run with `use_sudo` (or `mcmd --sudo`) and no terminal (cron, `ssh` without `-t`, mssh), for a user whose sudo wants a password and remembers nothing: `sudo -v` and every command fail at once ("a terminal is required to read the password", on sudo 1.8.23 "no tty present and no askpass program specified"), and where pam_faillock is on, each counts as a failed login: one call of three commands locks the account at `deny=3` (measured on sudo 1.9.16 and 1.8.23: 3 and 4 records). The same in 1.70 and 1.71.
+- Why: found measuring 1.71, which keeps plain sudo with no terminal: `sudo -n` there would refuse a sudo that signs in with no question (an ssh agent, Kerberos) or asks an askpass helper.
+- Plan (1.72): with no terminal let `sudo -v`'s exit decide: when it fails, run the commands as `sudo -n` (one counted failure per call, and a NOPASSWD rule still runs); when it succeeds, plain sudo as now. Measure with an askpass helper, NOPASSWD for some commands only (`sudo -v` wants a password there by default), and `timestamp_timeout=0`.
+- Revisit when: 1.72.
+- Noted: 2026-11-25, the 1.71 build (a deferral, not asked).
