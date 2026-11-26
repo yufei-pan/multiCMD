@@ -137,8 +137,9 @@ def test_terminal_is_none_off_posix(monkeypatch):
 	assert multiCMD._terminal() is None
 
 
-# a session leader that takes the pty as its controlling terminal ( TIOCSCTTY ) is in its foreground; a child it moves to
-# a process group of its own is not; and the same helper with no controlling terminal has none
+# a session leader that takes the pty as its controlling terminal ( TIOCSCTTY ) is in its foreground, and so is a child
+# left in its process group; a child moved to a process group of its own is not; and with no controlling terminal there
+# is none
 _TERMINAL_PROBE = r'''
 import fcntl, os, sys, termios
 sys.path.insert(0, sys.argv[1])
@@ -146,17 +147,20 @@ import multiCMD
 if sys.argv[2] == 'tty':
 	fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 print('leader', multiCMD._terminal(), flush=True)
-pid = os.fork()
-if pid == 0:
-	os.setpgid(0, 0)
-	print('own group', multiCMD._terminal(), flush=True)
-	os._exit(0)
-os.waitpid(pid, 0)
+for name in ('same group', 'own group'):
+	pid = os.fork()
+	if pid == 0:
+		if name == 'own group':
+			os.setpgid(0, 0)
+		print(name, multiCMD._terminal(), flush=True)
+		os._exit(0)
+	os.waitpid(pid, 0)
 '''
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='a controlling terminal is POSIX only')
-@pytest.mark.parametrize('kind, expected', [('tty', 'leader True\nown group False\n'), ('none', 'leader None\nown group None\n')])
+@pytest.mark.parametrize('kind, expected', [('tty', 'leader True\nsame group True\nown group False\n'),
+	('none', 'leader None\nsame group None\nown group None\n')])
 def test_terminal_on_a_real_pty(kind, expected):
 	import pty
 	master, slave = pty.openpty()
