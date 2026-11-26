@@ -1,4 +1,5 @@
 import os
+import select
 import subprocess
 import sys
 
@@ -74,15 +75,17 @@ def test_no_sudo_asks_nothing_of_the_terminal(monkeypatch):
 	assert used is False and tasks[0].command == ['id']
 
 
-@pytest.mark.parametrize('where, argv', [(None, ['/usr/bin/sudo', '-v']), (True, ['/usr/bin/sudo', '-v']),
-	(False, ['/usr/bin/sudo', '-n', '-v'])])
-def test_sudo_v_asks_only_in_the_terminals_foreground(monkeypatch, where, argv):
+# the background one writes its refusal nowhere ( stderr to /dev/null ): to the terminal, under `stty tostop`, it stops sudo for
+# good; the others keep sudo's own stderr, which is what an operator reads of a failed sign-in
+@pytest.mark.parametrize('where, argv, kwargs', [(None, ['/usr/bin/sudo', '-v'], {}), (True, ['/usr/bin/sudo', '-v'], {}),
+	(False, ['/usr/bin/sudo', '-n', '-v'], {'stderr': subprocess.DEVNULL})])
+def test_sudo_v_asks_only_in_the_terminals_foreground(monkeypatch, where, argv, kwargs):
 	calls = []
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
 	monkeypatch.setattr(multiCMD, '_terminal', lambda: where)
 	monkeypatch.setattr(multiCMD.subprocess, 'run', lambda *args, **kwargs: calls.append((args, kwargs)))
 	multiCMD._validate_sudo()
-	assert calls == [((argv,), {})]
+	assert calls == [((argv,), kwargs)]
 
 
 def test_dry_run_shows_sudo_n_on_a_terminal(monkeypatch, capsys):
@@ -172,3 +175,71 @@ def test_terminal_on_a_real_pty(kind, expected):
 		os.close(slave)
 	assert proc.stderr == ''
 	assert proc.stdout == expected
+
+
+# a program using the library, with `stty tostop` on its terminal and nothing remembered by sudo: sudo's refusal, written to the
+# terminal from a background process group, stopped it ( SIGTTOU ) and the call waited for ever. The stand-in sudo refuses
+# as sudo does, on stderr. The probe is the terminal's session leader ( in its foreground ); the background run forks a child
+# into a process group of its own, which makes the call and exits 0 when the refusal came back as the command's own
+# stderr. LIMIT: the call takes milliseconds, so a regression waits the whole of it, 10 s, and the stopped group is killed
+_TOSTOP_PROBE = r'''
+import fcntl, os, signal, sys, termios, time
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+multiCMD.SUDO_PATH = sys.argv[3]
+LIMIT = 10
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+def call():
+	task = multiCMD.run_command(['id'], quiet=True, use_sudo=True, return_object=True)
+	return 0 if (task.returncode, task.stderr) == (1, ['sudo: a password is required']) else 3
+
+if sys.argv[2] == 'foreground':
+	print('foreground', call(), flush=True)
+	sys.exit(0)
+pid = os.fork()
+if pid == 0:
+	os.setpgid(0, 0)
+	os._exit(call())
+deadline = time.monotonic() + LIMIT
+while time.monotonic() < deadline:
+	done, status = os.waitpid(pid, os.WNOHANG)
+	if done:
+		print('background', os.WEXITSTATUS(status) if os.WIFEXITED(status) else 'signal %d' % os.WTERMSIG(status), flush=True)
+		sys.exit(0)
+	time.sleep(0.02)
+os.killpg(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+print('background hung', flush=True)
+'''
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='a controlling terminal is POSIX only')
+@pytest.mark.parametrize('where', ['foreground', 'background'])
+def test_sudo_validation_does_not_stop_on_a_tostop_terminal(tmp_path, where):
+	import pty
+	import termios
+	sudo = tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\necho "sudo: a password is required" >&2\nexit 1\n')
+	sudo.chmod(0o755)
+	master, slave = pty.openpty()
+	try:
+		attrs = termios.tcgetattr(slave)
+		attrs[3] |= termios.TOSTOP
+		termios.tcsetattr(slave, termios.TCSANOW, attrs)
+		proc = subprocess.run([sys.executable, '-c', _TOSTOP_PROBE, str(PACKAGE_ROOT), where, str(sudo)], stdin=slave,
+			stdout=subprocess.PIPE, stderr=slave, start_new_session=True, universal_newlines=True, timeout=60)
+		# what the probe wrote to its terminal ( a traceback, sudo's refusal ), for a failure's message
+		shown = b''
+		while select.select([master], [], [], 0)[0]:
+			try:
+				data = os.read(master, 4096)
+			except OSError:
+				break
+			if not data:
+				break
+			shown += data
+	finally:
+		os.close(master)
+		os.close(slave)
+	assert proc.stdout == where + ' 0\n', shown

@@ -770,7 +770,9 @@ def _terminal():
 	except OSError:return False
 	finally:os.close(fd)
 def _validate_sudo():
-	try:subprocess.run([SUDO_PATH,'-n','-v']if _terminal()is False else[SUDO_PATH,'-v'])
+	try:
+		if _terminal()is False:subprocess.run([SUDO_PATH,'-n','-v'],stderr=subprocess.DEVNULL)
+		else:subprocess.run([SUDO_PATH,'-v'])
 	except OSError as e:_write_error(f"sudo validation failed: {e}")
 def __format_command(command,expand=False,shell=False,variables=None):
 	if variables is None:variables={}

@@ -2570,11 +2570,16 @@ def _validate_sudo():
 	Validate sudo access before running sudo commands ( internal )
 	In the terminal's foreground sudo can ask for a password, and what it then remembers for the terminal is what the
 	commands ( sudo -n, in process groups of their own, same session ) run on. In a background process group it could only
-	stop ( or loop, with SIGTTIN ignored ), so there it runs as sudo -n -v, which asks nothing. With no terminal it runs as
+	stop ( or loop, with SIGTTIN ignored ), so there it runs as sudo -n -v, which asks nothing, and its refusal ( stderr )
+	goes nowhere: written to the terminal from a background group it stops sudo for good under `stty tostop` ( SIGTTOU ),
+	and this call would wait for ever. Each command reports its own refusal on its own pipes. With no terminal it runs as
 	it always has ( an askpass helper, a sign-in with no question ).
 	'''
 	try:
-		subprocess.run([SUDO_PATH, '-n', '-v'] if _terminal() is False else [SUDO_PATH, '-v'])
+		if _terminal() is False:
+			subprocess.run([SUDO_PATH, '-n', '-v'], stderr=subprocess.DEVNULL)
+		else:
+			subprocess.run([SUDO_PATH, '-v'])
 	except OSError as e:
 		_write_error(f'sudo validation failed: {e}')
 
