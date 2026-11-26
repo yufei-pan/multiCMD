@@ -16,6 +16,8 @@ def test_quiet_dry_run_prints_nothing(capsys):
 
 def test_dry_run_skips_sudo_validation(monkeypatch, capsys):
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	# ( no terminal: with one the prefix is sudo -n, see test_sudo.py )
+	monkeypatch.setattr(multiCMD, '_terminal', lambda: None)
 	def fail():
 		raise AssertionError('sudo -v must not run in a dry run')
 	monkeypatch.setattr(multiCMD, '_validate_sudo', fail)

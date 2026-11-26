@@ -29,9 +29,9 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.70'
+version = '1.71'
 __version__ = version
-COMMIT_DATE = '2026-11-23'
+COMMIT_DATE = '2026-11-25'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one set operation and each snapshot one set.copy(), as for _live_procs below
 __running_threads = set()
@@ -59,7 +59,7 @@ _HAS_PROCESS_GROUP = sys.version_info >= (3, 11)
 # duplicated, writing a caller's open file twice. On 3.7 - 3.10 preexec_fn runs the at-fork hooks, Python code in the
 # parent: a Ctrl-C at the start of logging's _releaseLock can leave its lock held, and every later command started on
 # another thread hangs on it.
-# Not a new session ( setsid ) either: that would hide the terminal from sudo.
+# Not a new session ( setsid ) either: that would hide the terminal from sudo, and with it what sudo -v remembered for it.
 # It runs in this process's own environment ( so it starts wherever this Python does, LD_LIBRARY_PATH and the
 # like included ). It runs the command only once the caller has it registered: its second argument is the read end of a
 # pipe ( passed to it alone ) on which the caller writes one byte then ( see _popen ). A caller interrupted inside Popen
@@ -1262,7 +1262,7 @@ def set_sudo(use_sudo):
 	Set whether to use sudo for commands
 
 	@params:
-		use_sudo: Whether to use sudo
+		use_sudo: Whether to use sudo ( on a terminal the commands run as sudo -n: see run_commands )
 
 	@returns:
 		None
@@ -2522,7 +2522,12 @@ def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, ext
 	for command in commands:
 		formatedCommands.extend(__format_command(command,expand=parse,shell=shell,variables=variables))
 	if use_sudo:
-		formatedCommands = [[SUDO_PATH] + command for command in formatedCommands]
+		# a command has a process group of its own, never the terminal's foreground: a sudo there that asks for a password
+		# stops for good, or with SIGTTIN ignored ( as mcmd ignores it ) loops. So with a terminal it runs as sudo -n, which
+		# fails at once instead ( _validate_sudo asks first, where it can ). With no terminal plain sudo cannot stop: it fails
+		# by itself, asks an askpass helper, or signs in with no question ( an ssh agent, Kerberos ), which -n would refuse
+		sudo = [SUDO_PATH] if _terminal() is None else [SUDO_PATH, '-n']
+		formatedCommands = [sudo + command for command in formatedCommands]
 	env = _check_env(env, 'env', drop_empty=True)
 	extra_env = _check_env(extra_env, 'extra_env', allow_none=True)
 	pass_fds = _check_pass_fds(pass_fds)
@@ -2540,14 +2545,36 @@ def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, ext
 		task._unread = unread
 	return tasks, bool(use_sudo)
 
+def _terminal():
+	'''
+	Where this process stands with its controlling terminal ( internal ): None with none ( /dev/tty does not open: cron,
+	ssh without -t, a session of its own; and off POSIX ), True in its foreground process group, False in a background
+	one ( a job started with &, a program run by another multiCMD ), or when the terminal cannot say ( False: sudo could
+	still stop on it )
+	'''
+	if not _IS_POSIX:
+		return None
+	try:
+		fd = os.open('/dev/tty', os.O_RDWR | os.O_NOCTTY)
+	except OSError:
+		return None
+	try:
+		return os.tcgetpgrp(fd) == os.getpgrp()
+	except OSError:
+		return False
+	finally:
+		os.close(fd)
+
 def _validate_sudo():
 	'''
 	Validate sudo access before running sudo commands ( internal )
-	It runs in the foreground on the terminal, so sudo can ask for a password and cache the
-	per-terminal ticket that the commands ( in process groups of their own, same session ) then use.
+	In the terminal's foreground sudo can ask for a password, and what it then remembers for the terminal is what the
+	commands ( sudo -n, in process groups of their own, same session ) run on. In a background process group it could only
+	stop ( or loop, with SIGTTIN ignored ), so there it runs as sudo -n -v, which asks nothing. With no terminal it runs as
+	it always has ( an askpass helper, a sign-in with no question ).
 	'''
 	try:
-		subprocess.run([SUDO_PATH, '-v'])
+		subprocess.run([SUDO_PATH, '-n', '-v'] if _terminal() is False else [SUDO_PATH, '-v'])
 	except OSError as e:
 		_write_error(f'sudo validation failed: {e}')
 
@@ -2737,7 +2764,8 @@ def run_command(command, timeout=0,max_threads=1,quiet=False,dry_run=False,with_
 		return_object: Whether to return the Task object
 		wait_for_return: Whether to wait for the return of the command
 		sem: The semaphore to use for threading
-		use_sudo: Whether to use sudo for commands
+		use_sudo: Whether to use sudo for commands. On a terminal each runs as sudo -n, so one that sudo would ask a password
+			for fails at once ( 'sudo: a password is required' ); sudo -v asks for it first, in the terminal's foreground only
 		raise_error: Whether to raise an error if the command fails
 		prefix: Whether to prefix output lines with [#] when commands run at once ( never for one command )
 		color: Whether to color output lines ( None: when commands run at once on a terminal without NO_COLOR )
@@ -2793,7 +2821,8 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		parse: Whether to parse ranged input
 		wait_for_return: Whether to wait for the return of the commands
 		sem: The semaphore to use for threading
-		use_sudo: Whether to use sudo for commands
+		use_sudo: Whether to use sudo for commands. On a terminal each runs as sudo -n, so one that sudo would ask a password
+			for fails at once ( 'sudo: a password is required' ); sudo -v asks for it first, in the terminal's foreground only
 		raise_error: Whether to raise an error if the command fails
 		prefix: Whether to prefix output lines with [#], the command's 1-based position, when commands run at once
 		color: Whether to color output lines per command ( None: when commands run at once on a terminal without NO_COLOR )
@@ -3187,7 +3216,7 @@ def _run_cli():
 	parser.add_argument('-p','--parse', action='store_true',help='Parse ranged input and expand them into multiple commands')
 	parser.add_argument('-t','--timeout', metavar='SECONDS', type=float, default=0,help='kill a command after SECONDS with no output at all ( 0 = never, the default )')
 	parser.add_argument('-m','--max_threads', metavar='max_threads', type=int, default=1,help='maximum number of commands to run at once ( 0 = all )')
-	parser.add_argument('--sudo', action='store_true',help='use sudo for commands')
+	parser.add_argument('--sudo', action='store_true',help='use sudo for commands ( sudo -v asks first; on a terminal they run as sudo -n )')
 	parser.add_argument('-q','--quiet', action='store_true',help='quiet mode: hide command output ( the summary still shows )')
 	parser.add_argument('-n','--dry-run', action='store_true',help='print each command, quoted, instead of running it')
 	parser.add_argument('--shell', action='store_true',help='run each command through /bin/sh -c ( pipes, ;, > and globs work )')
