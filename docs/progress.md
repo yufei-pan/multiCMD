@@ -11,7 +11,7 @@ State at 2026-11-23: v1.70 is the latest release (the merge of feat/170, 6325711
 ## Open work
 
 ### multiCMD 1.71 (no written plan yet: the entry of kind "deferred (1.71)" in docs/limitations.md)
-- **`use_sudo` hangs when sudo wants a password:** the sudo multiCMD starts in its own process group, with stdin from /dev/null, stops at the password prompt and the run waits until a Ctrl-C (measured on 1.69 with sudo 1.9.16 by statbtrfs 0.46's build, which fixed its own calls with `sudo -n`). Plan to check: prefix `sudo -n` in `_build_tasks`, keeping the foreground `sudo -v` as the place that asks. State: not started. From: statbtrfs 0.46's build (2026-11-23), a deferral, not asked.
+- **`use_sudo` hangs when sudo wants a password:** the sudo multiCMD starts in its own process group, with stdin from /dev/null, stops at the password prompt and the run waits until a Ctrl-C (measured on 1.69 with sudo 1.9.16 by statbtrfs 0.46's build, which fixed its own calls with `sudo -n`). Plan to check: prefix `sudo -n` in `_build_tasks`, keeping the foreground `sudo -v` as the place that asks. State: building (b171, 2026-11-25, on feat/171 from main 3b379d4): the plan's route, or one that loses the trade statbtrfs 0.46 met if a run shows one (`sudo -S` with stdin from /dev/null is measured first); what stays is the same kind of case as statbtrfs's question Q1, so one answer can settle both. From: statbtrfs 0.46's build (2026-11-23), a deferral, not asked.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
