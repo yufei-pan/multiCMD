@@ -553,8 +553,8 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
   `Task.command` and `--dry-run` show the `-n`.
 - Fix: `sudo -v` asks for the password only where multiCMD is in its terminal's foreground. In a background job
   (`mcmd --sudo ... &`) or under another `mcmd` it runs as `sudo -n -v` and asks nothing, so a run with nothing
-  remembered fails at once (1.70 hung there, and a password typed at the prompt went to the shell). Run `sudo -v` first,
-  or run in the foreground.
+  remembered fails at once. 1.70 hung there (a program using the library as a background job stopped until `fg`), and a
+  password typed at the prompt went to the shell. Run `sudo -v` first, or run in the foreground.
 - Changed: on a terminal, a sudo that signs in with no question (an ssh agent through pam_ssh_agent_auth, Kerberos) and
   remembers nothing at that moment is refused where 1.70 ran the command: with `timestamp_timeout=0`, once the remembered
   sign-in ran out mid-run, and in the background or under another `mcmd` when no `sudo -v` ran first. Give the commands
