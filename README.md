@@ -417,9 +417,11 @@ default, in the API and on the command line) disables it.
 
 Every command runs in a process group of its own, so a timeout, `stop()` or Ctrl-C reaches the
 whole process tree, not just the first process. On Python 3.11+ this uses `Popen(process_group=0)`;
-older Pythons start the command through a tiny exec wrapper. A command that reads the terminal (a
-password prompt, for example) fails at once instead of hanging: multiCMD blocks SIGTTIN/SIGTTOU for
-it, and `mcmd` also ignores them, which every command inherits through any shell.
+older Pythons start the command through a tiny exec wrapper. A command that reads the terminal fails
+at once instead of hanging: multiCMD blocks SIGTTIN/SIGTTOU for it, and `mcmd` also ignores them,
+which every command inherits through any shell. A `sudo` of your own inside a command is the
+exception: it stops, or under `mcmd` prints its prompt over and over, until a Ctrl-C. Use `--sudo` /
+`use_sudo`, or run `sudo -v` first.
 
 Signals sent to your program's group do not reach the commands, so multiCMD stops them itself. One
 Ctrl-C (or a SIGTERM handler's `sys.exit()`) in a call waiting on the main thread, `join_threads()`
@@ -552,14 +554,14 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
   screen), or under `mcmd` printed the prompt over and over, or failed after a failed login that pam_faillock counted.
   `Task.command` and `--dry-run` show the `-n`.
 - Fix: `sudo -v` asks for the password only where multiCMD is in its terminal's foreground. In a background job
-  (`mcmd --sudo ... &`) or under another `mcmd` it runs as `sudo -n -v` and asks nothing, so a run with nothing
+  (`mcmd --sudo ... &`), under another `mcmd`, or under a script's `timeout` (without `--foreground`) it runs as `sudo -n -v` and asks nothing, so a run with nothing
   remembered fails at once. 1.70 hung there (a program using the library as a background job stopped until `fg`), and a
   password typed at the prompt went to the shell. Run `sudo -v` first, or run in the foreground.
 - Changed: on a terminal, a sudo that signs in with no question (an ssh agent through pam_ssh_agent_auth, Kerberos) and
   remembers nothing at that moment is refused where 1.70 ran the command: with `timestamp_timeout=0`, once the remembered
   sign-in ran out mid-run, and in the background or under another `mcmd` when no `sudo -v` ran first. Give the commands
   NOPASSWD. `Defaults noninteractive_auth` (sudo 1.9.10 and later) lets `sudo -n` sign in with no question, but then
-  pam_faillock counts each refusal of a password sudo as a failed login.
+  pam_faillock counts each refusal of a password sudo as a failed login; sudo 1.9.9 (Ubuntu 22.04) does both by default.
 
 ## Upgrading to 1.70 from 1.69
 
