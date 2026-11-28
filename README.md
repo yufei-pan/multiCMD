@@ -546,6 +546,8 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 ```
 
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
+`scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
+prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
 ## Upgrading to 1.72 from 1.71
 
