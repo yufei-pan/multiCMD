@@ -64,8 +64,8 @@ options:
                         = never, the default )
   -m, --max_threads max_threads
                         maximum number of commands to run at once ( 0 = all )
-  --sudo                use sudo for commands ( sudo -v asks first; on a
-                        terminal they run as sudo -n )
+  --sudo                use sudo for commands ( sudo -v asks first; they run
+                        as sudo -n on a terminal, or where sudo -v failed )
   -q, --quiet           quiet mode: hide command output ( the summary still
                         shows )
   -n, --dry-run         print each command, quoted, instead of running it
@@ -132,7 +132,9 @@ mcmd --sudo "systemctl restart myservice"
 `sudo -v` asks for the password first, on the terminal, when `mcmd` runs in its foreground. Each command then runs as
 `sudo -n` wherever there is a terminal, so one that sudo would still ask a password for (`timestamp_timeout=0`, a
 remembered password that ran out mid-run, a run in the background) fails at once with `sudo: a password is required`
-instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) it runs as plain `sudo`.
+instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) `sudo -v` decides: where it
+signs in (NOPASSWD, an askpass helper, a sign-in with no question) the commands run as plain `sudo`; where it fails, as
+`sudo -n`, so pam_faillock counts one failed login per run, not one per command (sudo 1.9.9 still counts each).
 
 Preview what a range expands to without running anything:
 
@@ -400,7 +402,8 @@ multiCMD.run_command(["id"], use_sudo=True)
 
 If `sudo` is not on `PATH`, or you are already root, the request is ignored with
 a warning instead of failing. On a terminal the commands run as `sudo -n`, after a `sudo -v` that asks for the password
-in the terminal's foreground (as for `mcmd --sudo` above).
+in the terminal's foreground; with no terminal `sudo -v` decides between plain `sudo` and `sudo -n` (as for `mcmd --sudo`
+above).
 
 ## Timeout semantics
 
@@ -543,6 +546,18 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 ```
 
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
+
+## Upgrading to 1.72 from 1.71
+
+- Nothing needs doing. Runs on a terminal, and runs whose `sudo -v` signs in (NOPASSWD for all, an askpass helper, a
+  sign-in with no question), are unchanged.
+- Fix: with no terminal (cron, `ssh` without `-t`, mssh), where `sudo -v` fails (a password sudo with nothing remembered),
+  each command runs as `sudo -n`, so pam_faillock counts one failed login per run, `sudo -v`'s. 1.71 counted each command
+  too: a run of three locked the account at `deny=3` (4 records on sudo 1.8.23, 3 on 1.9.5 and 1.9.16). A NOPASSWD rule
+  for some commands still runs them. On sudo 1.9.9 (Ubuntu 22.04), which runs PAM for `sudo -n`, each still counts.
+- Changed: there `Task.command` and the summary show `sudo -n`, and a refused command says `sudo: a password is required`
+  (1.71: `a terminal is required to read the password ...`; on sudo 1.8.23 `no tty present and no askpass program
+  specified`). `--dry-run` with no terminal shows plain `sudo`: `sudo -v` does not run in a dry run.
 
 ## Upgrading to 1.71 from 1.70
 
