@@ -828,7 +828,7 @@ class AsyncExecutor:
 			extra_env = self.extra_env
 		if pass_fds is ...:
 			pass_fds = self.pass_fds
-		taskObjects, use_sudo = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
+		taskObjects, _ = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 			dry_run=dry_run)
 		if not sem:
 			sem = threading.Semaphore(max_threads if max_threads >= 1 else max(len(taskObjects), 1))
@@ -2864,7 +2864,7 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		list: The output of the commands ( list[None] | list[int] | list[list[str]] | list[Task] | None )
 	'''
 	# initialize the tasks
-	tasks, use_sudo = _build_tasks(commands, parse=parse, use_sudo=use_sudo, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
+	tasks, _ = _build_tasks(commands, parse=parse, use_sudo=use_sudo, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 		dry_run=dry_run)
 	# run the tasks with max_threads. if max_threads is 0, use the number of commands
 	if max_threads < 1:
