@@ -142,9 +142,8 @@ def test_sudo_validation_runs_in_the_foreground(monkeypatch):
 	calls = []
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
 	# ( in the terminal's foreground: elsewhere see test_sudo.py )
-	monkeypatch.setattr(multiCMD, '_terminal', lambda: True)
-	monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: calls.append((args, kwargs)))
-	multiCMD._validate_sudo()
+	monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: calls.append((args, kwargs)) or subprocess.CompletedProcess(args[0], 0))
+	assert multiCMD._validate_sudo(True) is True
 	assert calls == [((['/usr/bin/sudo', '-v'],), {})]
 
 
