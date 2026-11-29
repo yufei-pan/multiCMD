@@ -181,7 +181,7 @@ class AsyncExecutor:
 	def __len__(self):return len(self.tasks)
 	def __bool__(self):return bool(self.tasks)
 	@property
-	def runningThreads(self):self._reap();return list(self._threads.copy())
+	def runningThreads(self):self._reap();return[thread for thread in self._threads.copy()if not thread.done.is_set()]
 	def _reap(self):
 		while True:
 			try:thread,task=self._finished.popleft()
