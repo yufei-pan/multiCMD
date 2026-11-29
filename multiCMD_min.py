@@ -213,8 +213,8 @@ class AsyncExecutor:
 		if env is...:env=self.env
 		if extra_env is...:extra_env=self.extra_env
 		if pass_fds is...:pass_fds=self.pass_fds
-		taskObjects,_=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
-		if not sem:sem=threading.Semaphore(max_threads if max_threads>=1 else max(len(taskObjects),1))
+		unlimited=not sem and max_threads<1;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
+		if not sem:sem=threading.Semaphore(max(len(taskObjects),1)if unlimited else max_threads)
 		concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap();start_dispatcher=False;dispatcher=None
 		try:
 			with self._lock:
@@ -761,7 +761,7 @@ def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_en
 	if use_sudo:sudo=_sudo(dry_run);formatedCommands=[sudo+command for command in formatedCommands]
 	tasks=[Task(command)for command in formatedCommands];at_exit=_exiting and threading.current_thread()is threading.main_thread();unread=[]
 	for task in tasks:task._env=env;task._extra_env=extra_env;task._pass_fds=pass_fds;task._at_exit=at_exit;task._unread=unread
-	return tasks,bool(use_sudo)
+	return tasks
 def _terminal():
 	if not _IS_POSIX:return
 	try:fd=os.open('/dev/tty',os.O_RDWR|os.O_NOCTTY)
@@ -769,7 +769,9 @@ def _terminal():
 	try:return os.tcgetpgrp(fd)==os.getpgrp()
 	except OSError:return False
 	finally:os.close(fd)
-def _sudo(dry_run):where=_terminal();signed_in=dry_run or _validate_sudo(where);return[SUDO_PATH]if where is None and signed_in else[SUDO_PATH,'-n']
+def _sudo(dry_run):
+	if not _IS_POSIX:return[SUDO_PATH]
+	where=_terminal();signed_in=dry_run or _validate_sudo(where);return[SUDO_PATH]if where is None and signed_in else[SUDO_PATH,'-n']
 def _validate_sudo(where):
 	try:
 		if where is False:return subprocess.run([SUDO_PATH,'-n','-v'],stderr=subprocess.DEVNULL).returncode==0
@@ -836,8 +838,8 @@ def _run_pool(tasks,decors,sem,timeout,quiet,dry_run,max_threads,use_pty=False):
 	except BaseException:_stop_tasks(tasks);_join_all(workers,5);raise
 def run_command(command,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):return run_commands(commands=[command],timeout=timeout,max_threads=max_threads,quiet=quiet,dry_run=dry_run,with_stdErr=with_stdErr,return_code_only=return_code_only,return_object=return_object,parse=False,wait_for_return=wait_for_return,sem=sem,use_sudo=use_sudo,raise_error=raise_error,prefix=prefix,color=color,pty=pty,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds)[0]
 def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,parse=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):
-	tasks,_=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
-	if max_threads<1:max_threads=len(tasks)
+	unlimited=max_threads<1;tasks=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
+	if unlimited:max_threads=len(tasks)
 	concurrent=len(tasks)>1 and max_threads!=1;use_color=_resolve_color(color,concurrent);width=len(str(len(tasks)));decors=[_decor(index,width,prefix and concurrent,use_color)for index in range(1,len(tasks)+1)];use_pty=_resolve_pty(pty)
 	if not sem:sem=threading.Semaphore(max_threads)
 	if dry_run:
