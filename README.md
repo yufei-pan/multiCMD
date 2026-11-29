@@ -557,8 +557,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   sign-in with no question), are unchanged.
 - Fix: with no terminal (cron, `ssh` without `-t`, mssh), where `sudo -v` fails (a password sudo with nothing remembered),
   each command runs as `sudo -n`, so pam_faillock counts one failed login per call, `sudo -v`'s. 1.71 counted each command
-  too: a call of three commands locked the account at `deny=3` (4 records on sudo 1.8.23, 3 on 1.9.5 and 1.9.16). A NOPASSWD rule
-  for some commands still runs them. On sudo 1.9.9 (Ubuntu 22.04), which runs PAM for `sudo -n`, each still counts.
+  too: a call of three commands locked the account at `deny=3` (4 records on sudo 1.8.23, 3 on 1.9.5 and 1.9.16). A
+  NOPASSWD rule for some commands still runs them. On sudo 1.9.9 (Ubuntu 22.04), which runs PAM for `sudo -n`, each still
+  counts.
 - Changed: there `Task.command` and the summary show `sudo -n`, and a refused command says `sudo: a password is required`
   (1.71: `a terminal is required to read the password ...`; on sudo 1.8.23 `no tty present and no askpass program
   specified`). `--dry-run` with no terminal shows plain `sudo`: `sudo -v` does not run in a dry run.
