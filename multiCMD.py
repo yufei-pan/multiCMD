@@ -2787,7 +2787,7 @@ def run_command(command, timeout=0,max_threads=1,quiet=False,dry_run=False,with_
 		sem: The semaphore to use for threading
 		use_sudo: Whether to use sudo for commands. On a terminal each runs as sudo -n, so one that sudo would ask a password
 			for fails at once ( 'sudo: a password is required' ); sudo -v asks for it first, in the terminal's foreground only.
-			With no terminal each runs as plain sudo where sudo -v signed in, as sudo -n where it failed
+			With no terminal each runs as plain sudo where sudo -v signed in, as sudo -n where it failed ( off POSIX: plain sudo, no sudo -v )
 		raise_error: Whether to raise an error if the command fails
 		prefix: Whether to prefix output lines with [#] when commands run at once ( never for one command )
 		color: Whether to color output lines ( None: when commands run at once on a terminal without NO_COLOR )
@@ -2845,7 +2845,7 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		sem: The semaphore to use for threading
 		use_sudo: Whether to use sudo for commands. On a terminal each runs as sudo -n, so one that sudo would ask a password
 			for fails at once ( 'sudo: a password is required' ); sudo -v asks for it first, in the terminal's foreground only.
-			With no terminal each runs as plain sudo where sudo -v signed in, as sudo -n where it failed
+			With no terminal each runs as plain sudo where sudo -v signed in, as sudo -n where it failed ( off POSIX: plain sudo, no sudo -v )
 		raise_error: Whether to raise an error if the command fails
 		prefix: Whether to prefix output lines with [#], the command's 1-based position, when commands run at once
 		color: Whether to color output lines per command ( None: when commands run at once on a terminal without NO_COLOR )

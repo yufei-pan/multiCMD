@@ -13,8 +13,8 @@ multiCMD, not installed with it ( setup.py installs scripts/multiCMD only ).
 	                                              --jobs=N cases at once ( default: one per CPU )
 	python3 scripts/realsudo.py clean             remove the images
 
-A case is a sudo, a setup, where multiCMD runs and its front ( mcmd, or the library as statblk uses it ). Three commands
-run one after the other: `id -u`, `whoami`, `id -g`. The setups ( the password is "secret" ):
+A case is a sudo, a setup, where multiCMD runs and its front ( mcmd, or the library: `set_sudo`, one `run_commands` call ).
+Three commands run one after the other: `id -u`, `whoami`, `id -g`. The setups ( the password is "secret" ):
 	password    a password rule for all            nopasswd    NOPASSWD for all
 	some        NOPASSWD for id beside a password rule for all ( so whoami wants the password )
 	askpass     a password, with an askpass helper ( SUDO_ASKPASS, DISPLAY ) that answers it
@@ -25,8 +25,10 @@ Where it runs: cron ( no controlling terminal, stdin /dev/null ), ssh ( none, st
 foreground of a pty, in an interactive bash that answers every password prompt ), tty-bg ( a job started with & there,
 its stdin the terminal ), tty-pre-bg ( the same after a `sudo -v` typed in that terminal ).
 A cell reads `exit/rc of each command/failed logins`, plus `ask N` when the askpass helper was asked N times, `HANG`
-when nothing came back in 40 s ( then a Ctrl-C or a kill ), `prompt N` when a password prompt showed N times. A column
-is named for the sudo its base image had when this was written; each log starts with the `sudo -V` that ran.
+when nothing came back in 40 s ( then a Ctrl-C or a kill ), `prompt N` when a password prompt showed N times, `SETUP
+FAILED NO-FAILLOCK` or `NO-PAM-EDIT` when the PAM setup did not take ( the case did not run ). The failed logins are what
+faillock holds when the case ends: on the CentOS and Rocky images a later sudo that runs clears them. A column is named
+for the sudo its base image had when this was written; each log starts with the `sudo -V` that ran.
 '''
 import concurrent.futures, os, pty, re, select, subprocess, sys, tempfile, time
 
@@ -67,12 +69,17 @@ def log(text):
 	print('%6.2f %s' % (time.time() - T0, text), flush=True)
 
 # ---- in the container, as root: set up PAM, run the case as its user, count the failed logins
+def pam_setup(script):
+	'''Run a PAM setup script; the markers it printed ( NO-FAILLOCK, NO-PAM-EDIT ) say what did not take'''
+	return re.findall(r'NO-[A-Z-]+', subprocess.run(['sh', '-c', script], stdout=subprocess.PIPE, universal_newlines=True).stdout)
+
 def case(setup, where, front, name):
 	user = ('ops' if 'some' in setup else 'op') + ('0' if setup.startswith('t0') else '')
 	user = {'nopasswd': 'opn', 'verifypw-any': 'opv'}.get(setup, user)
-	subprocess.run(['sh', '-c', FAILLOCK])
-	if 'noquestion' in setup:
-		subprocess.run(['sh', '-c', NOQUESTION])
+	untaken = pam_setup(FAILLOCK) + (pam_setup(NOQUESTION) if 'noquestion' in setup else [])
+	if untaken:
+		log('RESULT SETUP FAILED ' + ' '.join(untaken))
+		return
 	env = ['env']
 	if 'askpass' in setup:
 		with open('/tmp/askpass', 'w') as f:
@@ -136,7 +143,7 @@ def on_tty(argv, where):
 		os.environ.update(PS1='PS1$ ', TERM='dumb')
 		os.execv('/bin/bash', ['/bin/bash', '--norc', '--noprofile', '-i'])
 	buf = [b'']
-	state = {'pos': 0, 'prompts': 0}
+	state = {'pos': 0}
 	def read(timeout):
 		if not select.select([fd], [], [], timeout)[0]:
 			return b''
@@ -147,7 +154,7 @@ def on_tty(argv, where):
 		buf[0] += data
 		return data
 	def until(pattern, timeout, answer=True):
-		'''read on, answering a password prompt ( 3 at most ), until pattern ( its match ) or timeout ( None )'''
+		'''read on, answering every password prompt, until pattern ( its match ) or timeout ( None )'''
 		rx = re.compile(pattern)
 		deadline = time.time() + timeout
 		while time.time() < deadline:
@@ -158,10 +165,8 @@ def on_tty(argv, where):
 			m = PROMPT.search(buf[0], state['pos']) if answer else None
 			if m:
 				state['pos'] = m.end()
-				state['prompts'] += 1
-				if state['prompts'] <= 3:
-					time.sleep(0.3)
-					os.write(fd, b'secret\n')
+				time.sleep(0.3)
+				os.write(fd, b'secret\n')
 				continue
 			if read(0.3) is None:
 				return None
@@ -223,13 +228,15 @@ def run_one(job):
 		# a case holds a bash, a Python, sudo and its commands: about 100 MB and 20 processes; the caps stop a runaway
 		# ( a prompt loop ), with as much swap again as the memory cap
 		subprocess.run(['docker', 'run', '--rm', '--init', '--memory=1g', '--pids-limit=256',
-			'-v', '%s:/h/realsudo.py:ro' % os.path.abspath(__file__), '-v', '%s:/src/%s:ro' % (os.path.abspath(path), name),
+			'--mount', 'type=bind,source=%s,target=/h/realsudo.py,readonly' % os.path.abspath(__file__),
+			'--mount', 'type=bind,source=%s,target=/src/%s,readonly' % (os.path.abspath(path), name),
 			'%s:%s' % (TAG, sudo), 'python3', '/h/realsudo.py', 'case', setup, where, front, name], stdout=f, stderr=subprocess.STDOUT)
 	found = re.findall(r'RESULT (.*)', open(logfile, errors='replace').read())
 	return job, found[-1] if found else 'NO RESULT'
 
 def run(args):
 	trees, logs, jobs, repeats, pick = [], None, os.cpu_count() or 4, 1, {}
+	picks = {'sudo': list(IMAGES), 'setup': SETUPS, 'where': WHERE, 'front': FRONTS}
 	for arg in args:
 		if arg.startswith('--logs='):
 			logs = arg[7:]
@@ -238,12 +245,19 @@ def run(args):
 		elif arg.startswith('--repeat='):
 			repeats = int(arg[9:])
 		elif arg.startswith('--') and '=' in arg:
-			pick[arg[2:].split('=')[0]] = arg.split('=', 1)[1].split(',')
+			key, values = arg[2:].split('=', 1)
+			if key not in picks or not set(values.split(',')) <= set(picks[key]):
+				sys.exit('%s: one of %s' % (arg, ' '.join(picks[key]) if key in picks else '--%s' % ' --'.join(picks)))
+			pick[key] = values.split(',')
 		else:
-			trees.append(arg.split('=', 1))
+			name, equals, path = arg.partition('=')
+			src = os.path.join(path, 'multiCMD.py')
+			if not (name and equals and os.path.isfile(src) and os.access(src, os.R_OK)):
+				sys.exit('%s: NAME=DIR, with a readable DIR/multiCMD.py' % arg)
+			trees.append((name, path))
 	logs = logs or tempfile.mkdtemp(prefix='realsudo-')
 	os.makedirs(logs, exist_ok=True)
-	axes = [pick.get('sudo', list(IMAGES)), pick.get('setup', SETUPS), pick.get('where', WHERE), pick.get('front', FRONTS)]
+	axes = [pick.get(key, picks[key]) for key in picks]
 	todo = [(s, u, w, f, n, p, logs, i) for s in axes[0] for u in axes[1] for w in axes[2] for f in axes[3] for n, p in trees
 		for i in range(repeats)]
 	results = {}
