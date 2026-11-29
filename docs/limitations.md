@@ -376,3 +376,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a tool draws past its total in practice.
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
+
+### A Ctrl-C inside `_reap()` can leave one finished thread in `runningThreads`
+- Kind: deferred (1.75)
+- What the operator sees: only with a Ctrl-C (or whatever a signal handler raises) that lands on the one instruction between
+  `_reap()` taking a finished thread off its list and the `try` that forgets it: once in 24,000 interrupted trials on Python
+  3.12. That thread stays in `runningThreads` for good. `wait()` still returns `[]`, but a program that loops until
+  `runningThreads` is empty never ends. 1.72, 1.73 and 1.74 alike.
+- Why: found in 1.74. `_reap()` pops the finished thread first and forgets it in the `finally` of the
+  `try` that joins it, so an exception between the two leaves the thread off the list that finds it and still tracked.
+  Not part of 1.74's change.
+- Plan (1.75): make taking the item and forgetting it one step that an interrupt cannot split (forget inside the `try`, or
+  find finished threads from the tracked ones rather than from a second list). A test that forces the interrupt between the
+  two, and a run of interrupts aimed at `_reap()`.
+- Revisit when: 1.75.
+- Noted: 2026-11-29 (a deferral, not asked).
