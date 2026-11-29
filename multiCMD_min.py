@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.72'
+version='1.73'
 __version__=version
 COMMIT_DATE='2026-11-28'
 __running_threads=set()
@@ -53,6 +53,13 @@ class _HeldPermit:
 	def __init__(self,semaphore):self.semaphore=semaphore
 	def __enter__(self):return self
 	def __exit__(self,*exc_info):self.semaphore.release();return False
+class _Permits:
+	def __init__(self,own,shared):self.own=own;self.shared=shared
+	def acquire(self,timeout):
+		if not self.own.acquire(timeout=timeout):return False
+		if self.shared.acquire(timeout=timeout):return True
+		self.own.release();return False
+	def release(self):self.shared.release();self.own.release()
 class _Done:
 	def __init__(self):self.flag=False;self._wake=threading.Lock();self._wake.acquire();self._released={}
 	def is_set(self):return self.flag
@@ -160,7 +167,7 @@ def _stops(task):return task.stop or task._unread or _reader_quit()
 class AsyncExecutor:
 	def __init__(self,max_threads=1,semaphore=...,timeout=0,quiet=True,dry_run=False,parse=False,shell=False,prefix=False,color=None,pty=False,env=None,extra_env=None,pass_fds=()):
 		self.max_threads=max_threads
-		if semaphore is...:semaphore=threading.Semaphore(max_threads)
+		if semaphore is...:semaphore=threading.Semaphore(max_threads)if max_threads>=1 else None
 		self.semaphore=semaphore;self.tasks=[];self.timeout=timeout;self.quiet=quiet;self.dry_run=dry_run;self.parse=parse;self.shell=shell;self.prefix=prefix;self.color=color;self.pty=pty;env,extra=_check_env(env,'env',drop_empty=True),_check_env(extra_env,'extra_env',allow_none=True);self.env=None if env is None else env.copy();self.extra_env=None if extra_env is None else dict(extra or{});self.pass_fds=_check_pass_fds(pass_fds);self._lock=threading.Lock();self._queue=collections.deque();self._dispatching=False;self._threads={};self._finished=collections.deque()
 	def __iter__(self):return iter(self.tasks)
 	def __repr__(self):return f"AsyncExecutor(max_threads={self.max_threads}, semaphore={self.semaphore}, runningThreads={self.runningThreads}, tasks={self.tasks}, timeout={self.timeout}, quiet={self.quiet}, dry_run={self.dry_run}, parse={self.parse})"
@@ -201,6 +208,7 @@ class AsyncExecutor:
 		finally:self._finished.append((threading.current_thread(),None))
 	def run_commands(self,commands,timeout=...,max_threads=...,quiet=...,dry_run=...,parse=...,sem=...,shell=...,prefix=...,color=...,pty=...,env=...,extra_env=...,pass_fds=...):
 		if timeout is...:timeout=self.timeout
+		own_limit=max_threads is not...
 		if max_threads is...:max_threads=self.max_threads
 		if quiet is...:quiet=self.quiet
 		if dry_run is...:dry_run=self.dry_run
@@ -213,8 +221,9 @@ class AsyncExecutor:
 		if env is...:env=self.env
 		if extra_env is...:extra_env=self.extra_env
 		if pass_fds is...:pass_fds=self.pass_fds
-		unlimited=not sem and max_threads<1;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
+		unlimited=(own_limit or not sem)and max_threads<1;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
 		if not sem:sem=threading.Semaphore(max(len(taskObjects),1)if unlimited else max_threads)
+		elif own_limit and not unlimited:sem=_Permits(threading.Semaphore(max_threads),sem)
 		concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap();start_dispatcher=False;dispatcher=None
 		try:
 			with self._lock:
