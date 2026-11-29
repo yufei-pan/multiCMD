@@ -1042,8 +1042,8 @@ def test_interrupted_module_reap_forgets_the_thread():
 
 def test_a_ctrl_c_as_join_threads_joins_a_finished_thread_stops_the_running_commands():
 	# the joins of the threads that finished are part of the wait: a Ctrl-C in one of them stops the commands still running too
-	finished = multiCMD.run_command(['true'], wait_for_return=False, return_object=True, quiet=True)
-	running = multiCMD.run_command(['sleep', '30'], wait_for_return=False, return_object=True, quiet=True)
+	# one batch: a later call would reap the finished thread, and there would be no join to interrupt
+	finished, running = multiCMD.run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
 	try:
 		_until(finished.thread.done.is_set)
 		_started(running)
