@@ -383,10 +383,11 @@ limit the executor holds at most one thread per permit plus the dispatcher, howe
 commands are queued. An executor given no semaphore, with `max_threads=0` (or less, or
 `inf`), has no limit, as for `run_commands`. A `max_threads` given to one call limits that
 call within the semaphore it uses (the executor's, or a `sem` given to the call; with
-`sem=None`, the call's own `max_threads`, or the executor's when it gives none), never
-past it, and holds back no command of another call. A call's commands start in their
-order. A `max_threads` below 1 (or `inf`) is no limit; any other value that is not a
-whole number is a `TypeError`, in a call and in a constructor that makes the semaphore.
+`sem=None`, the call's own `max_threads`, or the executor's `max_threads` when it gives
+none), never past it, and holds back no command of another call. A call's commands start
+in their order. A `max_threads` below 1 (or `inf`) is no limit; any other value that is
+not a whole number is a `TypeError`, in a call (`None` there means not given) and in a
+constructor that makes the semaphore.
 A command's `task.thread`
 is `None` until it starts, and goes back to `None` once it has finished and the
 executor has joined its thread, so a
@@ -562,8 +563,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 ## Upgrading to 1.73 from 1.72
 
 - Nothing needs doing unless a program builds an `AsyncExecutor` with no semaphore and `max_threads` 0 or less, with a
-  `max_threads` that is not a whole number, or with `semaphore=None`, or gives `max_threads` to its `run_command(s)`. `mcmd`
-  and the module-level `run_command(s)` are unchanged.
+  `max_threads` that is a string or a number above 1 that is not whole (`1.5`), or with `semaphore=None`, or gives
+  `max_threads` to its `run_command(s)`. `mcmd` and the module-level `run_command(s)` are unchanged.
 - Fix: `AsyncExecutor(max_threads=0)`, or a negative value, with no `semaphore` given, runs every command at once, as
   `run_commands(max_threads=0)` and `mcmd -m 0` do (1.72 started nothing, with no error, and `join()` never returned; a
   negative value raised `ValueError`).

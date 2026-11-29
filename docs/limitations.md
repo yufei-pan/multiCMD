@@ -324,9 +324,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   gone for another program that shares the pipe or file. At a terminal the call returns at its timeout whatever was
   typed.
 - Why: only Python knows what its own reader already holds, and it cannot be asked without a read that may wait.
-  Reading the descriptor beside it, as the first 1.66 builds did, gave a wrong answer in a new place at each review: a
-  later line from a pipe the program had read from, the middle of a line from a file, a lost answer behind a `codecs`
-  reader. hpcp asks only at a terminal.
+  Reading the descriptor beside it, as the first 1.66 builds did, gave a wrong answer in a new place each time it was
+  fixed: a later line from a pipe the program had read from, the middle of a line from a file, a lost answer behind a
+  `codecs` reader. hpcp asks only at a terminal.
 - Revisit when: someone hits it.
 - Approved: 2026-11-14, the user chose "Terminal only (Recommended)".
 

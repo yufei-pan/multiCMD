@@ -21,7 +21,7 @@ Public functions keep their signatures and gain keyword parameters. Tests are re
 ## Global Constraints
 
 - **Where to work:**
-  - multiCMD tasks happen in `/mnt/klein/work/cas/multiCMD` on branch `multicmd-1.52` (already checked out).
+  - multiCMD tasks happen in `<cas checkout>/multiCMD` on branch `multicmd-1.52` (already checked out).
   - Tasks 18–19 also edit the sibling repos. Create a `multicmd-1.52` branch in each one before editing.
 - **Python ≥ 3.6 syntax:**
   - No walrus, no `shlex.join` (use `_quote_command`), no positional-only parameters, no runtime-evaluated `list[str]` annotations.
@@ -4190,7 +4190,7 @@ If `multiCMD.py`'s header change causes a diff in the minified files, rerun Task
 
 - [ ] **Step 2: The five other `setup.py` packages**
 
-For each of `multiSSH3`, `TSVZ`, `hpcp`, `statblk` and `statbtrfs`, inside `/mnt/klein/work/cas/<repo>`:
+For each of `multiSSH3`, `TSVZ`, `hpcp`, `statblk` and `statbtrfs`, inside `<cas checkout>/<repo>`:
 
 1. Run `git status --short` and confirm the tree is clean.
 2. Run `git switch -c multicmd-1.52`.
@@ -4216,7 +4216,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 - [ ] **Step 3: simple-iotest**
 
-In `/mnt/klein/work/cas/simple-iotest`:
+In `<cas checkout>/simple-iotest`:
 1. Confirm a clean tree.
 2. Run `git switch -c multicmd-1.52`.
 3. Delete the line `    "argparse",` from `dependencies` in `pyproject.toml`.
@@ -4244,7 +4244,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 - [ ] **Step 1: Replace the embedded block in all three files**
 
-Run, from `/mnt/klein/work/cas`, on the `multicmd-1.52` branches created in Task 18:
+Run, from `<cas checkout>`, on the `multicmd-1.52` branches created in Task 18:
 
 ```bash
 python3 - <<'EOF'
@@ -4265,7 +4265,7 @@ Expected: three `updated` lines.
 
 - [ ] **Step 2: Check that each embedded copy decodes to 1.52**
 
-Run from `/mnt/klein/work/cas`:
+Run from `<cas checkout>`:
 
 ```bash
 for f in hpcp/hpcp.py statblk/statblk.py statbtrfs/statbtrfs.py; do
