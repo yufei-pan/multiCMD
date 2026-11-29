@@ -857,7 +857,14 @@ def test_wait_deadline_returns_despite_stale_bookkeeping():
 	assert done.wait(2)
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	ex._threads[dead] = None
-	assert not ex.wait()
+	# bounded, so a wait that never returns fails here instead of hanging the run
+	result = []
+	done = threading.Event()
+	def waiter():
+		result.append(ex.wait())
+		done.set()
+	threading.Thread(target=waiter, daemon=True).start()
+	assert done.wait(5) and not result[0]
 
 
 def test_interrupted_module_reap_forgets_the_thread():

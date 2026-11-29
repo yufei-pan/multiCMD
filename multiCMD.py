@@ -760,9 +760,9 @@ class AsyncExecutor:
 		The threads that have not finished yet: the dispatcher while commands are queued, and the started commands
 		@returns:
 			list[threading.Thread]: The unfinished threads
-		A thread that has finished is left out, though a Ctrl-C inside _reap() may have left it tracked
 		'''
 		self._reap()
+		# a finished thread is left out, also one a Ctrl-C inside _reap() left tracked
 		return [thread for thread in self._threads.copy() if not thread.done.is_set()]
 
 	def _reap(self):
