@@ -380,7 +380,9 @@ seconds (the constructor's `timeout` is only the per-command inactivity timeout)
 `run_commands`, as constructor defaults or per call. One dispatcher thread
 starts each queued command only after taking a permit from the semaphore, so the
 executor holds at most one thread per permit plus the dispatcher, however many
-commands are queued. A command's `task.thread` is `None` until it starts, and goes
+commands are queued. `max_threads=0` (or less) is no limit, as for `run_commands`. A
+`max_threads` given to one call limits that call within the executor's limit, never
+past it, and commands start in the order they were queued. A command's `task.thread` is `None` until it starts, and goes
 back to `None` once it has finished and the executor has joined its thread, so a
 large batch does not keep a `Thread` object per finished command. `stop()` skips
 commands that have not started yet, and so does a Ctrl-C ( or an error ) that interrupts
@@ -550,6 +552,18 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.73 from 1.72
+
+- Nothing needs doing unless a program builds an `AsyncExecutor` with `max_threads` 0 or less, or gives `max_threads` to
+  its `run_command(s)`. `mcmd` and the module-level `run_command(s)` are unchanged.
+- Fix: `AsyncExecutor(max_threads=0)`, or a negative value, runs every command at once, as `run_commands(max_threads=0)`
+  and `mcmd -m 0` do (1.72 started nothing and `join()` never returned; a negative value raised `ValueError`).
+- Changed: a `max_threads` given to an executor's `run_command(s)` limits that call within the executor's limit (or a `sem`
+  given to the call): it can lower it, never raise it, and 0 or less adds no limit (1.72 ignored it there). Commands still
+  start in the order they were queued, so the calls queued after a call held back by its own limit wait behind it. A call
+  runs past the executor's limit only with `sem=None`, as before. One that is not a number raises `TypeError` before
+  anything runs.
 
 ## Upgrading to 1.72 from 1.71
 
