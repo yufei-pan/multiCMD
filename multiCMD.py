@@ -480,21 +480,22 @@ def _reap_done(tracked, clear=False):
 		tracked: The tracked threads
 		clear: Whether a finished thread's task drops it ( an executor's task has a thread only while it runs )
 	@returns:
-		list[_Thread]: The tracked threads that have not finished, in the order they were tracked
+		list[_Thread]: The threads still tracked once the pass is done, in the order they were tracked: the ones that had
+			not finished when it looked, and any tracked since ( one that finishes meanwhile is forgotten by the next call )
 	'''
-	running = []
 	pid = os.getpid()
 	for thread in tracked.copy():
 		if thread._pid == pid:
 			if not thread.done.flag:
-				running.append(thread)
 				continue
 			thread.join()
 			if clear and thread.task is not None and thread.task.thread is thread:
 				# a finished Thread object costs ~2 KB, and the task outlives it in the executor's tasks
 				thread.task.thread = None
 		tracked.pop(thread, None)
-	return running
+	# not a list built during the pass: a dispatcher that starts its last command and ends while the pass joins the finished
+	# threads is forgotten by it, and the command's thread, tracked after the pass took its snapshot, is the one left to list
+	return list(tracked.copy())
 
 def _check_started(threads):
 	'''
@@ -782,7 +783,7 @@ class AsyncExecutor:
 		'''
 		The threads that have not finished yet: the dispatcher while commands are queued, and the started commands
 		@returns:
-			list[threading.Thread]: The unfinished threads
+			list[threading.Thread]: The unfinished threads ( one that finishes as the call returns may still be listed )
 		'''
 		return self._reap()
 
@@ -790,7 +791,7 @@ class AsyncExecutor:
 		'''
 		Join the threads that finished and forget them ( internal, see _reap_done )
 		@returns:
-			list[_Thread]: The tracked threads that have not finished
+			list[_Thread]: The threads still tracked after the pass, see _reap_done
 		'''
 		return _reap_done(self._threads, True)
 
@@ -3066,7 +3067,9 @@ def join_threads(threads=...,timeout=None):
 		None
 	'''
 	if threads is ...:
-		threads = _reap_done(__running_threads)
+		# all of them, the finished ones too ( they join at once ): a reap here, before the try, would let a Ctrl-C in it leave
+		# the running commands unstopped
+		threads = list(__running_threads.copy())
 	else:
 		threads = list(threads)
 	_check_started(threads)

@@ -47,10 +47,11 @@ def _at_most(folder, n, most):
 	return ["sh", "-c", script, "sh", str(folder / str(n)), str(folder), str(most)]
 
 
-def _held(folder):
-	# holds its permit until folder/go exists ( made by the test ), for 10 s at most: it exits 0 only if the test made it
-	script = 'i=0; while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e "$1" ]'
-	return ["sh", "-c", script, "sh", str(folder / "go")]
+def _held(folder, poll=0.05):
+	# holds its permit until folder/go exists ( made by the test ), for 10 s at most: it exits 0 only if the test made it.
+	# It looks every poll seconds
+	script = 'i=0; while [ ! -e "$1" ] && [ "$i" -lt "$3" ]; do sleep "$2"; i=$((i+1)); done; [ -e "$1" ]'
+	return ["sh", "-c", script, "sh", str(folder / "go"), str(poll), str(int(10 / poll))]
 
 
 def _started(task):
@@ -856,45 +857,110 @@ def _until(condition):
 		time.sleep(0.002)
 
 
-def test_a_ctrl_c_at_any_step_of_the_reap_leaves_every_finished_thread_to_the_next_one():
+def _spy_joins(monkeypatch):
+	'''The _Thread objects whose join() is called, in the returned list ( join() itself is untouched )'''
+	joined = []
+	real = multiCMD._Thread.join
+	def join(self, *args, **kwargs):
+		joined.append(self)
+		return real(self, *args, **kwargs)
+	monkeypatch.setattr(multiCMD._Thread, 'join', join)
+	return joined
+
+
+def test_a_ctrl_c_at_any_step_of_the_reap_leaves_every_finished_thread_to_the_next_one(monkeypatch, tmp_path):
 	# one run per step of runningThreads ( the reap and the joins under it ): whatever the step, the next call lists nothing
 	# finished, forgets every finished thread and has it joined, and the tasks dropped their threads
+	joined = _spy_joins(monkeypatch)
 	at = 0
 	while True:
 		at += 1
+		folder = tmp_path / str(at)
+		folder.mkdir()
 		ex = AsyncExecutor(max_threads=2, quiet=True)
-		tasks = ex.run_commands([['true'], ['true']])
+		# the first command is held until the second has started: the dispatcher reaps before each start, and finds the first
+		# not finished, so every run tracks three threads and every one of them is joined, cleared and forgotten by a call
+		# under the trace ( the first command's too, which a dispatcher on a loaded host would otherwise have forgotten )
+		tasks = ex.run_commands([_held(folder, 0.005), ['true']])
+		_started(tasks[1])
+		(folder / 'go').touch()
 		# the dispatcher and the last command's thread at least are still tracked: nothing reaps after the last start
 		_until(lambda: all(task.returncode == 0 for task in tasks) and all(thread.done.is_set() for thread in list(ex._threads)))
 		threads = list(ex._threads)
-		assert len(threads) >= 2
+		assert len(threads) == 3
+		del joined[:]
 		if not _interrupted_at_step(lambda: ex.runningThreads, at):
 			break
 		assert ex.runningThreads == [], at
 		assert not ex._threads, at
 		assert all(task.thread is None for task in tasks), at
 		assert not any(threading.Thread.is_alive(thread) for thread in threads), at
-	# ( the reap, the two joins and what they call: a count that shrinks means the trace no longer reaches them )
+		# ( a finished thread is forgotten only after it was joined: no join, and its stack stays mapped )
+		assert all(thread in joined for thread in threads), at
+	# ( the reap, the three joins and what they call: a count that shrinks means the trace no longer reaches them )
 	assert at > 20
 
 
-def test_a_ctrl_c_at_any_step_of_join_threads_leaves_every_finished_thread_to_the_next_one():
+def test_a_ctrl_c_at_any_step_of_join_threads_leaves_every_finished_thread_to_the_next_one(monkeypatch):
+	joined = _spy_joins(monkeypatch)
 	at = 0
 	while True:
 		at += 1
 		tasks = run_commands([['true'], ['true']], wait_for_return=False, return_object=True, quiet=True)
 		threads = [task.thread for task in tasks]
 		_until(lambda: all(thread.done.is_set() for thread in threads))
+		del joined[:]
 		try:
 			if not _interrupted_at_step(multiCMD.join_threads, at):
 				break
 			multiCMD.join_threads()
 			assert not _global_threads(), at
 			assert not any(threading.Thread.is_alive(thread) for thread in threads), at
+			assert all(thread in joined for thread in threads), at
 		finally:
 			for thread in threads:
 				_global_threads().pop(thread, None)
 	assert at > 20
+
+
+class _TrackedThreadsThatLetTheDispatcherFinish(dict):
+	'''
+	The executor's tracked threads ( a dict ), whose next snapshot, copy(), taken from the thread named in armed_for, lets
+	the dispatcher get its permit, start its command and end before it returns: what a reap built from that snapshot lists
+	has not seen the command's thread
+	'''
+	def __init__(self, permit):
+		dict.__init__(self)
+		self.permit = permit
+		self.armed_for = None
+
+	def copy(self):
+		snapshot = dict(self)
+		if self.armed_for == threading.get_ident():
+			self.armed_for = None
+			self.permit.release()
+			# the dispatcher is the tracked thread with no task: once it has ended, its command's thread is tracked
+			_until(lambda: all(thread.done.is_set() for thread in list(self) if thread.task is None))
+		return snapshot
+
+
+@pytest.mark.parametrize('how', ['runningThreads', 'wait'])
+def test_a_command_started_and_a_dispatcher_ended_during_a_reap_is_still_listed(how):
+	# the dispatcher waits for a permit, and gets it right after the reap took its snapshot: it starts its command and ends,
+	# and the reap forgets it. runningThreads came back empty then, and wait() returned with the command running
+	permit = threading.Semaphore(0)
+	ex = AsyncExecutor(semaphore=permit, quiet=True)
+	ex._threads = _TrackedThreadsThatLetTheDispatcherFinish(permit)
+	try:
+		task = ex.run_command(['sleep', '0.3'])
+		ex._threads.armed_for = threading.get_ident()
+		if how == 'runningThreads':
+			assert [thread.task for thread in ex.runningThreads] == [task]
+		else:
+			assert ex.wait(timeout=10) == []
+			assert task.returncode == 0
+	finally:
+		ex.stop(timeout=5)
 
 
 def _in_a_forked_child(body):
@@ -972,6 +1038,26 @@ def test_interrupted_module_reap_forgets_the_thread():
 		assert thread not in _global_threads() and not threading.Thread.is_alive(thread)
 	finally:
 		_global_threads().pop(thread, None)
+
+
+def test_a_ctrl_c_as_join_threads_joins_a_finished_thread_stops_the_running_commands():
+	# the joins of the threads that finished are part of the wait: a Ctrl-C in one of them stops the commands still running too
+	finished = multiCMD.run_command(['true'], wait_for_return=False, return_object=True, quiet=True)
+	running = multiCMD.run_command(['sleep', '30'], wait_for_return=False, return_object=True, quiet=True)
+	try:
+		_until(finished.thread.done.is_set)
+		_started(running)
+		_interrupt_join(finished.thread)
+		with pytest.raises(KeyboardInterrupt):
+			multiCMD.join_threads()
+		assert running.stop and running.returncode is not None
+		multiCMD.join_threads()
+		assert not _global_threads()
+	finally:
+		running.stop = True
+		multiCMD.join_threads(timeout=10)
+		for task in (finished, running):
+			_global_threads().pop(task.thread, None)
 
 
 # ---- an interrupted join ( Ctrl-C ) never makes a running thread look finished: CPython bpo-45274, 3.9.8 - 3.12
