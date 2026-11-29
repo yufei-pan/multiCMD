@@ -803,8 +803,9 @@ class AsyncExecutor:
 		@params:
 			refused: The tasks of the call that asked for the start ( Iterable[Task] )
 		@returns:
-			BaseException | None: What stopped the first start, or None. A Ctrl-C ( or whatever a signal handler raises ) that
-			lands as the thread starts is returned too: if the thread runs, it is the dispatcher
+			BaseException | None: The earliest error of the starts that failed, or None. A Ctrl-C ( or whatever a signal handler
+			raises ) that lands as the first start does is returned too ( if that thread runs, it is the dispatcher ); one that
+			lands on a retry, after an earlier error, is not: the earlier error is returned
 		'''
 		first = None
 		while True:
