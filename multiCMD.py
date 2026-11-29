@@ -787,7 +787,9 @@ class AsyncExecutor:
 		@params:
 			commands: A list of commands to run ( list[str] | list[list[str]] )
 			timeout: The inactivity timeout for each command to override the object default
-			max_threads: The maximum number of threads to use to override the object default
+			max_threads: The call's maximum number of threads ( 0 or less: all at once ), to override the object default. It sizes a
+				semaphore only when the call makes its own ( sem=None, or an executor made with semaphore=None ); with the executor's
+				own semaphore ( the default ) that one sets the limit, and this only decides whether the call's output counts as concurrent
 			quiet: Whether to suppress output to override the object default
 			dry_run: Whether to simulate running the commands to override the object default
 			parse: Whether to parse ranged input to override the object default
@@ -828,7 +830,7 @@ class AsyncExecutor:
 			extra_env = self.extra_env
 		if pass_fds is ...:
 			pass_fds = self.pass_fds
-		# a call refused for its max_threads ( the wrong type ) runs no sudo -v, so it is checked before _build_tasks
+		# a call that makes its own semaphore and has a max_threads of the wrong type is refused before _build_tasks runs sudo -v
 		unlimited = not sem and max_threads < 1
 		taskObjects = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 			dry_run=dry_run)

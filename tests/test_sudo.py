@@ -96,6 +96,8 @@ def test_sudo_v_runs_once_the_arguments_are_checked(monkeypatch):
 	monkeypatch.setattr(multiCMD, '_validate_sudo', fail)
 	with pytest.raises(ValueError):
 		multiCMD.run_commands([['id']], use_sudo=True, extra_env={'': '1'})
+	with pytest.raises(ValueError):
+		multiCMD.run_commands([['id']], use_sudo=True, env={'A=B': '1'}, quiet=True)
 	multiCMD.USE_SUDO = True
 	with pytest.raises(ValueError, match='cannot parse command'):
 		multiCMD.run_commands(["echo 'oops"], use_sudo=True, quiet=True)

@@ -24,13 +24,17 @@ def test_executor_run_wait_results_codes():
 	assert ex.get_results() == [["a"], ["b"], []]
 
 
-def test_a_call_without_a_semaphore_takes_max_threads_0_as_all_at_once():
+def test_a_call_without_a_semaphore_takes_max_threads_0_as_all_at_once(tmp_path):
 	# the executor's own semaphore holds max_threads; a call that brings none gets one the size of the call, for 0 ( a
-	# semaphore of 0 would start nothing )
+	# semaphore of 0 would start nothing ). Each command makes its marker, then waits up to 10 s for all three markers:
+	# started one at a time, the first two time out ( exit 1 ), so only commands that overlap all exit 0
+	script = ('touch "$1"; i=0; while [ "$(ls "$2" | wc -l)" -lt 3 ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; '
+		'[ "$(ls "$2" | wc -l)" -eq 3 ]')
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	try:
-		ex.run_commands([["true"], ["true"], ["true"]], max_threads=0, sem=None)
-		assert ex.wait(timeout=10) == []
+		ex.run_commands([["sh", "-c", script, "sh", str(tmp_path / str(n)), str(tmp_path)] for n in range(3)],
+			max_threads=0, sem=None)
+		assert ex.wait(timeout=30) == []
 		assert ex.get_return_codes() == [0, 0, 0]
 	finally:
 		ex.stop(timeout=5)
