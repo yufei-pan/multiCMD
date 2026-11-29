@@ -376,3 +376,30 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a tool draws past its total in practice.
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
+
+### A forked child that exits normally stops its parent's running commands
+- Kind: deferred (1.76)
+- What the operator sees: a program that forks with `os.fork()` (no exec) while commands run, and whose child ends by a
+  normal interpreter exit (`sys.exit()`, or the end of its code) instead of `os._exit()`, finds its running commands stopped
+  (return code -15): the child's exit hook runs on the registry of running commands it inherited and stops them. A child that
+  execs, or ends with `os._exit()`, is not affected. 1.73 the same.
+- Why: the registry of running commands, and the exit hook that reads it, do not know which process started a command; 1.75
+  made the executor's and the module's thread lists know it, and left this one.
+- Plan (1.76): the exit hook of a child stops none of its parent's commands; a test that forks, exits normally in the child
+  and checks that the parent's command ran to its end.
+- Revisit when: 1.76.
+- Noted: 2026-11-29 (a deferral, not asked).
+
+### `wait()` can return before a thread that was tracked but not yet started has run
+- Kind: deferred (1.76)
+- What the operator sees: nothing in a normal run: the thread that makes a call waits for it. A `wait()` on another thread,
+  begun while `run_commands()` is between tracking a thread (the dispatcher, a command's thread) and starting it, joins that
+  thread at once, as `Thread.join()` does for one never started, and can return while it, started during the wait, is still
+  running. 1.73 the same.
+- Why: a thread is tracked before it starts, so that no `wait()` misses it between its start and its tracking; and `wait()`
+  looks again only for threads that were not there at its last look, so that a stale entry (a forked child's) never keeps it
+  looping.
+- Plan (1.76): `wait()` waits for a thread tracked but not yet started until it starts or is untracked, with the test of a
+  stale entry (a forked child's) kept.
+- Revisit when: 1.76.
+- Noted: 2026-11-29 (a deferral, not asked).

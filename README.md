@@ -561,16 +561,9 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
-## Upgrading to 1.75 from 1.74
+## Upgrading to 1.75 from 1.73
 
-- Nothing needs doing.
-- Fix: a Ctrl-C while multiCMD joins a finished thread leaves it to the next call, which joins and forgets it. 1.74 could
-  keep such a thread, with its command's output, until the executor ended, or for good if it ran a fire-and-forget command.
-- Fix: in a child forked while commands ran, `AsyncExecutor.runningThreads` lists none of the parent's threads, and the
-  child keeps none of them, the fire-and-forget ones included. 1.74 listed them, so a child that waited for
-  `runningThreads` to be empty never ended.
-
-## Upgrading to 1.74 from 1.73
+1.74 was not released: its changes are here.
 
 - Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float above 1
   that is not whole (`1.5`, `2.5`) or `nan`, which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
@@ -590,6 +583,11 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   commands skipped; they stay queued until the next call or `cleanup()`. 1.73 failed every other queued command with
   `cannot start its thread`. A signal handler may call `cleanup()` while `run_commands()` starts the dispatcher (1.73
   waited for good).
+- Fix: a Ctrl-C while multiCMD joins a finished thread leaves it to the next call, which joins and forgets it. 1.73 could
+  keep such a thread, with its command's output, until the executor ended, or for good if it ran a fire-and-forget command.
+- Fix: in a child forked while commands ran, `AsyncExecutor.runningThreads` lists none of the parent's threads, and the
+  child keeps none of them, the fire-and-forget ones included. 1.73 listed the executor's, so a child that waited for
+  `runningThreads` to be empty never ended.
 
 ## Upgrading to 1.73 from 1.72
 
