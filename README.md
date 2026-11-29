@@ -565,6 +565,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   specified`). `--dry-run` with no terminal shows plain `sudo`: `sudo -v` does not run in a dry run.
 - Changed, Windows (off POSIX): no `sudo -v` runs; the commands stay plain `sudo` (1.70 and 1.71 ran a `sudo -v` there and
   ignored its exit).
+- Known, planned for 1.73 ([docs/limitations.md](docs/limitations.md)): `AsyncExecutor(max_threads=0)` starts no command,
+  and a per-call `max_threads` is ignored while the executor's own semaphore is used (as in 1.70 and 1.71).
 
 ## Upgrading to 1.71 from 1.70
 
