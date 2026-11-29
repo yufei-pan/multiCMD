@@ -378,7 +378,8 @@ def test_what_a_calls_command_queued_as_run_commands_cannot_start_its_dispatcher
 	# the held command's end has queued its call's next, and not yet asked for a dispatcher, when run_commands() asks for one
 	# that cannot start: the queued command fails ( as one whose thread cannot be started does, and the call's later ones go
 	# on ), the refused call's is skipped, the third is queued again as the second fails, and the retry of that same start
-	# starts a dispatcher for it ( it runs ); the end's own ask, made after, finds that dispatcher running
+	# starts a dispatcher for it ( it runs ); the end's own ask, made after, starts none ( that dispatcher runs, or has already
+	# run the third )
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
 	_started(tasks[0])
@@ -1036,7 +1037,7 @@ def test_ctrl_c_while_fire_and_forget_threads_start(monkeypatch, after):
 
 
 def test_a_waiter_interrupted_while_it_holds_the_done_lock_blocks_nobody():
-	# ( review of round 9, finding 3 ) a KeyboardInterrupt right after a waiter took the done primitive's lock
+	# a KeyboardInterrupt right after a waiter took the done primitive's lock
 	release = threading.Event()
 	thread = multiCMD._Thread(release.wait, (10,))
 	thread.start()
@@ -1241,7 +1242,7 @@ def test_a_failure_that_cannot_be_shown_is_still_recorded(monkeypatch):
 # ( os.fork() with threads running warns from 3.12: the child only calls join() and os._exit() )
 @pytest.mark.filterwarnings('ignore::DeprecationWarning')
 def test_a_thread_join_waits_on_its_done_flag_and_never_in_a_forked_child():
-	# ( review of round 10, finding 12: join() waits through _Done.wait(), and keeps only the fork check )
+	# join() waits through _Done.wait(), and keeps only the fork check
 	release = threading.Event()
 	thread = multiCMD._Thread(release.wait, (10,))
 	thread.start()
