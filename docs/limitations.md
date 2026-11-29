@@ -28,7 +28,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   gap no person can double-tap into.
 - Revisit when: someone hits it, for example a program that sends signals in bursts.
 - Approved: 2026-10-23, the user chose "Simple design (Recommended)" and "Drop _settle (Recommended)". The
-  3.6 - 3.10 part added after the 1.56 review: 2026-10-23, the user chose "Accept both (Recommended)".
+  3.6 - 3.10 part added in 1.56: 2026-10-23, the user chose "Accept both (Recommended)".
 
 ### A Ctrl-C inside Popen during a serial start can orphan the command (3.11+) or leave a zombie (any Python)
 - Kind: known limitation
@@ -71,8 +71,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: recovering took about 114 lines (`_peek`, `_inside*`, `_exit_code`) reaching into CPython's internals,
   to save 2 s.
 - Revisit when: someone hits it on a free-threaded build, or CPython fixes the poll lock.
-- Approved: 2026-10-23, the user chose "Known limitation (Recommended)". Re-worded after the 1.56 review
-  measured it: 2026-10-23, the user chose "Accept both (Recommended)".
+- Approved: 2026-10-23, the user chose "Known limitation (Recommended)". Re-worded in 1.56, when it was
+  measured: 2026-10-23, the user chose "Accept both (Recommended)".
 
 ### A program's own handler exception during a serial start counts as a start failure
 - Kind: known limitation
@@ -401,4 +401,4 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: `_check_pass_fds` accepts any open descriptor.
 - Plan (1.74): `_check_pass_fds` refuses 0 to 2 with a message naming the number, so the mistake is loud.
 - Revisit when: 1.74.
-- Noted: 2026-11-28, from hpcp 10.01's reviews (a deferral, not asked).
+- Noted: 2026-11-28, found in hpcp 10.01 (a deferral, not asked).
