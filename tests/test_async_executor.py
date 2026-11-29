@@ -1,4 +1,5 @@
 import _thread
+import collections
 import os
 import subprocess
 import sys
@@ -500,6 +501,26 @@ def test_a_cleanup_that_times_out_leaves_the_dispatcher_tracked_for_the_next_cal
 		ex.stop(timeout=10)
 
 
+def test_a_command_a_timed_out_cleanup_did_not_wait_for_stays_in_wait_and_running_threads(monkeypatch):
+	# the command's thread is still stopping it when cleanup(timeout=0) returns ( its kill waits for the test ): wait() and
+	# runningThreads keep it until it ends, as they keep the dispatcher ( cleanup() once cleared every tracked thread )
+	release = _slow_kill(monkeypatch)
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	task = ex.run_command(['sleep', '30'])
+	try:
+		_started(task)
+		assert ex.cleanup(timeout=0) == []
+		thread = task.thread
+		assert thread is not None and thread in ex.runningThreads
+		assert thread in ex.wait(timeout=0.2)
+		release.set()
+		assert ex.wait(timeout=10) == []
+		assert ex.runningThreads == [] and task.returncode is not None
+	finally:
+		release.set()
+		ex.stop(timeout=10)
+
+
 @pytest.mark.slow
 def test_executor_join_prints_errors(capsys):
 	ex = AsyncExecutor(max_threads=1, quiet=True)
@@ -789,6 +810,42 @@ def test_interrupted_reap_leaves_no_dead_thread_behind():
 	assert task.thread is None
 	done = _wait_in_thread(ex, 1)
 	assert done.wait(2)
+
+
+class _InterruptedPop(collections.deque):
+	'''A deque whose next popleft() takes the item and then raises KeyboardInterrupt: a Ctrl-C between _reap()'s popleft() and its try'''
+	armed = True
+
+	def popleft(self):
+		item = super().popleft()
+		if self.armed:
+			self.armed = False
+			raise KeyboardInterrupt
+		return item
+
+
+def test_a_ctrl_c_between_reaps_popleft_and_its_try_leaves_no_finished_thread_listed():
+	# the thread whose item the interrupt took is off _finished and still tracked, and nothing reaps it again: it is finished,
+	# so runningThreads leaves it out ( a loop that waits for runningThreads to be empty would never end )
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	ex.run_command(['true'])
+	# the dispatcher and the command's thread have both finished and reported it
+	deadline = time.monotonic() + 10
+	while time.monotonic() < deadline:
+		threads = list(ex._threads)
+		if threads and all(thread.done.is_set() for thread in threads) and {entry[0] for entry in list(ex._finished)} == set(threads):
+			break
+		time.sleep(0.01)
+	else:
+		raise AssertionError('the threads never reported themselves finished')
+	ex._finished = _InterruptedPop(ex._finished)
+	with pytest.raises(KeyboardInterrupt):
+		ex.runningThreads
+	# ( the other thread's item is reaped now )
+	ex._reap()
+	assert len(ex._threads) == 1 and next(iter(ex._threads)).done.is_set()
+	assert ex.runningThreads == []
+	assert ex.wait(timeout=2) == []
 
 
 def test_wait_deadline_returns_despite_stale_bookkeeping():
