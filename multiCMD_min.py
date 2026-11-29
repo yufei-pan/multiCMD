@@ -275,7 +275,7 @@ class AsyncExecutor:
 		with self._lock:
 			for call in self._queue:
 				for entry in call.entries:entry[0]._env=entry[0]._extra_env=None
-			self.tasks=[];self._queue.clear();self._threads.clear()
+			self.tasks=[];self._queue.clear()
 		return self.tasks
 	def join(self,timeout=None,threads=...,print_error=True):
 		self.wait(timeout=timeout,threads=threads)
