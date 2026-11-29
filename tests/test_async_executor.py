@@ -179,11 +179,16 @@ def test_a_command_waiting_for_its_calls_limit_takes_no_permit_of_the_executor(t
 
 @pytest.mark.parametrize('where', ['the executor', 'no semaphore'])
 def test_a_max_threads_of_none_given_to_a_call_is_not_given(tmp_path, where):
-	# 1.72 ran it as if it had not been given, and it is no limit of the call's own ( the executor's, or the object default
-	# for a call that has no semaphore, is ): both commands run together
-	ex = AsyncExecutor(max_threads=2, quiet=True)
-	ex.run_commands([_meet(tmp_path, n, 2) for n in range(2)], max_threads=None, **({} if where == 'the executor' else {'sem': None}))
-	_all_exit_0(ex, 2)
+	# 1.72 ran it as if it had not been given, and it is no limit of the call's own: a call on the executor's semaphore of 2
+	# runs two together; a call with no semaphore is limited by the object default ( 1 ), not unlimited
+	if where == 'the executor':
+		ex = AsyncExecutor(max_threads=2, quiet=True)
+		ex.run_commands([_meet(tmp_path, n, 2) for n in range(2)], max_threads=None)
+		_all_exit_0(ex, 2)
+	else:
+		ex = AsyncExecutor(max_threads=1, quiet=True)
+		ex.run_commands([_at_most(tmp_path, n, 1) for n in range(3)], max_threads=None, sem=None)
+		_all_exit_0(ex, 3)
 
 
 @pytest.mark.parametrize('max_threads', [1.5, 2.5, float('nan')])
@@ -231,6 +236,9 @@ def test_the_object_default_is_read_only_where_it_sizes_a_semaphore(max_threads)
 	ex.run_command(['true'], max_threads=None)
 	assert ex.wait(timeout=10) == []
 	assert ex.get_return_codes() == [0, 0]
+	# it is read where it makes the semaphore: None ( and 1.5 ) is a TypeError there
+	with pytest.raises(TypeError):
+		AsyncExecutor(max_threads=max_threads)
 
 
 def test_stop_ends_what_a_calls_limit_holds_back_with_the_call(tmp_path):
@@ -270,6 +278,29 @@ def test_a_command_stopped_while_it_waits_for_a_permit_still_queues_its_calls_ne
 	assert ex.runningThreads == []
 
 
+@pytest.mark.parametrize('first, given', [(['false'], {}), (['mcmd-no-such-command'], {}), (['sleep', '5'], {'timeout': 0.3})],
+	ids=['exits non-zero', 'not found', 'times out'])
+def test_a_calls_next_command_is_queued_however_the_one_before_it_ended(first, given):
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	tasks = ex.run_commands([first, ['true'], ['true']], max_threads=1, **given)
+	start = time.monotonic()
+	assert ex.wait(timeout=30) == []
+	assert time.monotonic() - start < 4
+	assert tasks[0].returncode not in (0, None) and [task.returncode for task in tasks[1:]] == [0, 0]
+
+
+def test_wait_with_a_timeout_leaves_what_a_calls_limit_holds_back_for_a_later_wait(tmp_path):
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
+	_started(tasks[0])
+	start = time.monotonic()
+	alive = ex.wait(timeout=0.3)
+	assert time.monotonic() - start < 3 and alive
+	assert [task.returncode for task in tasks] == [None, None, None]
+	(tmp_path / 'go').touch()
+	_all_exit_0(ex, 3)
+
+
 def test_ctrl_c_during_wait_stops_a_call_held_back_by_its_limit_as_well():
 	shared = threading.Semaphore(2)
 	ex = AsyncExecutor(semaphore=shared, quiet=True)
@@ -282,22 +313,98 @@ def test_ctrl_c_during_wait_stops_a_call_held_back_by_its_limit_as_well():
 	assert shared.acquire(blocking=False) and shared.acquire(blocking=False)
 
 
-def test_a_commands_end_starts_a_dispatcher_for_its_calls_next_one_and_fails_it_when_it_cannot(monkeypatch, tmp_path):
+@pytest.mark.parametrize('how', ['start', 'make'])
+def test_a_commands_end_starts_a_dispatcher_for_its_calls_next_one_and_fails_it_when_it_cannot(monkeypatch, tmp_path, how):
 	# the dispatcher has gone by the time the call's first command ends, so that end starts one: the first such start fails
-	# ( the second command fails, as one whose thread cannot be started does ), and the next one starts it
+	# ( or its thread object cannot be made: the second command fails, as one whose thread cannot be started does ), and the
+	# next one starts it
 	ex = AsyncExecutor(max_threads=2, quiet=True)
-	_fail_nth_start(monkeypatch, ex._dispatch, 2)
+	(_fail_nth_start if how == 'start' else _fail_nth_make)(monkeypatch, ex._dispatch, 2)
 	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
 	_started(tasks[0])
-	deadline = time.monotonic() + 10
-	while ex._dispatching and time.monotonic() < deadline:
-		time.sleep(0.005)
-	assert not ex._dispatching
+	_dispatcher_gone(ex)
 	(tmp_path / 'go').touch()
 	assert ex.wait(timeout=30) == []
 	assert [task.returncode for task in tasks] == [0, -1, 0]
 	assert "cannot start its thread" in tasks[1].stderr[0]
 	assert ex.runningThreads == [] and not ex._dispatching
+
+
+def test_a_stopped_command_is_skipped_and_starts_no_dispatcher_when_its_calls_command_ends(monkeypatch, tmp_path):
+	# the second command is stopped while the first runs: its call's next is the third, and the one start that fails is the
+	# third's ( a start for the second would have failed, or been skipped, and the third run )
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	_fail_nth_start(monkeypatch, ex._dispatch, 2)
+	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1, extra_env={'MCMD_X': '1'})
+	_started(tasks[0])
+	_dispatcher_gone(ex)
+	tasks[1].stop = True
+	(tmp_path / 'go').touch()
+	assert ex.wait(timeout=30) == []
+	assert [task.returncode for task in tasks] == [0, None, -1]
+	assert tasks[1].stderr == [] and 'cannot start its thread' in tasks[2].stderr[0]
+	assert all(task._extra_env is None for task in tasks[1:])
+	assert ex.runningThreads == [] and not ex._dispatching
+
+
+def test_a_command_that_ends_as_run_commands_cannot_start_its_dispatcher_still_queues_its_calls_next(monkeypatch, tmp_path):
+	# the held command ends while the dispatcher run_commands() starts is being started, and fails to start: the call's next
+	# command is queued after it, and runs ( it was left queued behind a dispatcher that never ran, and never started )
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	tasks = ex.run_commands([_held(tmp_path), ['true']], max_threads=1)
+	_started(tasks[0])
+	_dispatcher_gone(ex)
+	real = multiCMD._Thread.start
+	def start(self):
+		if getattr(self, '_target', None) == ex._dispatch:
+			monkeypatch.setattr(multiCMD._Thread, 'start', real)
+			(tmp_path / 'go').touch()
+			deadline = time.monotonic() + 5
+			while tasks[0].returncode is None and time.monotonic() < deadline:
+				time.sleep(0.002)
+			time.sleep(0.05)
+			raise RuntimeError("can't start new thread")
+		real(self)
+	monkeypatch.setattr(multiCMD._Thread, 'start', start)
+	with pytest.raises(RuntimeError, match="can't start new thread"):
+		ex.run_commands([['true']])
+	assert ex.wait(timeout=30) == []
+	# the refused call's command is skipped, the other call's runs
+	assert [task.returncode for task in ex.tasks] == [0, 0, None]
+	assert ex.tasks[2].stop and not ex._dispatching and not ex._queue
+
+
+def test_what_a_calls_command_queued_as_run_commands_cannot_start_its_dispatcher_fails_with_it(monkeypatch, tmp_path):
+	# the held command's end has queued its call's next, and not yet asked for a dispatcher, when run_commands() asks for one
+	# that cannot start: the queued command fails ( as one whose thread cannot be started does, and the call's later ones go
+	# on ), the refused call's is skipped, and the end's own ask finds nothing queued
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
+	_started(tasks[0])
+	_dispatcher_gone(ex)
+	_fail_nth_start(monkeypatch, ex._dispatch, 1)
+	real, queued, refused = ex._start_dispatcher, threading.Event(), threading.Event()
+	def ask(*args):
+		if not args:
+			# a command's end: its call's next is queued, and this waits for run_commands() to have asked
+			queued.set()
+			refused.wait(10)
+		try:
+			return real(*args)
+		finally:
+			if args:
+				refused.set()
+	monkeypatch.setattr(ex, '_start_dispatcher', ask)
+	(tmp_path / 'go').touch()
+	assert queued.wait(10)
+	with pytest.raises(RuntimeError, match="can't start new thread"):
+		ex.run_commands([['true']], extra_env={'MCMD_X': '1'})
+	assert ex.wait(timeout=30) == []
+	# the second fails, the third is tried for its own dispatcher and runs
+	assert [task.returncode for task in ex.tasks] == [0, -1, 0, None]
+	assert 'cannot start its thread' in tasks[1].stderr[0]
+	assert ex.tasks[3].stop and ex.tasks[3]._extra_env is None
+	assert ex.runningThreads == [] and not ex._dispatching and not ex._queue
 
 
 @pytest.mark.slow
@@ -744,15 +851,17 @@ def _slow_kill(monkeypatch):
 	return release
 
 
-@pytest.mark.parametrize('how', ['executor', 'join_threads', 'pool', 'serial'])
+@pytest.mark.parametrize('how', ['executor', 'executor, call limited to 1', 'join_threads', 'pool', 'serial'])
 def test_a_second_ctrl_c_during_the_stop_gets_out_at_once(monkeypatch, how):
 	release = _slow_kill(monkeypatch)
 	ex = AsyncExecutor(max_threads=2, quiet=True)
+	tasks = []
 	try:
 		start = time.monotonic()
 		with pytest.raises(KeyboardInterrupt) as info, sigint_main_after(0.3, 0.8):
-			if how == 'executor':
-				ex.run_commands([['sleep', '30']] * 2)
+			if how.startswith('executor'):
+				# ( a limited call: its commands that never got queued are there while the stop waits )
+				tasks = ex.run_commands([['sleep', '30']] * 3, **({'max_threads': 1} if 'limited' in how else {}))
 				ex.wait()
 			elif how == 'join_threads':
 				multiCMD.run_commands([['sleep', '30']] * 2, max_threads=2, quiet=True, wait_for_return=False)
@@ -769,6 +878,9 @@ def test_a_second_ctrl_c_during_the_stop_gets_out_at_once(monkeypatch, how):
 	finally:
 		release.set()
 		ex.stop(timeout=10)
+		if 'limited' in how:
+			# the call's other commands are skipped, never started
+			assert ex.runningThreads == [] and [task.returncode for task in tasks[1:]] == [None, None]
 		multiCMD.join_threads(timeout=10)
 		if how == 'serial':
 			multiCMD.kill_all()
@@ -812,6 +924,26 @@ def _wait_until_it_runs(thread):
 	while not _runs(thread) and time.monotonic() < deadline:
 		time.sleep(0.001)
 	assert _runs(thread)
+
+
+def _fail_nth_make(monkeypatch, target, n):
+	'''Make the nth _Thread made to run target raise a MemoryError: there is no thread object to track, start or give up'''
+	real_init = multiCMD._Thread.__init__
+	count = [0]
+	def init(self, thread_target, *args, **kwargs):
+		if thread_target == target:
+			count[0] += 1
+			if count[0] == n:
+				raise MemoryError('no memory for a thread object')
+		real_init(self, thread_target, *args, **kwargs)
+	monkeypatch.setattr(multiCMD._Thread, '__init__', init)
+
+
+def _dispatcher_gone(ex):
+	deadline = time.monotonic() + 10
+	while ex._dispatching and time.monotonic() < deadline:
+		time.sleep(0.005)
+	assert not ex._dispatching
 
 
 def _fail_nth_start(monkeypatch, target, n, exc=RuntimeError("can't start new thread"), after=False):
@@ -971,22 +1103,24 @@ def test_a_join_after_an_interrupted_one_left_the_tstate_lock_held_does_not_bloc
 		thread._tstate_lock.release()
 
 
-def test_ctrl_c_before_the_dispatcher_runs_skips_the_call_and_leaves_the_queue_to_the_next_one(monkeypatch):
+@pytest.mark.parametrize('limit', [{}, {'max_threads': 1}], ids=['unlimited call', 'call limited to 1'])
+def test_ctrl_c_before_the_dispatcher_runs_skips_the_call_and_ends_the_queue(monkeypatch, limit):
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	_fail_nth_start(monkeypatch, ex._dispatch, 1, KeyboardInterrupt())
 	with pytest.raises(KeyboardInterrupt):
-		ex.run_commands([['true']] * 2)
-	assert not ex._dispatching and ex.runningThreads == []
-	# the same outcome as when the dispatcher got to run: the interrupted call's commands are skipped
-	assert all(task.stop for task in ex.tasks)
+		ex.run_commands([['true']] * 3, extra_env={'MCMD_X': '1'}, **limit)
+	assert not ex._dispatching and ex.runningThreads == [] and not ex._queue
+	# the same outcome as when the dispatcher got to run: the interrupted call's commands are skipped, those a limit held
+	# back as well
+	assert all(task.stop and task._extra_env is None and task._env is None for task in ex.tasks)
 	ex.run_commands([['true']])
 	assert ex.wait(timeout=10) == []
-	assert [task.returncode for task in ex.tasks] == [None, None, 0]
-	assert all(task._extra_env is None and task._env is None for task in ex.tasks)
+	assert [task.returncode for task in ex.tasks] == [None, None, None, 0]
 
 
+@pytest.mark.parametrize('limit', [{}, {'max_threads': 1}], ids=['unlimited call', 'call limited to 1'])
 @pytest.mark.parametrize('where', ['the dispatcher thread', 'the queue'])
-def test_ctrl_c_while_run_commands_queues_or_makes_the_dispatcher(monkeypatch, where):
+def test_ctrl_c_while_run_commands_queues_or_makes_the_dispatcher(monkeypatch, where, limit):
 	# a Ctrl-C while the dispatcher _Thread is made, or right after the commands are queued
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	armed = [True]
@@ -1007,12 +1141,13 @@ def test_ctrl_c_while_run_commands_queues_or_makes_the_dispatcher(monkeypatch, w
 					raise KeyboardInterrupt
 		ex._queue = Queue()
 	with pytest.raises(KeyboardInterrupt):
-		ex.run_commands([['true']])
+		ex.run_commands([['true']] * 3, extra_env={'MCMD_X': '1'}, **limit)
 	# before the fix _dispatching stayed True with no dispatcher: later calls only queued, wait() returned at once
 	assert not ex._dispatching
 	ex.run_commands([['true']])
 	assert ex.wait(timeout=10) == []
-	assert [task.returncode for task in ex.tasks] == [None, 0]
+	assert [task.returncode for task in ex.tasks] == [None, None, None, 0]
+	assert all(task._extra_env is None for task in ex.tasks)
 
 
 @pytest.mark.parametrize('limited', [False, True], ids=['unlimited call', 'call limited to 1'])
