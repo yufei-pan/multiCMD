@@ -24,6 +24,18 @@ def test_executor_run_wait_results_codes():
 	assert ex.get_results() == [["a"], ["b"], []]
 
 
+def test_a_call_without_a_semaphore_takes_max_threads_0_as_all_at_once():
+	# the executor's own semaphore holds max_threads; a call that brings none gets one the size of the call, for 0 ( a
+	# semaphore of 0 would start nothing )
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	try:
+		ex.run_commands([["true"], ["true"], ["true"]], max_threads=0, sem=None)
+		assert ex.wait(timeout=10) == []
+		assert ex.get_return_codes() == [0, 0, 0]
+	finally:
+		ex.stop(timeout=5)
+
+
 @pytest.mark.slow
 def test_executor_join_prints_errors(capsys):
 	ex = AsyncExecutor(max_threads=1, quiet=True)
@@ -604,7 +616,7 @@ def test_ctrl_c_while_fire_and_forget_threads_start(monkeypatch, after):
 	real_build = multiCMD._build_tasks
 	def build(*args, **kwargs):
 		built = real_build(*args, **kwargs)
-		tasks.extend(built[0])
+		tasks.extend(built)
 		return built
 	monkeypatch.setattr(multiCMD, '_build_tasks', build)
 	# ( the first thread got to its target before the second start fails, see _fail_nth_start )

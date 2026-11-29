@@ -345,7 +345,7 @@ def _builds(monkeypatch):
 	'''The tasks every run_commands() call builds, in a list'''
 	tasks = []
 	real_build = multiCMD._build_tasks
-	monkeypatch.setattr(multiCMD, '_build_tasks', lambda *a, **k: (lambda built: (tasks.extend(built[0]), built)[1])(real_build(*a, **k)))
+	monkeypatch.setattr(multiCMD, '_build_tasks', lambda *a, **k: (lambda built: (tasks.extend(built), built)[1])(real_build(*a, **k)))
 	return tasks
 
 

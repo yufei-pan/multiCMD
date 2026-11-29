@@ -828,10 +828,12 @@ class AsyncExecutor:
 			extra_env = self.extra_env
 		if pass_fds is ...:
 			pass_fds = self.pass_fds
-		taskObjects, _ = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
+		# a call refused for its max_threads ( the wrong type ) runs no sudo -v, so it is checked before _build_tasks
+		unlimited = not sem and max_threads < 1
+		taskObjects = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 			dry_run=dry_run)
 		if not sem:
-			sem = threading.Semaphore(max_threads if max_threads >= 1 else max(len(taskObjects), 1))
+			sem = threading.Semaphore(max(len(taskObjects), 1) if unlimited else max_threads)
 		# the executor's task list keeps growing, so commands count as concurrent whenever max_threads allows it
 		concurrent = max_threads != 1
 		use_color = _resolve_color(color, concurrent)
@@ -2504,7 +2506,7 @@ def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, ext
 	runs here, unless dry_run ( see _sudo )
 
 	@returns:
-		tuple[list[Task], bool]: The tasks and whether sudo is used
+		list[Task]: The tasks
 	'''
 	global USE_SUDO
 	global SUDO_PATH
@@ -2539,7 +2541,7 @@ def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, ext
 		task._pass_fds = pass_fds
 		task._at_exit = at_exit
 		task._unread = unread
-	return tasks, bool(use_sudo)
+	return tasks
 
 def _terminal():
 	'''
@@ -2570,8 +2572,11 @@ def _sudo(dry_run):
 	no question: an ssh agent, Kerberos ), which -n would refuse; but each of its refusals is a failed login to pam_faillock.
 	So there sudo -v decides: where it fails, sudo found no way to sign in without a person ( it asks the same PAM and
 	askpass helper as for a command ), and the commands run as sudo -n, which still runs what a NOPASSWD rule allows and
-	counts no failed login ( sudo 1.9.9 runs PAM for -n, and counts each )
+	counts no failed login on sudo 1.8.23, 1.9.5 or 1.9.16 ( sudo 1.9.9 runs PAM for -n, and counts each ).
+	Off POSIX ( Windows' own sudo takes neither -v nor -n ) it is plain sudo, and no sudo -v runs.
 	'''
+	if not _IS_POSIX:
+		return [SUDO_PATH]
 	where = _terminal()
 	signed_in = dry_run or _validate_sudo(where)
 	return [SUDO_PATH] if where is None and signed_in else [SUDO_PATH, '-n']
@@ -2864,10 +2869,12 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		list: The output of the commands ( list[None] | list[int] | list[list[str]] | list[Task] | None )
 	'''
 	# initialize the tasks
-	tasks, _ = _build_tasks(commands, parse=parse, use_sudo=use_sudo, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
+	# a call refused for its max_threads ( the wrong type ) runs no sudo -v, so it is checked before _build_tasks
+	unlimited = max_threads < 1
+	tasks = _build_tasks(commands, parse=parse, use_sudo=use_sudo, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 		dry_run=dry_run)
 	# run the tasks with max_threads. if max_threads is 0, use the number of commands
-	if max_threads < 1:
+	if unlimited:
 		max_threads = len(tasks)
 	# concurrent runs get [#] prefixes ( when asked ) and colors ( on a terminal )
 	concurrent = len(tasks) > 1 and max_threads != 1
