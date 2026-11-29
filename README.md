@@ -380,11 +380,14 @@ seconds (the constructor's `timeout` is only the per-command inactivity timeout)
 `run_commands`, as constructor defaults or per call. One dispatcher thread
 starts each queued command only after taking a permit from the semaphore, so with a
 limit the executor holds at most one thread per permit plus the dispatcher, however many
-commands are queued. The executor's `max_threads=0` (or less) is no limit, as for
-`run_commands`. A `max_threads` given to one call limits that call within the
-semaphore it uses (the executor's, or a `sem` given to the call), never past it, and
-holds back no command of another call. A call's commands start in their order. A
-`max_threads` that is not a whole number is a `TypeError`. A command's `task.thread`
+commands are queued. An executor given no semaphore, with `max_threads=0` (or less, or
+`inf`), has no limit, as for `run_commands`. A `max_threads` given to one call limits that
+call within the semaphore it uses (the executor's, or a `sem` given to the call; with
+`sem=None`, the call's own `max_threads`, or the executor's when it gives none), never
+past it, and holds back no command of another call. A call's commands start in their
+order. A `max_threads` below 1 (or `inf`) is no limit; any other value that is not a
+whole number is a `TypeError`, in a call and in a constructor that makes the semaphore.
+A command's `task.thread`
 is `None` until it starts, and goes back to `None` once it has finished and the
 executor has joined its thread, so a
 large batch does not keep a `Thread` object per finished command. `stop()` skips
@@ -558,8 +561,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 ## Upgrading to 1.73 from 1.72
 
-- Nothing needs doing unless a program builds an `AsyncExecutor` with `max_threads` 0 or less, a float or `semaphore=None`,
-  or gives `max_threads` to its `run_command(s)`. `mcmd` and the module-level `run_command(s)` are unchanged.
+- Nothing needs doing unless a program builds an `AsyncExecutor` with no semaphore and `max_threads` 0 or less, with a
+  `max_threads` that is not a whole number, or with `semaphore=None`, or gives `max_threads` to its `run_command(s)`. `mcmd`
+  and the module-level `run_command(s)` are unchanged.
 - Fix: `AsyncExecutor(max_threads=0)`, or a negative value, with no `semaphore` given, runs every command at once, as
   `run_commands(max_threads=0)` and `mcmd -m 0` do (1.72 started nothing, with no error, and `join()` never returned; a
   negative value raised `ValueError`).
@@ -567,12 +571,13 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   executor's, or a `sem` given to the call): it can lower the limit for the call, never raise it, and 0 or less adds none
   (1.72 ignored it there, so `max_threads=1` on an executor of four now runs that call one at a time). It holds back no
   command of another call. A call given a `sem` is limited by that one instead of the executor's, and `sem=None` by its
-  `max_threads` alone, as before; with `semaphore=None` on the executor the calls no longer wait for each other (1.72
-  made a call's limit hold up the calls queued after it).
-- Changed: a `max_threads` given to an executor's call or constructor that is not a whole number (`1.5`) raises
-  `TypeError`, as `run_commands` does where it counts its workers (1.72 made a semaphore of it that never blocks). A string
-  given to a call raises `TypeError` before anything runs, where 1.72 ignored it under the executor's semaphore. `None`
-  given to a call is the same as not giving it.
+  `max_threads`, or the executor's when it gives none, as before; with `semaphore=None` on the executor the calls no longer
+  wait for each other (1.72 made a call's limit hold up the calls queued after it).
+- Changed: a `max_threads` given to an executor's call, or to its constructor when it makes the semaphore, that is not a
+  whole number (`1.5`) raises `TypeError` (1.72 made a semaphore of it that never blocks); below 1 (`0.5` too) and `inf` are
+  no limit. A string given to a call raises `TypeError` before anything runs, where 1.72 ignored it under the executor's
+  semaphore. `None` given to a call is the same as not giving it (1.72 raised `TypeError` for it on a call with no
+  semaphore).
 
 ## Upgrading to 1.72 from 1.71
 

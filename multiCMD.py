@@ -653,7 +653,7 @@ class AsyncExecutor:
 		starts, and goes back to None once it has finished and the executor has joined its thread,
 		so finished tasks do not keep their Thread objects.
 		@params:
-			max_threads: The most commands that run at once ( int; 0 or less: no limit, as for run_commands ). With a semaphore
+			max_threads: The most commands that run at once ( int; 0 or less, or inf: no limit, as for run_commands ). With a semaphore
 				given, that semaphore is the limit instead
 			semaphore: The semaphore every call's commands take a permit from ( threading.Semaphore; None: none, so a call is
 				limited only by its own max_threads )
@@ -893,7 +893,7 @@ class AsyncExecutor:
 		@params:
 			commands: A list of commands to run ( list[str] | list[list[str]] )
 			timeout: The inactivity timeout for each command to override the object default
-			max_threads: The most of the call's commands that run at once ( int; 0 or less, or None: no limit of its own ), within
+			max_threads: The most of the call's commands that run at once ( int; 0 or less, inf or None: no limit of its own ), within
 				sem's limit: it can lower the executor's limit for the call, never raise it, and holds back no command of another
 				call. With no semaphore ( sem=None, or an executor made with semaphore=None or max_threads 0 or less ) the call's
 				limit is this, or the object default

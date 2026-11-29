@@ -87,7 +87,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     exists. The exception is then taken for a thread that could not start: the pool (unless quiet) says "started 7
     of 8 threads" and runs its commands to the end, a fire-and-forget batch records that command as failed (-1) and
     runs it anyway, and the program's own timeout never fires.
-  - Measured by the fix round, with 1,000 exceptions aimed at random into the first 2 ms (6 ms on 3.6) of an
+  - Measured with 1,000 exceptions aimed at random into the first 2 ms (6 ms on 3.6) of an
     8-command batch: 7 to 16 of the pools and 8 to 13 of the fire-and-forget batches lost it, on 3.6, 3.12 and
     3.14; without the fix, 928 of 1,000 pools did, on 3.12. 1.59 lost it for the whole of its starts too (a median
     1.3 ms of an 8-worker batch's), and 1.60 without the fix for 2.2 ms.
@@ -130,8 +130,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     commands never start and a later `run_commands()` or `cleanup()` on it blocks, and so does `wait()` if its dispatcher was running; with the live-output lock, the next call that is not
     quiet hangs at its first output line ("Running command: ..."), before it starts its command, and commands still
     running are no longer read, so one that fills its pipe stalls. Only a program that catches the Ctrl-C and keeps
-    going (an interactive prompt, say) gets that far; nothing is orphaned, and the exit does not hang. Measured by
-    the 1.56 review with real signals aimed at the executor's locked region: about 60% of those interrupts left the
+    going (an interactive prompt, say) gets that far; nothing is orphaned, and the exit does not hang. Measured in
+    1.56 with real signals aimed at the executor's locked region: about 60% of those interrupts left the
     lock held on 3.14, 0.2 - 0.5% on 3.6 - 3.9, none on 3.10 and 3.12. The same in 1.55.
   - **A Python-level primitive** (`threading.Semaphore`, `Condition`): on every Python, 3.10 to 3.13 included,
     because their `acquire`, `release`, `__enter__` and `__exit__` are Python code, where the Ctrl-C can land
@@ -175,14 +175,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   with every command still running. The next Ctrl-C works. CPython ignores an exception raised inside a weakref
   callback, and `threading` keeps every `Thread` in a `WeakSet` (`threading._dangling`), whose callback runs on the
   main thread when a finished thread is freed there.
-  - Measured by the 1.60 review: stops at random moments in the first 4 ms of an 8-command batch, 1.60 against 1.59.
+  - Measured in 1.60: stops at random moments in the first 4 ms of an 8-command batch, 1.60 against 1.59.
   - 3 times 5,000 stops: 3.12 dropped 23 (0.15 %) against 11 (0.07 %); 3.14 dropped 22 (0.15 %), and 1.59 hung in
     all three runs (the thread-start hang that 1.60 fixes).
   - 1,500 stops: 3.6 dropped 1 against 0, 3.13 2 against 0, 3.14 3 against 0, and the free-threaded 3.13t 53
     against 52.
   - Serial runs drop fewer stops with 1.60 than with 1.59, since a command's readers are no longer `Thread`s in that
     `WeakSet`; pools dropped none with either.
-  - Also in a serial run (widened by the 1.61 review): a Ctrl-C that lands in `Popen`'s cleanup (`Popen.__del__`) of a
+  - Also in a serial run (widened in 1.61): a Ctrl-C that lands in `Popen`'s cleanup (`Popen.__del__`) of a
     command that has finished, on the main thread, is dropped the same way. Python prints "Exception ignored in: ...
     Popen.__del__" with the `KeyboardInterrupt`'s traceback on stderr, the run goes on, and the next Ctrl-C works: press
     it again. Measured with SIGINTs aimed at random into back-to-back serial `run_command(['true'])` and
@@ -195,14 +195,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   loss of about 1 in 700 of the first Ctrl-Cs that land in those few ms, with the next one working.
 - Revisit when: someone hits it, or CPython stops ignoring an exception in a weakref callback or a `__del__`.
 - Approved: 2026-11-11, the user chose "Release; note it (Recommended)". Widened to serial runs and `Popen.__del__`
-  2026-11-11 (the 1.61 review's P1): the user chose "Widen the entry (Recommended)".
+  2026-11-11 (found in 1.61): the user chose "Widen the entry (Recommended)".
 
 ### On Python 3.6 - 3.10 a Ctrl-C as a command starts waits for the exec wrapper's Popen
 - Kind: known limitation
 - What the operator sees: on Python 3.6 - 3.10 (macOS 3.9 included), in a serial run, a Ctrl-C that arrives while
   multiCMD starts a command waits for the exec wrapper's `Popen` to return (the fork, the exec of the Python binary
   itself, and the read of Popen's error pipe), then stops the command as usual. Normally that is about 1 ms, and 2 - 5 ms
-  at p99: the 1.61 review aimed 1,000 SIGINTs at random into back-to-back serial `true` and `sleep 0.005` commands, and
+  at p99: in 1.61, 1,000 SIGINTs were aimed at random into back-to-back serial `true` and `sleep 0.005` commands, and
   the time from a SIGINT until the `KeyboardInterrupt` reached the caller was p50 / p90 / p99 11.6 / 14.4 / 20.8 ms on 3.6
   and 11.5 / 14.4 / 19.6 ms on 3.10, against 10.4 / 12.3 / 17.3 and 10.5 / 11.8 / 14.5 ms with 1.60 (about 10 ms of it is
   the stop's own wait between SIGINT and SIGTERM). If the exec of the Python binary itself hangs (a venv on an NFS mount
@@ -239,8 +239,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: Windows has no cheap way to ask a pipe whether its reader is still there (`PeekNamedPipe` through `ctypes` would be
   the route, testable only on GitHub's Windows runner). cas runs on Linux HPC hosts.
 - Revisit when: a Windows user hits it.
-- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". The user did not ask for it explicitly; the 1.63
-  review's second opinion found it.
+- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". The user did not ask for it explicitly; it was
+  found in 1.63.
 
 ### A program that imports multiCMD learns that its reader quit only from a failed write
 - Kind: known limitation
@@ -294,12 +294,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   stdout left `O_NONBLOCK`).
 - Why: a correct retry needs mcmd's own write loop on the descriptor (with a wait for POLLOUT). Retrying through Python's
   stdout lost bytes once a single write passed its 8 KB buffer: 78,560 of 1,000,000 bytes with 20 KB writes, 336,448 with 100
-  KB, none with 100-byte writes (Docker, Python 3.14 and 3.6, the 1.63 second review's `pi.py`). The `O_NONBLOCK` is another
+  KB, none with 100-byte writes (Docker, Python 3.14 and 3.6, measured in 1.63). The `O_NONBLOCK` is another
   program's bug in the environment, and it breaks every other program that writes to that terminal.
 - Revisit when: someone hits it.
 - Approved: 2026-11-12, the user chose "Known limitation (Recommended)". Widened 2026-11-12 (a reader that quits after the
-  EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask for it, the
-  1.63 re-review's second opinion found it. Widened 2026-11-13 to `mcmd` on a socket stdout: the user chose "Approve the
+  EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask for it, it was
+  found in 1.63. Widened 2026-11-13 to `mcmd` on a socket stdout: the user chose "Approve the
   sentence (Recommended)".
 
 ### A program that read part of a line at a terminal itself keeps the rest of it
@@ -376,3 +376,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a tool draws past its total in practice.
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
+
+### The module-level run_commands() reads a float max_threads by accident
+- Kind: deferred (1.74)
+- What the operator sees: `run_commands(commands, max_threads=1.5)` (or `2.0`, `2.5`) raises `TypeError: 'float' object cannot
+  be interpreted as an integer` from `range()`, where it counts its workers, with three commands, and runs with one: the same
+  call works or fails by how many commands it is given. Below 1 (`0.5` too) is all at once, and `1.0` is one at a time. An
+  `AsyncExecutor` (1.73) reads the same values by one rule, whatever the number of commands: below 1 is no limit, a whole
+  float (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14). No cas tool passes a float.
+- Why: found in 1.73. Changing what the module-level function accepts reaches hpcp, statblk and statbtrfs, which embed it and
+  take a change only at their next embed; 1.73 is an executor release.
+- Plan (1.74): `run_commands()` reads `max_threads` with `_limit`, before `sudo -v`, so `max_threads` reads the same in every
+  API (the embedding tools take it at their next embed). A test for each of 1.5, 2.0, 0.5, `inf`, `None` and a string, with
+  one command and with three.
+- Revisit when: 1.74.
+- Noted: 2026-11-28 (a deferral, not asked).
