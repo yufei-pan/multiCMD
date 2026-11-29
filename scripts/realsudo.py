@@ -10,13 +10,13 @@ multiCMD, not installed with it ( setup.py installs scripts/multiCMD only ).
 	                                              on stdout, one log per case in --logs=DIR ( default: a new temporary
 	                                              directory, named at the end ); --repeat=N runs each N times;
 	                                              --sudo= --setup= --where= --front= ( comma lists ) pick cases;
-	                                              --order=middle|last: where the command a rule refuses runs
+	                                              --commands=middle|last|one: which commands run ( below )
 	                                              --jobs=N cases at once ( default: one per CPU )
 	python3 scripts/realsudo.py clean             remove the images
 
 A case is a sudo, a setup, where multiCMD runs and its front ( mcmd, or the library: `set_sudo`, one `run_commands` call ).
-Three commands run one after the other: `id -u`, `whoami`, `id -g` ( --order=last: `id -u`, `id -g`, `whoami`, so a command that
-a setup refuses runs last ). The setups ( the password is "secret" ):
+Commands run one after the other: `id -u`, `whoami`, `id -g` ( --commands=last: `id -u`, `id -g`, `whoami`, so the command a
+rule refuses runs last; --commands=one: `whoami` alone ). The setups ( the password is "secret" ):
 	password    a password rule for all            nopasswd    NOPASSWD for all
 	some        NOPASSWD for id beside a password rule for all ( so whoami wants the password )
 	askpass     a password, with an askpass helper ( SUDO_ASKPASS, DISPLAY ) that answers it
@@ -57,8 +57,9 @@ SETUPS = ['password', 'nopasswd', 'some', 'askpass', 'noquestion', 'some-askpass
 	't0-askpass', 't0-noquestion', 'verifypw-any', 'only-some']
 WHERE = ['cron', 'ssh', 'tty', 'tty-bg', 'tty-pre-bg']
 FRONTS = ['cli', 'lib']
-# whoami is the command that some, verifypw-any and only-some refuse ( their rules cover id only ): in the middle, or last
-ORDERS = {'middle': ['id -u', 'whoami', 'id -g'], 'last': ['id -u', 'id -g', 'whoami']}
+# whoami is the command that some, verifypw-any and only-some refuse ( their rules cover id only ): in the middle, or last;
+# one command shows what a refused command alone leaves
+COMMANDS = {'middle': ['id -u', 'whoami', 'id -g'], 'last': ['id -u', 'id -g', 'whoami'], 'one': ['whoami']}
 FAILLOCK = '''if command -v authselect >/dev/null; then authselect select minimal with-faillock --force >/dev/null
 elif command -v authconfig >/dev/null; then authconfig --enablefaillock --update >/dev/null 2>&1
 else printf 'auth required pam_faillock.so preauth\nauth [success=2 default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so\nauth required pam_permit.so\nauth optional pam_faillock.so authsucc\n' > /etc/pam.d/common-auth
@@ -79,7 +80,7 @@ def pam_setup(script):
 	'''Run a PAM setup script; the markers it printed ( NO-FAILLOCK, NO-PAM-EDIT ) say what did not take'''
 	return re.findall(r'NO-[A-Z-]+', subprocess.run(['sh', '-c', script], stdout=subprocess.PIPE, universal_newlines=True).stdout)
 
-def case(setup, where, front, name, order):
+def case(setup, where, front, name, commands):
 	user = ('ops' if 'some' in setup else 'op') + ('0' if setup.startswith('t0') else '')
 	user = {'nopasswd': 'opn', 'verifypw-any': 'opv', 'only-some': 'opq'}.get(setup, user)
 	untaken = pam_setup(FAILLOCK) + (pam_setup(NOQUESTION) if 'noquestion' in setup else [])
@@ -93,8 +94,8 @@ def case(setup, where, front, name, order):
 		os.chmod('/tmp/askpass', 0o755)
 		env += ['SUDO_ASKPASS=/tmp/askpass', 'DISPLAY=:0']
 	sudo = subprocess.run(['sudo', '-V'], stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()[0]
-	log('%s, %s as %s, %s, %s, multiCMD %s, order %s' % (sudo, setup, user, where, front, name, order))
-	res = subprocess.run(['runuser', '-u', user, '--'] + env + [sys.executable, __file__, 'drive', where, front, name, order])
+	log('%s, %s as %s, %s, %s, multiCMD %s, commands %s' % (sudo, setup, user, where, front, name, commands))
+	res = subprocess.run(['runuser', '-u', user, '--'] + env + [sys.executable, __file__, 'drive', where, front, name, commands])
 	fails = subprocess.run(['faillock', '--user', user], stdout=subprocess.PIPE, universal_newlines=True).stdout
 	fails = len(re.findall(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d', fails, re.M))
 	try:
@@ -106,11 +107,11 @@ def case(setup, where, front, name, order):
 		fails, ' ask %d' % asks if asks else ''))
 
 # ---- as the user: run multiCMD where the case says
-def drive(where, front, name, order):
+def drive(where, front, name, commands):
 	if front == 'cli':
-		argv = [sys.executable, '/src/%s/multiCMD.py' % name, '--sudo', '-m', '1'] + ORDERS[order]
+		argv = [sys.executable, '/src/%s/multiCMD.py' % name, '--sudo', '-m', '1'] + COMMANDS[commands]
 	else:
-		argv = [sys.executable, __file__, 'lib', name, order]
+		argv = [sys.executable, __file__, 'lib', name, commands]
 	if where in ('cron', 'ssh'):
 		result = no_tty(argv, where)
 	else:
@@ -212,11 +213,11 @@ def on_tty(argv, where):
 	prompts = len(PROMPT.findall(buf[0]))
 	return '%s/%s%s' % (code, rcs(text), ' prompt %d' % prompts if prompts else '')
 
-def lib(name, order):
+def lib(name, commands):
 	sys.path.insert(0, '/src/' + name)
 	import multiCMD
 	multiCMD.set_sudo(True)
-	tasks = multiCMD.run_commands(ORDERS[order], quiet=True, return_object=True, max_threads=1)
+	tasks = multiCMD.run_commands(COMMANDS[commands], quiet=True, return_object=True, max_threads=1)
 	for task in tasks:
 		print('lib rc %s %r' % (task.returncode, (task.stdout + task.stderr)[-1:]), flush=True)
 	sys.exit(max(task.returncode or 0 for task in tasks))
@@ -228,8 +229,8 @@ def build():
 		subprocess.run(['docker', 'build', '-q', '-t', '%s:%s' % (TAG, sudo), '-'], input=dockerfile.encode(), check=True)
 
 def run_one(job):
-	sudo, setup, where, front, name, path, logs, repeat, order = job
-	logfile = os.path.join(logs, '-'.join((sudo, setup, where, front, name) + (('last',) if order == 'last' else ())) +
+	sudo, setup, where, front, name, path, logs, repeat, commands = job
+	logfile = os.path.join(logs, '-'.join((sudo, setup, where, front, name) + ((commands,) if commands != 'middle' else ())) +
 		('.%d' % repeat if repeat else '') + '.log')
 	with open(logfile, 'w') as f:
 		# a case holds a bash, a Python, sudo and its commands: about 100 MB and 20 processes; the caps stop a runaway
@@ -237,12 +238,12 @@ def run_one(job):
 		subprocess.run(['docker', 'run', '--rm', '--init', '--memory=1g', '--pids-limit=256',
 			'--mount', 'type=bind,source=%s,target=/h/realsudo.py,readonly' % os.path.abspath(__file__),
 			'--mount', 'type=bind,source=%s,target=/src/%s,readonly' % (os.path.abspath(path), name),
-			'%s:%s' % (TAG, sudo), 'python3', '/h/realsudo.py', 'case', setup, where, front, name, order], stdout=f, stderr=subprocess.STDOUT)
+			'%s:%s' % (TAG, sudo), 'python3', '/h/realsudo.py', 'case', setup, where, front, name, commands], stdout=f, stderr=subprocess.STDOUT)
 	found = re.findall(r'RESULT (.*)', open(logfile, errors='replace').read())
 	return job, found[-1] if found else 'NO RESULT'
 
 def run(args):
-	trees, logs, jobs, repeats, pick, order = [], None, os.cpu_count() or 4, 1, {}, 'middle'
+	trees, logs, jobs, repeats, pick, commands = [], None, os.cpu_count() or 4, 1, {}, 'middle'
 	picks = {'sudo': list(IMAGES), 'setup': SETUPS, 'where': WHERE, 'front': FRONTS}
 	for arg in args:
 		if arg.startswith('--logs='):
@@ -251,10 +252,10 @@ def run(args):
 			jobs = int(arg[7:])
 		elif arg.startswith('--repeat='):
 			repeats = int(arg[9:])
-		elif arg.startswith('--order='):
-			order = arg[8:]
-			if order not in ORDERS:
-				sys.exit('%s: one of %s' % (arg, ' '.join(ORDERS)))
+		elif arg.startswith('--commands='):
+			commands = arg[11:]
+			if commands not in COMMANDS:
+				sys.exit('%s: one of %s' % (arg, ' '.join(COMMANDS)))
 		elif arg.startswith('--') and '=' in arg:
 			key, values = arg[2:].split('=', 1)
 			if key not in picks or not set(values.split(',')) <= set(picks[key]):
@@ -274,7 +275,7 @@ def run(args):
 	logs = logs or tempfile.mkdtemp(prefix='realsudo-')
 	os.makedirs(logs, exist_ok=True)
 	axes = [pick.get(key, picks[key]) for key in picks]
-	todo = [(s, u, w, f, n, p, logs, i, order) for s in axes[0] for u in axes[1] for w in axes[2] for f in axes[3] for n, p in trees
+	todo = [(s, u, w, f, n, p, logs, i, commands) for s in axes[0] for u in axes[1] for w in axes[2] for f in axes[3] for n, p in trees
 		for i in range(repeats)]
 	results = {}
 	with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -287,7 +288,7 @@ def run(args):
 			for front in axes[3]:
 				cells = [' \\| '.join(results[(s, setup, where, front, n)] for n, _ in trees) for s in axes[0]]
 				print('| %s | %s | %s | %s |' % (setup, where, front, ' | '.join(cells)))
-	print('each cell: ' + ' | '.join(n for n, _ in trees) + '; order ' + order + '; logs in ' + logs)
+	print('each cell: ' + ' | '.join(n for n, _ in trees) + '; commands ' + commands + '; logs in ' + logs)
 
 if __name__ == '__main__':
 	what = sys.argv[1] if len(sys.argv) > 1 else ''
