@@ -186,8 +186,8 @@ def test_a_max_threads_of_none_given_to_a_call_is_not_given(tmp_path, where):
 	_all_exit_0(ex, 2)
 
 
-@pytest.mark.parametrize('max_threads', [1.5, 2.0])
-def test_a_max_threads_that_is_not_an_int_is_a_type_error_wherever_it_is_read(max_threads):
+@pytest.mark.parametrize('max_threads', [1.5, 2.5, float('nan'), float('inf')])
+def test_a_max_threads_that_is_not_a_whole_number_is_a_type_error_wherever_it_is_read(max_threads):
 	# a semaphore of 1.5 never blocks ( no limit, no error ); run_commands() raises a TypeError where it counts its workers.
 	# The same here, in the constructor and in a call, and before anything is queued
 	with pytest.raises(TypeError):
@@ -199,6 +199,14 @@ def test_a_max_threads_that_is_not_an_int_is_a_type_error_wherever_it_is_read(ma
 	with pytest.raises(TypeError):
 		AsyncExecutor(max_threads=max_threads, semaphore=None).run_commands([['true']])
 	assert len(ex) == 0 and ex.runningThreads == []
+
+
+def test_a_whole_float_is_a_count_as_it_was_in_a_semaphore(tmp_path):
+	# 1.72 took 2.0 for 2 ( threading.Semaphore does ): only a float that is not whole is refused
+	ex = AsyncExecutor(max_threads=2.0, quiet=True)
+	ex.run_commands([_pair(tmp_path, 0), _pair(tmp_path, 1), _at_most(tmp_path, 2, 2)], max_threads=2.0)
+	_all_exit_0(ex, 3)
+	assert AsyncExecutor(max_threads=0.5).semaphore is None
 
 
 @pytest.mark.parametrize('max_threads', [None, 1.5])

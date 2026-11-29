@@ -632,10 +632,12 @@ def _stops(task):
 
 def _limit(max_threads):
 	'''
-	How many commands a max_threads lets run at once ( internal ): 0 for no limit, which is any value below 1, else an int ( as
-	range() takes it: a float that is not a whole number, as run_commands() meets one where it counts its workers, is a
-	TypeError, and so is None or a string )
+	How many commands a max_threads lets run at once ( internal ): 0 for no limit, which is any value below 1, else a whole
+	number ( a float that is whole counts, as it did in a semaphore: 2.0 is 2 ). Any other value is a TypeError: 1.5, as
+	run_commands() meets it where it counts its workers, and None or a string
 	'''
+	if isinstance(max_threads, float) and max_threads.is_integer():
+		max_threads = int(max_threads)
 	return 0 if max_threads < 1 else operator.index(max_threads)
 
 class AsyncExecutor:
