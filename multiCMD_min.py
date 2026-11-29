@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.74'
+version='1.75'
 __version__=version
 COMMIT_DATE='2026-11-29'
-__running_threads=set()
-__finished_threads=collections.deque()
+__running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
 _ALPHANUM=string.digits+string.ascii_letters
@@ -116,6 +115,15 @@ def _any_alive(threads):
 	for thread in threads:
 		if thread.is_alive():return True
 	return False
+def _reap_done(tracked,clear=False):
+	running=[];pid=os.getpid()
+	for thread in tracked.copy():
+		if thread._pid==pid:
+			if not thread.done.flag:running.append(thread);continue
+			thread.join()
+			if clear and thread.task is not None and thread.task.thread is thread:thread.task.thread=None
+		tracked.pop(thread,None)
+	return running
 def _check_started(threads):
 	for thread in threads:
 		if not isinstance(thread,_Thread)and thread.ident is None:raise RuntimeError('cannot join thread before it is started')
@@ -174,22 +182,15 @@ class AsyncExecutor:
 	def __init__(self,max_threads=1,semaphore=...,timeout=0,quiet=True,dry_run=False,parse=False,shell=False,prefix=False,color=None,pty=False,env=None,extra_env=None,pass_fds=()):
 		self.max_threads=max_threads
 		if semaphore is...:limit=_limit(max_threads);semaphore=threading.Semaphore(limit)if limit else None
-		self.semaphore=semaphore;self.tasks=[];self.timeout=timeout;self.quiet=quiet;self.dry_run=dry_run;self.parse=parse;self.shell=shell;self.prefix=prefix;self.color=color;self.pty=pty;env,extra=_check_env(env,'env',drop_empty=True),_check_env(extra_env,'extra_env',allow_none=True);self.env=None if env is None else env.copy();self.extra_env=None if extra_env is None else dict(extra or{});self.pass_fds=_check_pass_fds(pass_fds);self._lock=threading.Lock();self._queue=collections.deque();self._dispatching=False;self._wake=threading.Lock();self._wake.acquire();self._threads={};self._finished=collections.deque()
+		self.semaphore=semaphore;self.tasks=[];self.timeout=timeout;self.quiet=quiet;self.dry_run=dry_run;self.parse=parse;self.shell=shell;self.prefix=prefix;self.color=color;self.pty=pty;env,extra=_check_env(env,'env',drop_empty=True),_check_env(extra_env,'extra_env',allow_none=True);self.env=None if env is None else env.copy();self.extra_env=None if extra_env is None else dict(extra or{});self.pass_fds=_check_pass_fds(pass_fds);self._lock=threading.Lock();self._queue=collections.deque();self._dispatching=False;self._wake=threading.Lock();self._wake.acquire();self._threads={}
 	def __iter__(self):return iter(self.tasks)
 	def __repr__(self):return f"AsyncExecutor(max_threads={self.max_threads}, semaphore={self.semaphore}, runningThreads={self.runningThreads}, tasks={self.tasks}, timeout={self.timeout}, quiet={self.quiet}, dry_run={self.dry_run}, parse={self.parse})"
 	def __str__(self):return str(self.tasks)
 	def __len__(self):return len(self.tasks)
 	def __bool__(self):return bool(self.tasks)
 	@property
-	def runningThreads(self):self._reap();return[thread for thread in self._threads.copy()if not thread.done.is_set()]
-	def _reap(self):
-		while True:
-			try:thread,task=self._finished.popleft()
-			except IndexError:return
-			try:thread.join()
-			finally:
-				self._threads.pop(thread,None)
-				if task is not None and task.thread is thread:task.thread=None
+	def runningThreads(self):return self._reap()
+	def _reap(self):return _reap_done(self._threads,True)
 	def _track(self,thread):self._threads[thread]=None
 	def _untrack(self,thread):self._threads.pop(thread,None)
 	def _next(self):
@@ -203,31 +204,29 @@ class AsyncExecutor:
 		for call in emptied:self._queue.remove(call)
 		return found
 	def _dispatch(self):
+		with self._lock:
+			if self._dispatching:return
+			self._dispatching=True
 		try:
-			with self._lock:
-				if self._dispatching:return
-				self._dispatching=True
-			try:
-				while True:
-					with self._lock:
-						found=self._next()
-						if found is None and not self._queue:self._dispatching=False;break
-					if found is None:self._wake.acquire(True,.1);continue
-					task,decor,call=found;acquired=call.sem is None;given=False
-					try:
-						while not task.stop and not acquired:acquired=call.sem.acquire(timeout=.1)
-						if task.stop:task._env=task._extra_env=None;continue
-						thread=None
-						try:self._reap();thread=_Thread(_run_executor_task,(task,call,call.timeout,call.quiet,call.dry_run,self._finished,decor,call.use_pty),task);self._track(thread);thread.start();given=True
-						except Exception as e:
-							if thread is not None:self._untrack(thread)
-							given=True;call.release();_fail_task(task,f"cannot start its thread: {e}",e,call.quiet)
-					finally:
-						if not given:call.release(acquired)
-			except BaseException:
-				with self._lock:self._dispatching=False
-				raise
-		finally:self._finished.append((threading.current_thread(),None))
+			while True:
+				with self._lock:
+					found=self._next()
+					if found is None and not self._queue:self._dispatching=False;break
+				if found is None:self._wake.acquire(True,.1);continue
+				task,decor,call=found;acquired=call.sem is None;given=False
+				try:
+					while not task.stop and not acquired:acquired=call.sem.acquire(timeout=.1)
+					if task.stop:task._env=task._extra_env=None;continue
+					thread=None
+					try:self._reap();thread=_Thread(_run_executor_task,(task,call,call.timeout,call.quiet,call.dry_run,decor,call.use_pty),task);self._track(thread);thread.start();given=True
+					except Exception as e:
+						if thread is not None:self._untrack(thread)
+						given=True;call.release();_fail_task(task,f"cannot start its thread: {e}",e,call.quiet)
+				finally:
+					if not given:call.release(acquired)
+		except BaseException:
+			with self._lock:self._dispatching=False
+			raise
 	def run_commands(self,commands,timeout=...,max_threads=...,quiet=...,dry_run=...,parse=...,sem=...,shell=...,prefix=...,color=...,pty=...,env=...,extra_env=...,pass_fds=...):
 		if timeout is...:timeout=self.timeout
 		own_limit=max_threads is not...and max_threads is not None
@@ -747,19 +746,7 @@ def _cannot_run(task,returncode,what,error,quiet=False):
 def _fail_task(task,message,error,quiet=False):
 	lines=message.split('\n');task.stderr.extend(lines+''.join(traceback.format_exception(type(error),error,error.__traceback__)).split('\n'));task.returncode=-1;task._error=True;task.end_time=time.time();task._env=task._extra_env=None;task._finalized=True
 	if not quiet:_write_error(f"Error running command: {task.command}\n"+'\n'.join(lines))
-def _run_executor_task(task,permit,timeout,quiet,dry_run,finished,decor=('','',''),use_pty=False):
-	task.thread=threading.current_thread()
-	try:__run_command(task,permit,timeout,quiet,dry_run,decor=decor,use_pty=use_pty)
-	finally:finished.append((threading.current_thread(),task))
-def __run_tracked_command(task,sem,timeout,quiet,dry_run,decor=('','',''),use_pty=False):
-	try:__run_command(task,sem,timeout,quiet,dry_run,decor=decor,use_pty=use_pty)
-	finally:__finished_threads.append(threading.current_thread())
-def __reap_finished_threads():
-	while True:
-		try:thread=__finished_threads.popleft()
-		except IndexError:return
-		try:thread.join()
-		finally:__running_threads.discard(thread)
+def _run_executor_task(task,permit,timeout,quiet,dry_run,decor=('','',''),use_pty=False):task.thread=threading.current_thread();__run_command(task,permit,timeout,quiet,dry_run,decor=decor,use_pty=use_pty)
 def _split_command(command):
 	try:return shlex.split(command)
 	except ValueError as e:raise ValueError(f"cannot parse command {command!r}: {e}")from None
@@ -878,19 +865,19 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 				if _display.closed:task._unread.append(True)
 			task._env=task._extra_env=None
 	elif not wait_for_return:
-		__reap_finished_threads();threads=[_Thread(__run_tracked_command,(task,sem,timeout,quiet,False,decor,use_pty),task)for(task,decor)in zip(tasks,decors)]
+		_reap_done(__running_threads);threads=[_Thread(__run_command,(task,sem,timeout,quiet,False,False,decor,use_pty),task)for(task,decor)in zip(tasks,decors)]
 		try:
 			for thread in threads:thread.task.thread=thread
-			__running_threads.update(threads)
+			__running_threads.update(dict.fromkeys(threads))
 			for thread in threads:
 				try:thread.start()
 				except Exception as e:
 					if thread._started.is_set():raise
-					__running_threads.discard(thread);_fail_task(thread.task,f"cannot start its thread: {e}",e,quiet)
+					__running_threads.pop(thread,None);_fail_task(thread.task,f"cannot start its thread: {e}",e,quiet)
 		except BaseException:
 			_stop_tasks(tasks)
 			for thread in threads:
-				if not thread._started.is_set():__running_threads.discard(thread);thread.task._env=thread.task._extra_env=None
+				if not thread._started.is_set():__running_threads.pop(thread,None);thread.task._env=thread.task._extra_env=None
 			_join_all(threads,5);raise
 	elif max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty)
 	else:
@@ -906,13 +893,13 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 	elif with_stdErr:return[task.stdout+task.stderr for task in tasks]
 	else:return[task.stdout for task in tasks]
 def join_threads(threads=...,timeout=None):
-	if threads is...:threads=list(__running_threads.copy())
+	if threads is...:threads=_reap_done(__running_threads)
 	else:threads=list(threads)
 	_check_started(threads)
 	try:
 		for thread in threads:_join(thread,timeout)
 	except BaseException:ours=[thread for thread in threads if isinstance(thread,_Thread)and thread.task is not None];_stop_tasks([thread.task for thread in ours]);_join_all(ours,5);raise
-	__reap_finished_threads()
+	_reap_done(__running_threads)
 _EXIT_STATUS_HELP='exit status:\n  0      every command succeeded, or --dry-run\n  N      one command: its own exit code ( killed by signal S: 128+S )\n  N      several commands: how many failed, capped at 101\n  2      usage error\n  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP )\n  141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )'
 def _exit_status(tasks):
 	if len(tasks)==1:
