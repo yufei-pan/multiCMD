@@ -30,9 +30,9 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.73'
+version = '1.74'
 __version__ = version
-COMMIT_DATE = '2026-11-28'
+COMMIT_DATE = '2026-11-29'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one set operation and each snapshot one set.copy(), as for _live_procs below
 __running_threads = set()
@@ -238,26 +238,58 @@ class CommandError(Exception):
 			lines.append(line)
 		super().__init__('\n'.join(lines))
 
-class _HeldPermit:
+class _Call:
 	'''
-	Semaphore stand-in for a command whose permit the dispatcher already holds ( internal )
-	Entering is free, exiting releases the permit, then lets the executor queue the call's next command ( see
-	AsyncExecutor._queue_next ).
+	One run_commands() call of an AsyncExecutor, queued with the commands it has still to start ( internal )
+	It stands in for the semaphore in each of its commands' threads: entering is free ( the dispatcher took what the
+	command holds before it started it ), exiting gives it back. release() is the one place that gives it back, for the
+	thread and for a command the dispatcher never started.
+	@attributes:
+		entries: The ( task, decor ) of the commands not started yet ( collections.deque; changed under the executor's lock )
+		sem: The semaphore each command takes a permit from ( None: none )
+		slots: The call's own limit, a slot for each command that runs ( threading.Semaphore | None: none )
+		wake: The lock the executor's dispatcher waits on ( see _wake )
 	'''
-	def __init__(self, semaphore, executor, pending):
-		self.semaphore = semaphore
-		self.executor = executor
-		self.pending = pending
+	__slots__ = ('entries', 'sem', 'slots', 'wake', 'timeout', 'quiet', 'dry_run', 'use_pty')
+
+	def __init__(self, sem, slots, wake, timeout, quiet, dry_run, use_pty):
+		self.entries = collections.deque()
+		self.sem = sem
+		self.slots = slots
+		self.wake = wake
+		self.timeout = timeout
+		self.quiet = quiet
+		self.dry_run = dry_run
+		self.use_pty = use_pty
 
 	def __enter__(self):
 		return self
 
 	def __exit__(self, *exc_info):
-		try:
-			self.semaphore.release()
-		finally:
-			self.executor._queue_next(self.pending)
+		self.release()
 		return False
+
+	def release(self, permit=True):
+		'''Give back what a command held: its slot of the call's limit, and its permit if it had one yet'''
+		try:
+			if permit and self.sem is not None:
+				self.sem.release()
+		finally:
+			if self.slots is not None:
+				self.slots.release()
+				# the dispatcher may be waiting for a slot: it looks again now
+				_wake(self.wake)
+
+def _wake(lock):
+	'''
+	Wake the thread that waits on lock with a timeout, or the next one to ( internal ): a bare lock held from the start, that
+	the waiter tries to take for a step at a time and a waker releases. One C call each, so no interrupt can jam it ( see
+	_Done ); releasing it twice is a RuntimeError, which only says a wake is already waiting
+	'''
+	try:
+		lock.release()
+	except RuntimeError:
+		pass
 
 class _Done:
 	'''
@@ -693,10 +725,15 @@ class AsyncExecutor:
 		self.pass_fds = _check_pass_fds(pass_fds)
 		# held while tasks, _queue and _dispatching change together
 		self._lock = threading.Lock()
-		# (task, sem, timeout, quiet, dry_run, decor, use_pty, pending) waiting for a permit; pending is the commands of the
-		# entry's call that wait for one of its commands to end ( a call with a limit of its own ), None for a call with none
+		# the calls that still have commands to start, in the order they were made: each a _Call.
+		# Only the dispatcher takes a command or a call off it
 		self._queue = collections.deque()
+		# whether a dispatcher is at work: only the dispatcher sets and clears it, under the lock ( see _dispatch )
 		self._dispatching = False
+		# what the dispatcher waits on, a step at a time, when every queued call is at its own limit: released ( see _wake )
+		# when a command of such a call ends and when a call is queued
+		self._wake = threading.Lock()
+		self._wake.acquire()
 		# started threads not yet joined, in start order ( dict used as an ordered set; one dict operation each, no lock )
 		self._threads = {}
 		# threads append themselves here when done, so _reap() joins them without scanning
@@ -762,129 +799,92 @@ class AsyncExecutor:
 		'''
 		self._threads.pop(thread, None)
 
-	def _queue_one(self, pending):
+	def _next(self):
 		'''
-		Queue the next command of a call's pending ones that is not stopped ( internal ): the stopped ones before it are skipped,
-		as the dispatcher skips them, and no dispatcher is started for them
-		@params:
-			pending: The call's commands that wait for one of its commands to end ( collections.deque )
+		Take the next command that may start off the queue ( internal; under the lock ): the first one, in the order the calls
+		were made, whose call is below its own limit. A slot of that limit is taken for it. Stopped commands met on the way are
+		skipped, whatever their call's limit, and a call with none left leaves the queue.
 		@returns:
-			bool: Whether one was queued
+			tuple | None: ( task, decor, call ), or None when every call left is at its limit
 		'''
-		with self._lock:
-			while pending:
-				entry = pending.popleft()
-				if entry[0].stop:
-					entry[0]._env = entry[0]._extra_env = None
-				else:
-					self._queue.append(entry)
-					return True
-		return False
-
-	def _queue_next(self, pending):
-		'''
-		A command of a call with a limit of its own has ended, however it ended: queue the call's next one ( internal )
-		A call queues at most as many commands as its limit, and each one that ends queues the next, so the dispatcher waits
-		for the semaphore alone, never for a call's limit, and a call held back by its limit holds back no other call.
-		@params:
-			pending: The call's commands that wait for one of its commands to end ( collections.deque | None: it has none )
-		'''
-		# ( an empty one stays empty: it only ever gets commands before its call is queued, so most commands end here, unlocked )
-		if pending and self._queue_one(pending):
-			self._start_dispatcher()
-
-	def _start_dispatcher(self, refused=()):
-		'''
-		Start the dispatcher for what is queued, unless one runs ( internal ): the one place that starts one, under the lock, so
-		a start that fails leaves no window for a command to queue behind a dispatcher that never ran
-		If its thread cannot be made or started, nothing would run what is queued, so that ends here: the commands of refused
-		( the call that asked for the start ) are stopped, a stopped command is skipped, any other fails as one whose own thread
-		cannot be started does ( see _dispatch ), and the call of each queues its next, for the next try.
-		@params:
-			refused: The tasks of the call that asked for the start ( Iterable[Task] )
-		@returns:
-			BaseException | None: The earliest error of the starts that failed, or None. A Ctrl-C ( or whatever a signal handler
-			raises ) that lands as the first start does is returned too ( if that thread runs, it is the dispatcher ); one that
-			lands on a retry, after an earlier error, is not: the earlier error is returned
-		'''
-		first = None
-		while True:
-			with self._lock:
-				if self._dispatching or not self._queue:
-					return first
-				dispatcher = None
-				try:
-					dispatcher = _Thread(self._dispatch)
-					self._track(dispatcher)
-					dispatcher.start()
-				except BaseException as e:
-					error = e
-					if first is None:
-						first = e
-					if dispatcher is not None:
-						if dispatcher._started.is_set():
-							self._dispatching = True
-							return first
-						self._untrack(dispatcher)
-					_stop_tasks(refused)
-					ended = list(self._queue)
-					self._queue.clear()
-				else:
-					self._dispatching = True
-					return first
-			for entry in ended:
-				task = entry[0]
-				if task.stop:
-					# never started: it keeps its place in the task list, not its environment
-					task._env = task._extra_env = None
-				else:
-					_fail_task(task, f'cannot start its thread: {error}', error, entry[3])
-			for entry in ended:
-				if entry[7]:
-					self._queue_one(entry[7])
+		found = None
+		emptied = []
+		for call in self._queue:
+			entries = call.entries
+			while entries and entries[0][0].stop:
+				# never started: it keeps its place in the task list, not its environment
+				task = entries.popleft()[0]
+				task._env = task._extra_env = None
+			if entries and (call.slots is None or call.slots.acquire(False)):
+				found = entries.popleft() + (call,)
+			if not entries:
+				emptied.append(call)
+			if found:
+				break
+		for call in emptied:
+			self._queue.remove(call)
+		return found
 
 	def _dispatch(self):
 		'''
 		Start queued commands one permit at a time ( internal )
 		A command whose thread cannot be made or started fails ( see _fail_task ), and the dispatcher goes on with the next one.
+		It ends when nothing is queued: a call at its own limit keeps its other commands queued, so it stays until they started.
+		Only the dispatcher itself sets and clears _dispatching, under the lock: one that finds another at work leaves at once.
 		'''
 		try:
-			while True:
-				with self._lock:
-					if not self._queue:
-						self._dispatching = False
-						break
-					task, sem, timeout, quiet, dry_run, decor, use_pty, pending = self._queue.popleft()
-				# wait for a permit, but give up on a command that gets stopped meanwhile
-				acquired = False
-				while not task.stop and not acquired:
-					acquired = sem.acquire(timeout=0.1)
-				if task.stop:
-					if acquired:
-						sem.release()
-					# never started: it keeps its place in the task list, not its environment
-					task._env = task._extra_env = None
-					self._queue_next(pending)
-					continue
-				# from here the permit is the thread's once it runs, and given back if it never does
-				thread = None
-				try:
-					self._reap()
-					thread = _Thread(_run_executor_task, (task, _HeldPermit(sem, self, pending), timeout, quiet, dry_run, self._finished, decor, use_pty), task)
-					self._track(thread)
-					thread.start()
-				except Exception as e:
-					if thread is not None:
-						self._untrack(thread)
-					sem.release()
-					# it is off the queue and will never run: it failed, as a command multiCMD cannot start does
-					_fail_task(task, f'cannot start its thread: {e}', e, quiet)
-					self._queue_next(pending)
-		except BaseException:
-			# let the next run_commands() start a new dispatcher for what is still queued
 			with self._lock:
-				self._dispatching = False
-			raise
+				if self._dispatching:
+					# another one is at work, and sees everything queued before it ends
+					return
+				self._dispatching = True
+			try:
+				while True:
+					with self._lock:
+						found = self._next()
+						if found is None and not self._queue:
+							self._dispatching = False
+							break
+					if found is None:
+						# every call left is at its own limit: a command of theirs that ends, or a new call, wakes this ( a wake left
+						# from before only makes it look once more ), and a stop is seen within a step
+						self._wake.acquire(True, 0.1)
+						continue
+					task, decor, call = found
+					# from here the slot, and then the permit, are the thread's once it runs, and given back if it never does
+					acquired = call.sem is None
+					given = False
+					try:
+						# wait for a permit, but give up on a command that gets stopped meanwhile
+						while not task.stop and not acquired:
+							acquired = call.sem.acquire(timeout=0.1)
+						if task.stop:
+							# never started: it keeps its place in the task list, not its environment
+							task._env = task._extra_env = None
+							continue
+						thread = None
+						try:
+							self._reap()
+							thread = _Thread(_run_executor_task, (task, call, call.timeout, call.quiet, call.dry_run, self._finished, decor, call.use_pty), task)
+							self._track(thread)
+							thread.start()
+							given = True
+						except Exception as e:
+							if thread is not None:
+								self._untrack(thread)
+							# ( given back here, once, before the failure is shown )
+							given = True
+							call.release()
+							# it is off the queue and will never run: it failed, as a command multiCMD cannot start does
+							_fail_task(task, f'cannot start its thread: {e}', e, call.quiet)
+					finally:
+						if not given:
+							call.release(acquired)
+			except BaseException:
+				# let the next run_commands() start a new dispatcher for what is still queued
+				with self._lock:
+					self._dispatching = False
+				raise
 		finally:
 			self._finished.append((threading.current_thread(), None))
 
@@ -915,8 +915,7 @@ class AsyncExecutor:
 		if timeout is ...:
 			timeout = self.timeout
 		# a max_threads given to the call is a limit of the call's own ( None: not given ); without one, the object default is
-		# the limit of a call that has no semaphore ( the semaphore it makes is sized to its commands ), and no limit of the
-		# call's own beside a semaphore
+		# the limit of a call that has no semaphore, and no limit of the call's own beside a semaphore
 		own_limit = max_threads is not ... and max_threads is not None
 		if not own_limit:
 			max_threads = self.max_threads
@@ -947,34 +946,38 @@ class AsyncExecutor:
 		limit = _limit(max_threads) if own_limit or not sem else 0
 		taskObjects = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 			dry_run=dry_run)
-		if not sem:
-			# no semaphore: the call's own limit is the only one
-			sem = threading.Semaphore(max(len(taskObjects), 1))
-		# a call with a limit queues that many of its commands, and the rest as each one ends ( see _queue_next )
-		pending = collections.deque() if 0 < limit < len(taskObjects) else None
+		# a call with a limit below its number of commands holds a slot of it for each command that runs ( see _next )
+		slots = threading.Semaphore(limit) if 0 < limit < len(taskObjects) else None
 		# the executor's task list keeps growing, so commands count as concurrent whenever max_threads allows it
 		concurrent = max_threads != 1
 		use_color = _resolve_color(color, concurrent)
 		use_pty = _resolve_pty(pty)
 		self._reap()
+		call = _Call(sem or None, slots, self._wake, timeout, quiet, dry_run, use_pty)
+		dispatcher = None
 		try:
 			with self._lock:
 				first = len(self.tasks) + 1
-				queued = [(task, sem, timeout, quiet, dry_run, _decor(first + i, 0, prefix and concurrent, use_color), use_pty, pending)
-					for i, task in enumerate(taskObjects)]
+				call.entries.extend((task, _decor(first + i, 0, prefix and concurrent, use_color)) for i, task in enumerate(taskObjects))
 				self.tasks.extend(taskObjects)
-				if pending is not None:
-					pending.extend(queued[limit:])
-					del queued[limit:]
-				self._queue.extend(queued)
-			error = self._start_dispatcher(taskObjects)
-			if error is not None:
-				raise error
+				if taskObjects:
+					self._queue.append(call)
+				# no dispatcher at work: this call starts one. Nothing is claimed for it, the dispatcher says itself that it
+				# is at work ( see _dispatch ), so a start that fails or is interrupted leaves nothing to undo
+				start_dispatcher = bool(self._queue) and not self._dispatching
+			if start_dispatcher:
+				dispatcher = _Thread(self._dispatch)
+				self._track(dispatcher)
+				dispatcher.start()
+			else:
+				# the dispatcher at work may be waiting for a call at its limit
+				_wake(self._wake)
 		except BaseException:
 			# a Ctrl-C or a failure from here on: this call's commands are skipped, whoever would start them; a
-			# dispatcher that started stays the dispatcher, and without one the next run_commands() starts one for what
-			# is still queued ( the commands of other calls that were queued with none are ended by _start_dispatcher )
+			# dispatcher that started stays one, and without one the next run_commands() starts one for what is still queued
 			_stop_tasks(taskObjects)
+			if dispatcher is not None and not dispatcher._started.is_set():
+				self._untrack(dispatcher)
 			raise
 		return taskObjects
 	
@@ -1058,8 +1061,9 @@ class AsyncExecutor:
 		self.stop(timeout)
 		with self._lock:
 			# the stop may have returned first: what is still queued never starts, so it keeps no environment
-			for entry in self._queue:
-				entry[0]._env = entry[0]._extra_env = None
+			for call in self._queue:
+				for entry in call.entries:
+					entry[0]._env = entry[0]._extra_env = None
 			self.tasks = []
 			self._queue.clear()
 			self._threads.clear()
@@ -2137,8 +2141,10 @@ def _check_pass_fds(pass_fds):
 	The descriptors a command inherits, as a sorted tuple of ints, checked before anything runs ( internal )
 	It takes an int, an object with fileno(), or an iterable of either ( None or empty: none ), as subprocess's pass_fds
 	does with the first. A descriptor that is negative, a bool, or not open ( os.fstat says so ) is the caller's mistake,
-	which a command started without it would hide: a ValueError naming it. So is any off POSIX, where no command can
-	inherit one. multiCMD neither closes nor duplicates them: the caller keeps them open until the command has started.
+	which a command started without it would hide: a ValueError naming it. So is 0, 1 or 2, which the command's own stdin,
+	stdout and stderr take over in the child ( it would read or write something else, with no error ), and any off POSIX,
+	where no command can inherit one. multiCMD neither closes nor duplicates them: the caller keeps them open until the
+	command has started.
 	'''
 	if pass_fds is None:
 		return ()
@@ -2167,6 +2173,8 @@ def _check_pass_fds(pass_fds):
 			raise TypeError(f'pass_fds: {item!r} is not a descriptor or an object with fileno()')
 		if fd < 0:
 			raise ValueError(f'pass_fds: {fd} is not a descriptor')
+		if fd <= 2:
+			raise ValueError(f'pass_fds: descriptor {fd} is a standard one ( 0 to 2 ): the command gets its own stdin, stdout and stderr there')
 		try:
 			os.fstat(fd)
 		except OSError as e:
@@ -2909,7 +2917,8 @@ def run_command(command, timeout=0,max_threads=1,quiet=False,dry_run=False,with_
 			sudo resets the environment by default ( env_reset ), so with use_sudo the variables may not reach the command
 		pass_fds: Descriptors the command inherits, at the same numbers, as subprocess's pass_fds ( POSIX only ): an int, an object
 			with fileno(), or an iterable of either ( empty: none, and every descriptor past 2 is closed in the command, as before ).
-			Checked before anything runs: a negative, bool or closed one is a ValueError, and so is any off POSIX.
+			Checked before anything runs: a negative, bool or closed one is a ValueError, and so are 0 to 2 ( the command's own stdin,
+			stdout and stderr ) and any off POSIX.
 			multiCMD neither closes nor duplicates them: keep them open until the command has started ( with wait_for_return=False,
 			until its task's start_time is set ). With use_sudo, sudo closes descriptors past 2 unless its policy lets the caller
 			keep them ( sudo -C, closefrom_override ); with shell=True the shell inherits them too. dry_run shows the command as it is.
@@ -2942,7 +2951,8 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		timeout: Inactivity timeout in seconds. A command is killed, with everything it started,
 			once it has produced no output at all for this many seconds. It is not a limit on
 			the total runtime. Use 0 (the default) to disable it.
-		max_threads: The maximum number of commands to run at once ( 0: all of them )
+		max_threads: The maximum number of commands to run at once ( int; 0 or less, or inf: all of them ). One that is not a
+			whole number ( 1.5, None, a string ) is a TypeError, before anything runs, as for AsyncExecutor ( 2.0 counts as 2 )
 		quiet: Whether to suppress output
 		dry_run: Whether to simulate running the commands
 		with_stdErr: Whether to append the standard error output to the standard output
@@ -2967,7 +2977,8 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 			sudo resets the environment by default ( env_reset ), so with use_sudo the variables may not reach the command
 		pass_fds: Descriptors the command inherits, at the same numbers, as subprocess's pass_fds ( POSIX only ): an int, an object
 			with fileno(), or an iterable of either ( empty: none, and every descriptor past 2 is closed in the command, as before ).
-			Checked before anything runs: a negative, bool or closed one is a ValueError, and so is any off POSIX.
+			Checked before anything runs: a negative, bool or closed one is a ValueError, and so are 0 to 2 ( the command's own stdin,
+			stdout and stderr ) and any off POSIX.
 			multiCMD neither closes nor duplicates them: keep them open until the command has started ( with wait_for_return=False,
 			until its task's start_time is set ). With use_sudo, sudo closes descriptors past 2 unless its policy lets the caller
 			keep them ( sudo -C, closefrom_override ); with shell=True the shell inherits them too. dry_run shows the command as it is.
@@ -2977,12 +2988,13 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		list: The output of the commands ( list[None] | list[int] | list[list[str]] | list[Task] | None )
 	'''
 	# initialize the tasks
-	# a call refused for its max_threads ( the wrong type ) runs no sudo -v, so it is checked before _build_tasks
-	unlimited = max_threads < 1
+	# a call refused for its max_threads ( not a whole number, as AsyncExecutor reads it ) runs no sudo -v, so it is read
+	# before _build_tasks
+	max_threads = _limit(max_threads)
 	tasks = _build_tasks(commands, parse=parse, use_sudo=use_sudo, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 		dry_run=dry_run)
-	# run the tasks with max_threads. if max_threads is 0, use the number of commands
-	if unlimited:
+	# run the tasks with max_threads. if max_threads is 0 ( no limit ), use the number of commands
+	if not max_threads:
 		max_threads = len(tasks)
 	# concurrent runs get [#] prefixes ( when asked ) and colors ( on a terminal )
 	concurrent = len(tasks) > 1 and max_threads != 1
