@@ -224,7 +224,7 @@ def test_a_command_still_running_stays_registered():
 
 @pytest.mark.parametrize('quiet', [False, True])
 def test_a_command_no_signal_stops_is_dropped_after_a_full_kill(monkeypatch, capfd, quiet):
-	# one in uninterruptible sleep, or not ours to signal ( EPERM, which _send
+	# a command in uninterruptible sleep, or not ours to signal ( EPERM, which _send
 	# swallows ): here no signal is ever sent. It stayed registered for good, and every later kill_all() and the exit
 	# waited their full 2 s for it
 	proc, pgid = multiCMD._spawn(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
