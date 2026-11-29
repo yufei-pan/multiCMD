@@ -133,8 +133,10 @@ mcmd --sudo "systemctl restart myservice"
 `sudo -n` wherever there is a terminal, so one that sudo would still ask a password for (`timestamp_timeout=0`, a
 remembered password that ran out mid-run, a run in the background) fails at once with `sudo: a password is required`
 instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) `sudo -v` decides: where it
-signs in (NOPASSWD, an askpass helper, a sign-in with no question) the commands run as plain `sudo`; where it fails, as
-`sudo -n`, so pam_faillock counts one failed login per run, not one per command (sudo 1.9.9 still counts each).
+signs in (NOPASSWD for all, an askpass helper, a sign-in with no question) the commands run as plain `sudo`; where it
+fails, as `sudo -n`, so on sudo 1.8.23, 1.9.5 and 1.9.16 pam_faillock counts one failed login per run, not one per command
+(sudo 1.9.9 still counts each). Off POSIX (Windows' own sudo takes neither `-v` nor `-n`) the commands run as plain `sudo`
+and no `sudo -v` runs.
 
 Preview what a range expands to without running anything:
 
@@ -400,10 +402,10 @@ multiCMD.run_command(["systemctl", "restart", "nginx"])
 multiCMD.run_command(["id"], use_sudo=True)
 ```
 
-If `sudo` is not on `PATH`, or you are already root, the request is ignored with
-a warning instead of failing. On a terminal the commands run as `sudo -n`, after a `sudo -v` that asks for the password
-in the terminal's foreground; with no terminal `sudo -v` decides between plain `sudo` and `sudo -n` (as for `mcmd --sudo`
-above).
+If `sudo` is not on `PATH`, the request is ignored with a warning instead of failing. As root, `set_sudo(True)` (and so
+`mcmd --sudo`) is ignored silently, but `use_sudo=True` on a call still runs `sudo`. On a terminal the commands run as
+`sudo -n`, after a `sudo -v` that asks for the password in the terminal's foreground; with no terminal `sudo -v` decides
+between plain `sudo` and `sudo -n` (as for `mcmd --sudo` above).
 
 ## Timeout semantics
 
