@@ -582,12 +582,11 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix, `AsyncExecutor`: a dispatcher start that fails or is interrupted fails only its own call, which raises with its
   commands skipped; they stay queued until the next call or `cleanup()`. 1.73 failed every other queued command with
   `cannot start its thread`. A signal handler may call `cleanup()` while `run_commands()` starts the dispatcher (1.73
-  waited for good).
+  deadlocked).
 - Fix: a Ctrl-C while multiCMD joins a finished thread leaves it to the next call, which joins and forgets it. 1.73 could
   keep such a thread, with its command's output, until the executor ended, or for good if it ran a fire-and-forget command.
-- Fix: in a child forked while commands ran, `AsyncExecutor.runningThreads` lists none of the parent's threads, and the
-  child keeps none of them, the fire-and-forget ones included. 1.73 listed the executor's, so a child that waited for
-  `runningThreads` to be empty never ended.
+- Fix: in a child forked while commands ran, `AsyncExecutor.runningThreads` and `join_threads()` hold none of the
+  parent's threads. 1.73 listed the executor's, so a child that waited for `runningThreads` to be empty never ended.
 
 ## Upgrading to 1.73 from 1.72
 
