@@ -30,14 +30,13 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.74'
+version = '1.75'
 __version__ = version
 COMMIT_DATE = '2026-11-29'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
-# lock for it: each update is one set operation and each snapshot one set.copy(), as for _live_procs below
-__running_threads = set()
-# fire-and-forget threads append themselves here when done, so they get joined and dropped from __running_threads
-__finished_threads = collections.deque()
+# lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
+# as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
+__running_threads = {}
 # before 3.9.8, and on 3.10.0, a Thread.join() that a Ctrl-C interrupts right after it took the thread's tstate lock
 # leaves the lock held, and every later Thread.join() without a timeout blocks for good ( bpo-45274, fixed in 3.9.8 and 3.10.1 )
 _JOIN_MAY_HANG = sys.version_info < (3, 9, 8) or sys.version_info[:3] == (3, 10, 0)
@@ -471,6 +470,32 @@ def _any_alive(threads):
 			return True
 	return False
 
+def _reap_done(tracked, clear=False):
+	'''
+	Join the threads of tracked ( a dict used as an ordered set of _Thread ) that have finished and forget them ( internal )
+	Joining releases the thread's stack: a finished thread that is still referenced but never joined keeps its stack
+	mapped. A finished thread is found by its own done flag and forgotten last, so every step can be done again: a Ctrl-C
+	at any point leaves it to the next call. In a forked child the parent's threads do not exist: they are forgotten.
+	@params:
+		tracked: The tracked threads
+		clear: Whether a finished thread's task drops it ( an executor's task has a thread only while it runs )
+	@returns:
+		list[_Thread]: The tracked threads that have not finished, in the order they were tracked
+	'''
+	running = []
+	pid = os.getpid()
+	for thread in tracked.copy():
+		if thread._pid == pid:
+			if not thread.done.flag:
+				running.append(thread)
+				continue
+			thread.join()
+			if clear and thread.task is not None and thread.task.thread is thread:
+				# a finished Thread object costs ~2 KB, and the task outlives it in the executor's tasks
+				thread.task.thread = None
+		tracked.pop(thread, None)
+	return running
+
 def _check_started(threads):
 	'''
 	Raise RuntimeError, as Thread.join() does, for a thread never started that is not a _Thread ( internal ): the
@@ -736,8 +761,6 @@ class AsyncExecutor:
 		self._wake.acquire()
 		# started threads not yet joined, in start order ( dict used as an ordered set; one dict operation each, no lock )
 		self._threads = {}
-		# threads append themselves here when done, so _reap() joins them without scanning
-		self._finished = collections.deque()
 
 	def __iter__(self):
 		return iter(self.tasks)
@@ -761,42 +784,27 @@ class AsyncExecutor:
 		@returns:
 			list[threading.Thread]: The unfinished threads
 		'''
-		self._reap()
-		# a finished thread is left out, also one a Ctrl-C inside _reap() left tracked
-		return [thread for thread in self._threads.copy() if not thread.done.is_set()]
+		return self._reap()
 
 	def _reap(self):
 		'''
-		Join the threads that finished and forget them ( internal )
-		Joining releases the thread's stack: a finished thread that is still referenced but never
-		joined keeps its stack mapped.
+		Join the threads that finished and forget them ( internal, see _reap_done )
+		@returns:
+			list[_Thread]: The tracked threads that have not finished
 		'''
-		while True:
-			try:
-				thread, task = self._finished.popleft()
-			except IndexError:
-				return
-			try:
-				thread.join()
-			finally:
-				# also when the join is interrupted ( Ctrl-C ): the item is already off _finished, and
-				# a finished thread needs no join to be forgotten, joining only frees its stack
-				self._threads.pop(thread, None)
-				# a finished Thread object costs ~2 KB, and the task outlives it in self.tasks
-				if task is not None and task.thread is thread:
-					task.thread = None
+		return _reap_done(self._threads, True)
 
 	def _track(self, thread):
 		'''
-		Track a _Thread about to start until it reports itself finished ( internal )
-		Tracked before it starts, so it is tracked before it can report itself finished. Its task gets it from
+		Track a _Thread about to start until it has finished ( internal )
+		Tracked before it starts, so no wait() misses it between its start and its tracking. Its task gets it from
 		_run_executor_task: a task.thread still starting would look finished, as its join() returns at once.
 		'''
 		self._threads[thread] = None
 
 	def _untrack(self, thread):
 		'''
-		Stop tracking a thread that never started, as it never reports itself finished ( internal )
+		Stop tracking a thread that never started, as it never finishes ( internal )
 		'''
 		self._threads.pop(thread, None)
 
@@ -833,61 +841,58 @@ class AsyncExecutor:
 		It ends when nothing is queued: a call at its own limit keeps its other commands queued, so it stays until they started.
 		Only the dispatcher itself sets and clears _dispatching, under the lock: one that finds another at work leaves at once.
 		'''
+		with self._lock:
+			if self._dispatching:
+				# another one is at work, and sees everything queued before it ends
+				return
+			self._dispatching = True
 		try:
-			with self._lock:
-				if self._dispatching:
-					# another one is at work, and sees everything queued before it ends
-					return
-				self._dispatching = True
-			try:
-				while True:
-					with self._lock:
-						found = self._next()
-						if found is None and not self._queue:
-							self._dispatching = False
-							break
-					if found is None:
-						# every call left is at its own limit: a command of theirs that ends, or a new call, wakes this ( a wake left
-						# from before only makes it look once more ), and a stop is seen within a step
-						self._wake.acquire(True, 0.1)
-						continue
-					task, decor, call = found
-					# from here the slot, and then the permit, are the thread's once it runs, and given back if it never does
-					acquired = call.sem is None
-					given = False
-					try:
-						# wait for a permit, but give up on a command that gets stopped meanwhile
-						while not task.stop and not acquired:
-							acquired = call.sem.acquire(timeout=0.1)
-						if task.stop:
-							# never started: it keeps its place in the task list, not its environment
-							task._env = task._extra_env = None
-							continue
-						thread = None
-						try:
-							self._reap()
-							thread = _Thread(_run_executor_task, (task, call, call.timeout, call.quiet, call.dry_run, self._finished, decor, call.use_pty), task)
-							self._track(thread)
-							thread.start()
-							given = True
-						except Exception as e:
-							if thread is not None:
-								self._untrack(thread)
-							# ( given back here, once, before the failure is shown )
-							given = True
-							call.release()
-							# it is off the queue and will never run: it failed, as a command multiCMD cannot start does
-							_fail_task(task, f'cannot start its thread: {e}', e, call.quiet)
-					finally:
-						if not given:
-							call.release(acquired)
-			except BaseException:
-				# let the next run_commands() start a new dispatcher for what is still queued
+			while True:
 				with self._lock:
-					self._dispatching = False
-				raise
-		finally:
-			self._finished.append((threading.current_thread(), None))
+					found = self._next()
+					if found is None and not self._queue:
+						self._dispatching = False
+						break
+				if found is None:
+					# every call left is at its own limit: a command of theirs that ends, or a new call, wakes this ( a wake left
+					# from before only makes it look once more ), and a stop is seen within a step
+					self._wake.acquire(True, 0.1)
+					continue
+				task, decor, call = found
+				# from here the slot, and then the permit, are the thread's once it runs, and given back if it never does
+				acquired = call.sem is None
+				given = False
+				try:
+					# wait for a permit, but give up on a command that gets stopped meanwhile
+					while not task.stop and not acquired:
+						acquired = call.sem.acquire(timeout=0.1)
+					if task.stop:
+						# never started: it keeps its place in the task list, not its environment
+						task._env = task._extra_env = None
+						continue
+					thread = None
+					try:
+						self._reap()
+						thread = _Thread(_run_executor_task, (task, call, call.timeout, call.quiet, call.dry_run, decor, call.use_pty), task)
+						self._track(thread)
+						thread.start()
+						given = True
+					except Exception as e:
+						if thread is not None:
+							self._untrack(thread)
+						# ( given back here, once, before the failure is shown )
+						given = True
+						call.release()
+						# it is off the queue and will never run: it failed, as a command multiCMD cannot start does
+						_fail_task(task, f'cannot start its thread: {e}', e, call.quiet)
+				finally:
+					if not given:
+						call.release(acquired)
+		except BaseException:
+			# let the next run_commands() start a new dispatcher for what is still queued
+			with self._lock:
+				self._dispatching = False
+			raise
 
 	def run_commands(self, commands, timeout=...,max_threads=...,quiet=...,dry_run=...,parse = ...,sem = ...,shell = ...,prefix = ...,color = ...,pty = ...,env = ...,extra_env = ...,pass_fds = ...):
 		'''
@@ -2513,42 +2518,14 @@ def _fail_task(task, message, error, quiet=False):
 	if not quiet:
 		_write_error(f'Error running command: {task.command}\n' + '\n'.join(lines))
 
-def _run_executor_task(task, permit, timeout, quiet, dry_run, finished, decor=('', '', ''), use_pty=False):
+def _run_executor_task(task, permit, timeout, quiet, dry_run, decor=('', '', ''), use_pty=False):
 	'''
-	Run an AsyncExecutor command, then report this thread finished so the executor joins it and drops it from the task ( internal )
-	An executor task has a thread only while it runs, so task.thread is set here, by the running thread.
+	Run an AsyncExecutor command ( internal )
+	An executor task has a thread only while it runs, so task.thread is set here, by the running thread ( and dropped by
+	the executor once it has joined the thread, see _reap_done ).
 	'''
 	task.thread = threading.current_thread()
-	try:
-		__run_command(task, permit, timeout, quiet, dry_run, decor=decor, use_pty=use_pty)
-	finally:
-		finished.append((threading.current_thread(), task))
-
-def __run_tracked_command(task, sem, timeout, quiet, dry_run, decor=('', '', ''), use_pty=False):
-	'''
-	Run a fire-and-forget command, then report this thread finished so it leaves __running_threads ( internal )
-	'''
-	try:
-		__run_command(task, sem, timeout, quiet, dry_run, decor=decor, use_pty=use_pty)
-	finally:
-		__finished_threads.append(threading.current_thread())
-
-def __reap_finished_threads():
-	'''
-	Join finished fire-and-forget threads and drop them from __running_threads ( internal )
-	Joining releases the thread's stack: a finished thread that is still referenced but never
-	joined keeps its stack mapped.
-	'''
-	while True:
-		try:
-			thread = __finished_threads.popleft()
-		except IndexError:
-			return
-		try:
-			thread.join()
-		finally:
-			# also when the join is interrupted ( Ctrl-C ): the thread is already off __finished_threads
-			__running_threads.discard(thread)
+	__run_command(task, permit, timeout, quiet, dry_run, decor=decor, use_pty=use_pty)
 
 def _split_command(command):
 	'''
@@ -3016,13 +2993,13 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 			# nothing runs: the returned tasks do not keep their environments
 			task._env = task._extra_env = None
 	elif not wait_for_return:
-		__reap_finished_threads()
-		threads = [_Thread(__run_tracked_command, (task,sem,timeout,quiet,False,decor,use_pty), task) for task, decor in zip(tasks, decors)]
+		_reap_done(__running_threads)
+		threads = [_Thread(__run_command, (task,sem,timeout,quiet,False,False,decor,use_pty), task) for task, decor in zip(tasks, decors)]
 		try:
 			for thread in threads:
 				thread.task.thread = thread
-			# the whole batch is tracked before any starts, so a thread is registered before it reports itself finished
-			__running_threads.update(threads)
+			# the whole batch is tracked before any starts, in one dict operation
+			__running_threads.update(dict.fromkeys(threads))
 			for thread in threads:
 				try:
 					thread.start()
@@ -3031,15 +3008,15 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 						# it runs: an interrupt, not a thread that cannot start ( see _run_pool )
 						raise
 					# that command fails, the others run; its task keeps the thread ( task.thread.join() returns at once )
-					__running_threads.discard(thread)
+					__running_threads.pop(thread, None)
 					_fail_task(thread.task, f'cannot start its thread: {e}', e, quiet)
 		except BaseException:
 			# a Ctrl-C while they start: the commands not started yet never will ( skipped, and untracked: they never
-			# report themselves finished ), the others are stopped and get up to 5 s ( a second Ctrl-C ends that wait )
+			# finish ), the others are stopped and get up to 5 s ( a second Ctrl-C ends that wait )
 			_stop_tasks(tasks)
 			for thread in threads:
 				if not thread._started.is_set():
-					__running_threads.discard(thread)
+					__running_threads.pop(thread, None)
 					thread.task._env = thread.task._extra_env = None
 			_join_all(threads, 5)
 			raise
@@ -3089,7 +3066,7 @@ def join_threads(threads=...,timeout=None):
 		None
 	'''
 	if threads is ...:
-		threads = list(__running_threads.copy())
+		threads = _reap_done(__running_threads)
 	else:
 		threads = list(threads)
 	_check_started(threads)
@@ -3101,7 +3078,7 @@ def join_threads(threads=...,timeout=None):
 		_stop_tasks([thread.task for thread in ours])
 		_join_all(ours, 5)
 		raise
-	__reap_finished_threads()
+	_reap_done(__running_threads)
 
 _EXIT_STATUS_HELP = '''exit status:
   0      every command succeeded, or --dry-run

@@ -1,6 +1,6 @@
 import _thread
-import collections
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -638,7 +638,7 @@ def test_executor_threads_stay_out_of_global_set():
 		time.sleep(0.01)
 	threads = {task.thread for task in tasks}
 	assert None not in threads
-	assert not threads & _global_threads()
+	assert not threads & set(_global_threads())
 	ex.wait(timeout=-1)
 
 
@@ -647,7 +647,7 @@ def test_finished_fire_and_forget_threads_leave_global_set():
 	for task in tasks:
 		task.thread.join()
 	run_commands([['true']], wait_for_return=False, quiet=True)
-	assert not {task.thread for task in tasks} & _global_threads()
+	assert not {task.thread for task in tasks} & set(_global_threads())
 
 
 def test_finished_executor_tasks_release_their_threads():
@@ -798,54 +798,146 @@ def test_interrupted_reap_leaves_no_dead_thread_behind():
 	deadline = time.monotonic() + 10
 	while time.monotonic() < deadline:
 		thread = task.thread
-		if thread is not None and any(entry[0] is thread for entry in list(ex._finished)):
+		if thread is not None and thread.done.is_set():
 			break
 		time.sleep(0.01)
 	else:
-		raise AssertionError('the task thread never reported itself finished')
+		raise AssertionError('the task thread never finished')
 	_interrupt_join(thread)
 	with pytest.raises(KeyboardInterrupt):
 		ex.runningThreads
+	# the interrupted join left it tracked: the next call joins and forgets it
 	assert thread not in ex.runningThreads
-	assert task.thread is None
+	assert task.thread is None and thread not in ex._threads
 	done = _wait_in_thread(ex, 1)
 	assert done.wait(2)
 
 
-class _InterruptedPop(collections.deque):
-	'''A deque whose next popleft() takes the item and then raises KeyboardInterrupt: a Ctrl-C between _reap()'s popleft() and its try'''
-	armed = True
-
-	def popleft(self):
-		item = super().popleft()
-		if self.armed:
-			self.armed = False
-			raise KeyboardInterrupt
-		return item
+# a raise at a bytecode step before a C call is a SystemError on Python 3.7 - 3.10: whole lines there, and on 3.6
+_BYTECODE_STEPS = sys.version_info >= (3, 11)
 
 
-def test_a_ctrl_c_between_reaps_popleft_and_its_try_leaves_no_finished_thread_listed():
-	# the thread whose item the interrupt took is off _finished and still tracked, and nothing reaps it again: it is finished,
-	# so runningThreads leaves it out ( a loop that waits for runningThreads to be empty would never end )
-	ex = AsyncExecutor(max_threads=2, quiet=True)
-	ex.run_command(['true'])
-	# the dispatcher and the command's thread have both finished and reported it
+def _interrupted_at_step(call, at):
+	'''
+	call() with a KeyboardInterrupt raised before the at-th step ( a line; from Python 3.11 a bytecode too ) that multiCMD.py runs
+	under it on this thread: a Ctrl-C at that step, forced
+	@returns:
+		bool: Whether it was raised ( False: the call has fewer steps )
+	'''
+	count = [0]
+	def local(frame, event, arg):
+		if event in ('line', 'opcode'):
+			count[0] += 1
+			if count[0] == at:
+				raise KeyboardInterrupt
+		return local
+	def trace(frame, event, arg):
+		if frame.f_code.co_filename != multiCMD.__file__:
+			return None
+		if _BYTECODE_STEPS:
+			frame.f_trace_opcodes = True
+		return local
+	old = sys.gettrace()
+	sys.settrace(trace)
+	try:
+		call()
+	except KeyboardInterrupt:
+		return True
+	finally:
+		sys.settrace(old)
+	assert count[0] < at
+	return False
+
+
+def _until(condition):
+	deadline = time.monotonic() + 10
+	while not condition():
+		assert time.monotonic() < deadline
+		time.sleep(0.002)
+
+
+def test_a_ctrl_c_at_any_step_of_the_reap_leaves_every_finished_thread_to_the_next_one():
+	# one run per step of runningThreads ( the reap and the joins under it ): whatever the step, the next call lists nothing
+	# finished, forgets every finished thread and has it joined, and the tasks dropped their threads
+	at = 0
+	while True:
+		at += 1
+		ex = AsyncExecutor(max_threads=2, quiet=True)
+		tasks = ex.run_commands([['true'], ['true']])
+		# the dispatcher and the last command's thread at least are still tracked: nothing reaps after the last start
+		_until(lambda: all(task.returncode == 0 for task in tasks) and all(thread.done.is_set() for thread in list(ex._threads)))
+		threads = list(ex._threads)
+		assert len(threads) >= 2
+		if not _interrupted_at_step(lambda: ex.runningThreads, at):
+			break
+		assert ex.runningThreads == [], at
+		assert not ex._threads, at
+		assert all(task.thread is None for task in tasks), at
+		assert not any(threading.Thread.is_alive(thread) for thread in threads), at
+	# ( the reap, the two joins and what they call: a count that shrinks means the trace no longer reaches them )
+	assert at > 20
+
+
+def test_a_ctrl_c_at_any_step_of_join_threads_leaves_every_finished_thread_to_the_next_one():
+	at = 0
+	while True:
+		at += 1
+		tasks = run_commands([['true'], ['true']], wait_for_return=False, return_object=True, quiet=True)
+		threads = [task.thread for task in tasks]
+		_until(lambda: all(thread.done.is_set() for thread in threads))
+		try:
+			if not _interrupted_at_step(multiCMD.join_threads, at):
+				break
+			multiCMD.join_threads()
+			assert not _global_threads(), at
+			assert not any(threading.Thread.is_alive(thread) for thread in threads), at
+		finally:
+			for thread in threads:
+				_global_threads().pop(thread, None)
+	assert at > 20
+
+
+def _in_a_forked_child(body):
+	'''Whether body() returned True in a forked child, which has 10 s for it'''
+	pid = os.fork()
+	if pid == 0:
+		status = 2
+		try:
+			status = 0 if body() else 1
+		finally:
+			os._exit(status)
 	deadline = time.monotonic() + 10
 	while time.monotonic() < deadline:
-		threads = list(ex._threads)
-		if threads and all(thread.done.is_set() for thread in threads) and {entry[0] for entry in list(ex._finished)} == set(threads):
-			break
+		done, status = os.waitpid(pid, os.WNOHANG)
+		if done:
+			return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 		time.sleep(0.01)
-	else:
-		raise AssertionError('the threads never reported themselves finished')
-	ex._finished = _InterruptedPop(ex._finished)
-	with pytest.raises(KeyboardInterrupt):
-		ex.runningThreads
-	# ( the other thread's item is reaped now )
-	ex._reap()
-	assert len(ex._threads) == 1 and next(iter(ex._threads)).done.is_set()
-	assert ex.runningThreads == []
-	assert ex.wait(timeout=2) == []
+	os.kill(pid, signal.SIGKILL)
+	os.waitpid(pid, 0)
+	return False
+
+
+# ( os.fork() with threads running warns from 3.12 )
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')
+@pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
+def test_a_forked_child_lists_none_of_its_parents_threads():
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	tasks = ex.run_commands([['sleep', '30'], ['true']])
+	batch = run_commands([['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
+	try:
+		_until(lambda: tasks[0].thread is not None)
+		def child():
+			# the dispatcher and the running command's thread do not exist here, nor does the batch's
+			listed = ex.runningThreads
+			multiCMD.join_threads()
+			return listed == [] and not ex._threads and ex.wait() == [] and not _global_threads()
+		assert _in_a_forked_child(child)
+		# the parent still has them
+		assert len(ex.runningThreads) == 2 and batch[0].thread in _global_threads()
+	finally:
+		ex.stop()
+		batch[0].stop = True
+		multiCMD.join_threads(timeout=10)
 
 
 def test_wait_deadline_returns_despite_stale_bookkeeping():
@@ -868,23 +960,18 @@ def test_wait_deadline_returns_despite_stale_bookkeeping():
 
 
 def test_interrupted_module_reap_forgets_the_thread():
-	reap = getattr(multiCMD, '__reap_finished_threads')
-	finished = getattr(multiCMD, '__finished_threads')
-	thread = threading.Thread(target=lambda: None)
-	thread.start()
-	thread.join()
-	_global_threads().add(thread)
-	finished.append(thread)
+	task = multiCMD.run_command(['true'], wait_for_return=False, return_object=True, quiet=True)
+	thread = task.thread
+	_until(thread.done.is_set)
 	_interrupt_join(thread)
 	try:
 		with pytest.raises(KeyboardInterrupt):
-			reap()
-		assert thread not in _global_threads()
-		assert thread not in finished
+			multiCMD.join_threads()
+		# the interrupted join left it tracked: the next call joins and forgets it
+		multiCMD.join_threads()
+		assert thread not in _global_threads() and not threading.Thread.is_alive(thread)
 	finally:
-		_global_threads().discard(thread)
-		if thread in finished:
-			finished.remove(thread)
+		_global_threads().pop(thread, None)
 
 
 # ---- an interrupted join ( Ctrl-C ) never makes a running thread look finished: CPython bpo-45274, 3.9.8 - 3.12
@@ -1135,7 +1222,7 @@ def test_a_command_thread_that_cannot_start_fails_and_the_rest_still_run(monkeyp
 
 
 def test_a_fire_and_forget_thread_that_cannot_start_fails_and_the_rest_still_run(monkeypatch, capfd):
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 2)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 2)
 	tasks = run_commands([['true']] * 3, quiet=True, wait_for_return=False, return_object=True)
 	multiCMD.join_threads()
 	assert [task.returncode for task in tasks] == [0, -1, 0]
@@ -1149,7 +1236,7 @@ def test_a_fire_and_forget_thread_that_cannot_start_fails_and_the_rest_still_run
 
 def test_a_fire_and_forget_task_whose_thread_cannot_start_can_still_be_joined(monkeypatch):
 	# statblk: lsblk_result = run_command(..., wait_for_return=False, return_object=True); lsblk_result.thread.join(timeout)
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 1)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 1)
 	task = multiCMD.run_command(['true'], timeout=5, quiet=True, wait_for_return=False, return_object=True)
 	start = time.monotonic()
 	task.thread.join(1)
@@ -1167,7 +1254,7 @@ def test_ctrl_c_while_fire_and_forget_threads_start(monkeypatch, after):
 		return built
 	monkeypatch.setattr(multiCMD, '_build_tasks', build)
 	# ( the first thread started before the second start fails, see _fail_nth_start )
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 2, KeyboardInterrupt(), after)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 2, KeyboardInterrupt(), after)
 	start = time.monotonic()
 	with pytest.raises(KeyboardInterrupt):
 		run_commands([['sleep', '30']] * 4, max_threads=0, quiet=True, wait_for_return=False)
@@ -1179,7 +1266,7 @@ def test_ctrl_c_while_fire_and_forget_threads_start(monkeypatch, after):
 	assert all(task.stop and not _runs(task.thread) and not task.thread.is_alive() and task.returncode is None
 		and task._extra_env is None for task in tasks[ran:])
 	assert not _global_threads() or all(not thread.is_alive() for thread in _global_threads())
-	assert not set(task.thread for task in tasks[ran:]) & _global_threads()
+	assert not set(task.thread for task in tasks[ran:]) & set(_global_threads())
 	assert not multiCMD._live_procs
 
 
@@ -1503,7 +1590,7 @@ class _BrokenStderr:
 
 def test_a_failure_that_cannot_be_shown_is_still_recorded(monkeypatch):
 	# a fire-and-forget thread that cannot start, its message on a stderr that cannot be written
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 1)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 1)
 	monkeypatch.setattr(sys, 'stderr', _BrokenStderr())
 	tasks = run_commands([['true']] * 3, wait_for_return=False, return_object=True)
 	multiCMD.join_threads()
