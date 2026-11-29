@@ -390,8 +390,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: found in 1.73. Changing what the module-level function accepts reaches hpcp, statblk and statbtrfs, which embed it and
   take a change only at their next embed; 1.73 is an executor release.
 - Plan (1.74): `run_commands()` reads `max_threads` with `_limit`, before `sudo -v`, so `max_threads` reads the same in every
-  API (the embedding tools take it at their next embed). A test for each of 1.5, 2.0, 0.5, `inf`, `None` and a string, with
-  one command and with three, and with `wait_for_return=False`.
+  API (the embedding tools take it at their next embed). A test for each of 1.5, 2.0, 2.5, 0.5, `inf`, `None` and a string,
+  with one, two and three commands, and with `wait_for_return=False`.
 - Revisit when: 1.74.
 - Noted: 2026-11-28 (a deferral, not asked).
 
