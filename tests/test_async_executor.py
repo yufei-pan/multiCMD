@@ -235,16 +235,16 @@ def test_stop_ends_what_a_calls_limit_holds_back_with_the_call(tmp_path):
 
 
 def test_a_command_stopped_while_it_waits_for_a_permit_still_queues_its_calls_next(tmp_path):
-	# the executor's one permit is held while the call's first two commands are queued: stopping the first skips it, and the
-	# call's third is queued by that
+	# the executor's one permit is held while the call's first command is queued: stopping it skips it, and that, with no
+	# command of the call running to do it, queues the call's second
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	held = ex.run_command(_held(tmp_path))
 	_started(held)
-	first, second, third = ex.run_commands([['true']] * 3, max_threads=2)
+	first, second = ex.run_commands([['true']] * 2, max_threads=1)
 	first.stop = True
 	(tmp_path / 'go').touch()
 	assert ex.wait(timeout=30) == []
-	assert ex.get_return_codes() == [0, None, 0, 0]
+	assert ex.get_return_codes() == [0, None, 0]
 	assert ex.runningThreads == []
 
 
