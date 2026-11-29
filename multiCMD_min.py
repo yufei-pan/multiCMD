@@ -160,7 +160,9 @@ def _reader_quit():
 			if events&_READER_QUIT:_display.closed=True
 	return _display.closed
 def _stops(task):return task.stop or task._unread or _reader_quit()
-def _limit(max_threads):return 0 if max_threads<1 else operator.index(max_threads)
+def _limit(max_threads):
+	if isinstance(max_threads,float)and max_threads.is_integer():max_threads=int(max_threads)
+	return 0 if max_threads<1 else operator.index(max_threads)
 class AsyncExecutor:
 	def __init__(self,max_threads=1,semaphore=...,timeout=0,quiet=True,dry_run=False,parse=False,shell=False,prefix=False,color=None,pty=False,env=None,extra_env=None,pass_fds=()):
 		self.max_threads=max_threads
