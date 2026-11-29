@@ -24,7 +24,7 @@ State at 2026-11-23: v1.70 is the latest release (the merge of feat/170, 6325711
 - **Module-level `run_commands()` reads a float `max_threads` by accident, and `pass_fds` takes descriptors 0 to 2.** Plan: the executor's `_limit` there before `sudo -v`; refuse 0 to 2 in `_check_pass_fds`. State: built with the row above (b174mc), in its final review. From: 1.73's reviews and hpcp 10.01's, deferrals, not asked.
 
 ### multiCMD 1.75 (no written plan: the entries of kind "deferred (1.75)" in docs/limitations.md on feat/174 until 1.74 merges)
-- **The executor keeps a second list of finished threads** (the step back of 1.74's last re-read: its fixes' faults all sat in the thread bookkeeping). Plan: drop the list; `_reap()` joins and forgets tracked threads whose `done` is set; tracked threads are the current process's only (a forked child no longer lists the parent's). State: not started. From: 1.74's reviews, a deferral, not asked.
+- **The executor keeps a second list of finished threads** (the step back of 1.74's last re-read: its fixes' faults all sat in the thread bookkeeping). Plan: drop the list; `_reap()` joins and forgets tracked threads whose `done` is set; tracked threads are the current process's only (a forked child no longer lists the parent's). State: design running (dc175mc, 2026-11-29, on feat/175 from feat/174 at 5e40ea4). From: 1.74's reviews, a deferral, not asked.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
