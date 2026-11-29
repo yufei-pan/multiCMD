@@ -445,6 +445,50 @@ def test_the_dispatcher_waiting_for_calls_at_their_limit_is_woken(tmp_path, what
 		ex.stop(timeout=10)
 
 
+class _GatedWake:
+	'''
+	The executor's wake lock with each timed wait on it held until the test opens its gate ( 10 s at most ): the dispatcher
+	stays in its wait for as long as the test wants. entered is set when it first comes to wait on it
+	'''
+	def __init__(self, lock):
+		self.lock = lock
+		self.entered = threading.Event()
+		self.gate = threading.Event()
+
+	def acquire(self, blocking=True, timeout=-1):
+		if blocking and timeout > 0:
+			self.entered.set()
+			self.gate.wait(10)
+		return self.lock.acquire(blocking, timeout)
+
+	def release(self):
+		self.lock.release()
+
+
+def test_a_cleanup_that_times_out_leaves_the_dispatcher_tracked_for_the_next_call(tmp_path):
+	# the dispatcher is still in its step when cleanup(timeout=0) returns, and the next call is served by it: wait() waits for
+	# that call's commands only if the executor still tracks the dispatcher ( cleanup forgot it in 1.74's first build )
+	ex = AsyncExecutor(max_threads=3, quiet=True)
+	ex._wake = wake = _GatedWake(ex._wake)
+	try:
+		ex.run_commands([_held(tmp_path), ['true']], max_threads=1)
+		assert wake.entered.wait(10)
+		assert ex.cleanup(timeout=0) == []
+		assert len(_dispatchers(ex)) == 1
+		dispatcher = _dispatchers(ex)[0]
+		later = ex.run_commands([['true']] * 2)
+		# held by the gate, it is what wait() waits for
+		assert dispatcher in ex.wait(timeout=0.2)
+		wake.gate.set()
+		assert ex.wait(timeout=10) == []
+		assert [task.returncode for task in later] == [0, 0]
+		assert ex.runningThreads == [] and not ex._queue and not ex._dispatching
+	finally:
+		wake.gate.set()
+		(tmp_path / 'go').touch()
+		ex.stop(timeout=10)
+
+
 @pytest.mark.slow
 def test_executor_join_prints_errors(capsys):
 	ex = AsyncExecutor(max_threads=1, quiet=True)

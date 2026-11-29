@@ -665,8 +665,8 @@ def _stops(task):
 def _limit(max_threads):
 	'''
 	How many commands a max_threads lets run at once ( internal ): 0 for no limit, which is any value below 1 and float('inf'),
-	else a whole number ( a float that is whole counts, as it did in a semaphore: 2.0 is 2 ). Any other value is a TypeError:
-	1.5, None or a string. AsyncExecutor and the module-level run_commands() read it so
+	else a whole number ( a float that is whole counts, as it did in a semaphore: 2.0 is 2 ). Any other value ( 1.5, nan, None, a
+	string ) is a TypeError; AsyncExecutor and the module-level run_commands() read it this way
 	'''
 	if max_threads == float('inf'):
 		return 0
@@ -1052,7 +1052,8 @@ class AsyncExecutor:
 	
 	def cleanup(self,timeout=None):
 		'''
-		Cleanup the tasks and threads. This calls stop() and clears the tasks and threads
+		Cleanup the tasks. This calls stop() and forgets the tasks and what is still queued. A thread that did not end within
+		timeout ( the dispatcher too ) stays in wait() and runningThreads until it does
 		@params:
 			timeout: The longest to wait in total, in seconds ( None or negative: until everything is done )
 		@returns:
@@ -1066,7 +1067,6 @@ class AsyncExecutor:
 					entry[0]._env = entry[0]._extra_env = None
 			self.tasks = []
 			self._queue.clear()
-			self._threads.clear()
 		return self.tasks
 	
 	def join(self, timeout=None, threads = ..., print_error=True):
