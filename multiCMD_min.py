@@ -116,14 +116,14 @@ def _any_alive(threads):
 		if thread.is_alive():return True
 	return False
 def _reap_done(tracked,clear=False):
-	running=[];pid=os.getpid()
+	pid=os.getpid()
 	for thread in tracked.copy():
 		if thread._pid==pid:
-			if not thread.done.flag:running.append(thread);continue
+			if not thread.done.flag:continue
 			thread.join()
 			if clear and thread.task is not None and thread.task.thread is thread:thread.task.thread=None
 		tracked.pop(thread,None)
-	return running
+	return list(tracked.copy())
 def _check_started(threads):
 	for thread in threads:
 		if not isinstance(thread,_Thread)and thread.ident is None:raise RuntimeError('cannot join thread before it is started')
@@ -893,7 +893,7 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 	elif with_stdErr:return[task.stdout+task.stderr for task in tasks]
 	else:return[task.stdout for task in tasks]
 def join_threads(threads=...,timeout=None):
-	if threads is...:threads=_reap_done(__running_threads)
+	if threads is...:threads=list(__running_threads.copy())
 	else:threads=list(threads)
 	_check_started(threads)
 	try:
