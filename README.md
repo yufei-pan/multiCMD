@@ -134,9 +134,9 @@ mcmd --sudo "systemctl restart myservice"
 remembered password that ran out mid-run, a run in the background) fails at once with `sudo: a password is required`
 instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) `sudo -v` decides: where it
 signs in (NOPASSWD for all, an askpass helper, a sign-in with no question) the commands run as plain `sudo`; where it
-fails, as `sudo -n`, so on sudo 1.8.23, 1.9.5 and 1.9.16 pam_faillock counts one failed login per run, not one per command
-(sudo 1.9.9 still counts each). Off POSIX (Windows' own sudo takes neither `-v` nor `-n`) the commands run as plain `sudo`
-and no `sudo -v` runs.
+fails, as `sudo -n`, so on sudo 1.8.23, 1.9.5 and 1.9.16 pam_faillock counts at most one failed login per call (one `mcmd`
+run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts each command. Off POSIX there is no
+`sudo -v`: the commands run as plain `sudo`.
 
 Preview what a range expands to without running anything:
 
@@ -556,12 +556,14 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Nothing needs doing. Runs on a terminal, and runs whose `sudo -v` signs in (NOPASSWD for all, an askpass helper, a
   sign-in with no question), are unchanged.
 - Fix: with no terminal (cron, `ssh` without `-t`, mssh), where `sudo -v` fails (a password sudo with nothing remembered),
-  each command runs as `sudo -n`, so pam_faillock counts one failed login per run, `sudo -v`'s. 1.71 counted each command
-  too: a run of three locked the account at `deny=3` (4 records on sudo 1.8.23, 3 on 1.9.5 and 1.9.16). A NOPASSWD rule
+  each command runs as `sudo -n`, so pam_faillock counts one failed login per call, `sudo -v`'s. 1.71 counted each command
+  too: a call of three commands locked the account at `deny=3` (4 records on sudo 1.8.23, 3 on 1.9.5 and 1.9.16). A NOPASSWD rule
   for some commands still runs them. On sudo 1.9.9 (Ubuntu 22.04), which runs PAM for `sudo -n`, each still counts.
 - Changed: there `Task.command` and the summary show `sudo -n`, and a refused command says `sudo: a password is required`
   (1.71: `a terminal is required to read the password ...`; on sudo 1.8.23 `no tty present and no askpass program
   specified`). `--dry-run` with no terminal shows plain `sudo`: `sudo -v` does not run in a dry run.
+- Changed, Windows (off POSIX): no `sudo -v` runs; the commands stay plain `sudo` (1.70 and 1.71 ran a `sudo -v` there and
+  ignored its exit).
 
 ## Upgrading to 1.71 from 1.70
 
