@@ -258,7 +258,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   the reader gone (another command's line, a progress bar), and then stops as any output that keeps coming.
 - Why: stopping it needs either the pipe poll in the library (asking a stdout the library does not own, with one poll
   object per shown call and per thread, handed down to every wait; declined 2026-11-12) or a stop on somebody else's failed
-  write, the global flag whose timing made 1.63's findings: a fan-out of shown calls over the program's threads ran for
+  write, the global flag whose timing caused 1.63's bugs: a fan-out of shown calls over the program's threads ran for
   ever, and a cleanup was skipped when it was the first to meet the quit.
 - Revisit when: someone hits it.
 - Approved: 2026-11-12, the user chose "Known limitation (Recommended)". Reworded 2026-11-13 for 1.64's rule: the user chose
@@ -381,11 +381,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: deferred (1.74)
 - What the operator sees: `run_commands(commands, max_threads=1.5)` (or `2.0`, `2.5`) raises `TypeError: 'float' object cannot
   be interpreted as an integer` from `range()`, where it counts its workers, when it waits for its commands (the default) and
-  has two or more, and runs with one: the same call works or fails by how many commands it is given. With
-  `wait_for_return=False` it raises nothing: `1.5` and `2.5` run every command at once (a semaphore of 1.5 never blocks),
-  and `2.0` counts as 2. Below 1 (`0.5` too) and `inf` are all at once, and `1.0` is one at a time. An `AsyncExecutor`
-  (1.73) reads the same values by one rule, whatever the number of commands: below 1 and `inf` are no limit, a whole float
-  (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14). No cas tool passes a float.
+  has at least as many as the float (two for `1.5` or `2.0`, three for `2.5`), and runs with fewer: the same call works or
+  fails by how many commands it is given. With `wait_for_return=False` it raises nothing: `1.5` and `2.5` run every command
+  at once (a semaphore of 1.5 never blocks), and `2.0` counts as 2. Below 1 (`0.5` too) and `inf` are all at once, and `1.0`
+  is one at a time. An `AsyncExecutor` (1.73) reads the same values by one rule, whatever the number of commands: below 1
+  and `inf` are no limit, a whole float (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14).
+  No cas tool passes a float.
 - Why: found in 1.73. Changing what the module-level function accepts reaches hpcp, statblk and statbtrfs, which embed it and
   take a change only at their next embed; 1.73 is an executor release.
 - Plan (1.74): `run_commands()` reads `max_threads` with `_limit`, before `sudo -v`, so `max_threads` reads the same in every
@@ -408,19 +409,21 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### The executor's dispatcher start hand-off is redesigned
 - Kind: deferred (1.74)
 - What the operator sees: only behind a thread that cannot be made or started, or a signal handler that calls the executor;
-  a run where every start works meets none of it. Another call's queued command can fail with `cannot start its thread`
+  a run with neither meets none of it. Another call's queued command can fail with `cannot start its thread`
   (with an empty reason when a Ctrl-C landed on that start) when a start fails meanwhile, and the call's next runs at the next
   start. A Ctrl-C that lands on a retried start, after an earlier start failed, is reported as the earlier error. A call
   with a limit of its own makes about two thread starts per command (the dispatcher exits when its queue is empty, so each
-  command's end starts one for the call's next), where 1.72 made one, so when starts begin to fail the call's remaining
-  commands fail, where 1.72's one dispatcher ran them. A signal handler that calls the executor (`cleanup()`, `run_commands()`) while the dispatcher
-  is being started waits for good, because the start is under the executor's lock; 1.72 waits the same way when the handler
-  lands while a call queues its commands, and 1.73 lengthens that window by one thread start.
-  multiCMD's own handlers raise and never call the executor.
+  command's end starts one for the call's next), where 1.72 made one, so it meets about twice as many starts that can fail.
+  A signal handler that calls the executor (`cleanup()`, `run_commands()`) while the dispatcher is being started waits for
+  good, because the start is under the executor's lock; 1.72 waits the same way when the handler lands while a call queues
+  its commands, and 1.73 lengthens that window by one thread start. multiCMD's own handlers raise and never call the
+  executor.
 - Why: in 1.73 each change to the hand-off (`_start_dispatcher`, the lock it holds, its retry, the commands it fails)
   showed a new corner in it; another patch adds parts to the part that causes them, so it is a design. 1.73 keeps the
-  hand-off as it is, since each case above needs a failed thread start or a handler that calls the executor, and the
-  release's fixes (`max_threads=0`, a call's own limit) do not depend on it.
+  hand-off as it is: a call's own limit needs it (and so does the executor's `max_threads` as each call's limit when it has
+  no semaphore), because the dispatcher exits when its queue is empty and a command's end must start one for the call's
+  next. Each case above needs a failed thread start or a signal handler that calls the executor. `max_threads=0` does not
+  use it.
 - Plan (1.74): a fresh design, not another patch. A dispatcher that stays up while any call holds commands back, so that
   `run_commands()` is the only starter, as in 1.72, and a failed start touches only its own call's commands (no retry
   loop, no other call's command failed); the start made outside the lock, after claiming the flag under it, so a handler

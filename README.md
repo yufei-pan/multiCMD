@@ -562,9 +562,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 ## Upgrading to 1.73 from 1.72
 
-- Nothing needs doing unless a program builds an `AsyncExecutor` with no semaphore and `max_threads` 0 or less, with a
-  `max_threads` that is a string or a number above 1 that is not whole (`1.5`), or with `semaphore=None`, or gives
-  `max_threads` to its `run_command(s)`. `mcmd` and the module-level `run_command(s)` are unchanged.
+- Nothing needs doing unless a program builds an `AsyncExecutor` with no `semaphore` argument and a `max_threads` of 0 or
+  less, or above 1 that is not whole and not `inf` (`1.5`), or with `semaphore=None`, or gives `max_threads` to its
+  `run_command(s)`. `mcmd` and the module-level `run_command(s)` are unchanged.
 - Fix: `AsyncExecutor(max_threads=0)`, or a negative value, with no `semaphore` given, runs every command at once, as
   `run_commands(max_threads=0)` and `mcmd -m 0` do (1.72 started nothing, with no error, and `join()` never returned; a
   negative value raised `ValueError`).
