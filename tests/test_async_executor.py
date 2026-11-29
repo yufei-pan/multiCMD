@@ -377,7 +377,8 @@ def test_a_command_that_ends_as_run_commands_cannot_start_its_dispatcher_still_q
 def test_what_a_calls_command_queued_as_run_commands_cannot_start_its_dispatcher_fails_with_it(monkeypatch, tmp_path):
 	# the held command's end has queued its call's next, and not yet asked for a dispatcher, when run_commands() asks for one
 	# that cannot start: the queued command fails ( as one whose thread cannot be started does, and the call's later ones go
-	# on ), the refused call's is skipped, and the end's own ask finds nothing queued
+	# on ), the refused call's is skipped, the third is queued again as the second fails, and the retry of that same start
+	# starts a dispatcher for it ( it runs ); the end's own ask, made after, finds that dispatcher running
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
 	_started(tasks[0])
@@ -857,11 +858,13 @@ def test_a_second_ctrl_c_during_the_stop_gets_out_at_once(monkeypatch, how):
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	tasks = []
 	try:
+		if how.startswith('executor'):
+			# ( a limited call: its commands that never got queued are there while the stop waits ) queued before the first
+			# SIGINT is armed: on a loaded host it could land inside run_commands(), leaving tasks empty for the check below
+			tasks = ex.run_commands([['sleep', '30']] * 3, **({'max_threads': 1} if 'limited' in how else {}))
 		start = time.monotonic()
 		with pytest.raises(KeyboardInterrupt) as info, sigint_main_after(0.3, 0.8):
 			if how.startswith('executor'):
-				# ( a limited call: its commands that never got queued are there while the stop waits )
-				tasks = ex.run_commands([['sleep', '30']] * 3, **({'max_threads': 1} if 'limited' in how else {}))
 				ex.wait()
 			elif how == 'join_threads':
 				multiCMD.run_commands([['sleep', '30']] * 2, max_threads=2, quiet=True, wait_for_return=False)
