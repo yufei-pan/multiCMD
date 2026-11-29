@@ -139,14 +139,24 @@ def test_a_call_held_back_by_its_limit_holds_back_no_other_call(tmp_path, where)
 	_all_exit_0(ex, 3)
 
 
-def test_calls_limited_to_one_run_side_by_side_on_an_executor_of_four(tmp_path):
+@pytest.mark.parametrize('where', ['an executor of four', 'an executor with no semaphore'])
+def test_calls_limited_to_one_run_side_by_side(tmp_path, where):
 	# four calls of two commands, each limited to 1: the first commands wait for each other ( exit 1 after 10 s if one of
-	# them is held back ), as 1.72 ran them ( 1.0 s for two sleeps of 0.5 s each; 2.5 s when the second of a call holds the
-	# others back )
-	ex = AsyncExecutor(max_threads=4, quiet=True)
+	# them is held back ), as 1.72 ran them under an executor of four ( 1.0 s for two sleeps of 0.5 s each; 2.5 s when the
+	# second of a call holds the others back ). With no semaphore the calls are limited by the object default, 1
+	if where == 'an executor of four':
+		ex, given = AsyncExecutor(max_threads=4, quiet=True), {'max_threads': 1}
+	else:
+		ex, given = AsyncExecutor(max_threads=1, semaphore=None, quiet=True), {}
 	for n in range(4):
-		ex.run_commands([_meet(tmp_path, n, 4), ['true']], max_threads=1)
+		ex.run_commands([_meet(tmp_path, n, 4), ['true']], **given)
 	_all_exit_0(ex, 8)
+
+
+def test_a_call_with_no_semaphore_is_limited_by_the_object_default(tmp_path):
+	ex = AsyncExecutor(max_threads=2, semaphore=None, quiet=True)
+	ex.run_commands([_pair(tmp_path, 0), _pair(tmp_path, 1), _at_most(tmp_path, 2, 2)])
+	_all_exit_0(ex, 3)
 
 
 def test_a_command_waiting_for_its_calls_limit_takes_no_permit_of_the_executor(tmp_path):
