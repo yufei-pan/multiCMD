@@ -46,6 +46,19 @@ def _at_most(folder, n, most):
 	return ["sh", "-c", script, "sh", str(folder / str(n)), str(folder), str(most)]
 
 
+def _held(folder):
+	# holds its permit until folder/go exists ( made by the test ), for 10 s at most: it exits 0 only if the test made it
+	script = 'i=0; while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e "$1" ]'
+	return ["sh", "-c", script, "sh", str(folder / "go")]
+
+
+def _started(task):
+	deadline = time.monotonic() + 10
+	while not task.start_time and time.monotonic() < deadline:
+		time.sleep(0.005)
+	assert task.start_time
+
+
 def _all_exit_0(ex, count):
 	try:
 		assert ex.wait(timeout=30) == []
@@ -73,13 +86,13 @@ def test_an_executor_made_with_max_threads_0_or_less_runs_every_command_at_once(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize('where', ['the executor', 'a semaphore given to the call'])
+@pytest.mark.parametrize('where', ['the executor', 'a semaphore given to the call', 'no semaphore'])
 @pytest.mark.parametrize('limit', [1, 2])
 def test_a_calls_max_threads_limits_it_within_its_semaphore(tmp_path, where, limit):
 	# a max_threads given to the call is its own limit, within the semaphore it uses ( 1.72 ignored it there: all three ran
 	# at once ). With 2, the first two run together, and the third only once one of them has ended
 	ex = AsyncExecutor(max_threads=3, quiet=True)
-	given = {} if where == 'the executor' else {'sem': threading.Semaphore(3)}
+	given = {'the executor': {}, 'a semaphore given to the call': {'sem': threading.Semaphore(3)}, 'no semaphore': {'sem': None}}[where]
 	if limit == 1:
 		commands = [_at_most(tmp_path, n, 1) for n in range(3)]
 	else:
@@ -106,33 +119,153 @@ def test_a_call_with_no_max_threads_of_its_own_runs_within_the_executors_semapho
 	_all_exit_0(ex, 3)
 
 
-def test_a_command_waiting_for_its_calls_limit_holds_no_permit_it_does_not_use(tmp_path):
-	# the call's own permit is given back while the executor's is busy ( held for good, it would leave the call no permit
-	# once the executor's is free ), and each finished command gives back both
+def test_a_call_of_more_commands_than_its_limit_runs_all_of_them(tmp_path):
+	# each command that ends queues the call's next one: the executor is busy when the call is queued, and the call's third
+	# command is queued only by the end of its first or second
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	ex.run_command(['sleep', '0.5'])
 	ex.run_commands([['true']] * 3, max_threads=2)
 	_all_exit_0(ex, 4)
 
 
-def test_a_command_waiting_for_its_calls_limit_keeps_nobody_from_a_shared_semaphore():
-	# the call's own permit is taken first: while the second command waits for it, the dispatcher holds none of a semaphore
-	# that others share, so its other permit stays free for them
+@pytest.mark.parametrize('where', ['the executor', 'no semaphore'])
+def test_a_call_held_back_by_its_limit_holds_back_no_other_call(tmp_path, where):
+	# the call's first command waits for a file that a command of a later call makes, and its second waits for the first to
+	# end ( its limit is 1 ). Commands that start in the order they were queued, the second waiting at the head of the queue
+	# for the call's limit, never start the later call's: the first gives up after 10 s ( exit 1 ), and so does wait()
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	ex.run_commands([_held(tmp_path), ['true']], max_threads=1, **({} if where == 'the executor' else {'sem': None}))
+	ex.run_command(['touch', str(tmp_path / 'go')])
+	_all_exit_0(ex, 3)
+
+
+def test_calls_limited_to_one_run_side_by_side_on_an_executor_of_four(tmp_path):
+	# four calls of two commands, each limited to 1: the first commands wait for each other ( exit 1 after 10 s if one of
+	# them is held back ), as 1.72 ran them ( 1.0 s for two sleeps of 0.5 s each; 2.5 s when the second of a call holds the
+	# others back )
+	ex = AsyncExecutor(max_threads=4, quiet=True)
+	for n in range(4):
+		ex.run_commands([_meet(tmp_path, n, 4), ['true']], max_threads=1)
+	_all_exit_0(ex, 8)
+
+
+def test_a_command_waiting_for_its_calls_limit_takes_no_permit_of_the_executor(tmp_path):
+	# the call's two commands each hold their permit until the test says so: the second is not even queued, so the
+	# semaphore of 2 has a permit to spare all the while
 	shared = threading.Semaphore(2)
 	ex = AsyncExecutor(semaphore=shared, quiet=True)
-	first, _ = ex.run_commands([['sleep', '1'], ['true']], max_threads=1)
-	for _ in range(200):
-		if first.start_time:
-			break
-		time.sleep(0.01)
-	time.sleep(0.1)
+	first, second = ex.run_commands([_held(tmp_path), _held(tmp_path)], max_threads=1)
+	_started(first)
 	try:
-		for _ in range(5):
+		for _ in range(6):
 			assert shared.acquire(blocking=False)
 			shared.release()
 			time.sleep(0.05)
+		assert not second.start_time
 	finally:
+		(tmp_path / 'go').touch()
 		_all_exit_0(ex, 2)
+
+
+@pytest.mark.parametrize('where', ['the executor', 'no semaphore'])
+def test_a_max_threads_of_none_given_to_a_call_is_not_given(tmp_path, where):
+	# 1.72 ran it as if it had not been given, and it is no limit of the call's own ( the executor's, or the object default
+	# for a call that has no semaphore, is ): both commands run together
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	ex.run_commands([_meet(tmp_path, n, 2) for n in range(2)], max_threads=None, **({} if where == 'the executor' else {'sem': None}))
+	_all_exit_0(ex, 2)
+
+
+@pytest.mark.parametrize('max_threads', [1.5, 2.0])
+def test_a_max_threads_that_is_not_an_int_is_a_type_error_wherever_it_is_read(max_threads):
+	# a semaphore of 1.5 never blocks ( no limit, no error ); run_commands() raises a TypeError where it counts its workers.
+	# The same here, in the constructor and in a call, and before anything is queued
+	with pytest.raises(TypeError):
+		AsyncExecutor(max_threads=max_threads)
+	ex = AsyncExecutor(max_threads=3, quiet=True)
+	for given in ({}, {'sem': None}, {'sem': threading.Semaphore(3)}):
+		with pytest.raises(TypeError):
+			ex.run_commands([['true']], max_threads=max_threads, **given)
+	with pytest.raises(TypeError):
+		AsyncExecutor(max_threads=max_threads, semaphore=None).run_commands([['true']])
+	assert len(ex) == 0 and ex.runningThreads == []
+
+
+@pytest.mark.parametrize('max_threads', [None, 1.5])
+def test_the_object_default_is_read_only_where_it_sizes_a_semaphore(max_threads):
+	# 1.72 and before: a semaphore given to the executor is the limit instead, and the max_threads beside it is not read
+	ex = AsyncExecutor(max_threads=max_threads, semaphore=threading.Semaphore(3), quiet=True)
+	ex.run_command(['true'])
+	ex.run_command(['true'], max_threads=None)
+	assert ex.wait(timeout=10) == []
+	assert ex.get_return_codes() == [0, 0]
+
+
+def test_stop_ends_what_a_calls_limit_holds_back_with_the_call(tmp_path):
+	# four commands in a call limited to 1, the first running: stop() kills it, and the three that never got queued end with
+	# it ( skipped, as queued ones are, keeping no environment ), with both permits of the semaphore back
+	shared = threading.Semaphore(2)
+	ex = AsyncExecutor(semaphore=shared, quiet=True)
+	tasks = ex.run_commands([['sleep', '30']] * 4, max_threads=1, extra_env={'MCMD_X': '1'})
+	_started(tasks[0])
+	start = time.monotonic()
+	ex.stop(timeout=10)
+	assert time.monotonic() - start < 5
+	assert ex.runningThreads == []
+	assert tasks[0].returncode is not None
+	assert [task.returncode for task in tasks[1:]] == [None] * 3
+	assert all(task.thread is None and task._extra_env is None for task in tasks)
+	assert shared.acquire(blocking=False) and shared.acquire(blocking=False)
+	shared.release()
+	shared.release()
+	# and a call at the executor's full width runs
+	later = ex.run_commands([_meet(tmp_path, n, 2) for n in range(2)])
+	assert ex.wait(timeout=30) == []
+	assert [task.returncode for task in later] == [0, 0]
+
+
+def test_a_command_stopped_while_it_waits_for_a_permit_still_queues_its_calls_next(tmp_path):
+	# the executor's one permit is held while the call's first two commands are queued: stopping the first skips it, and the
+	# call's third is queued by that
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	held = ex.run_command(_held(tmp_path))
+	_started(held)
+	first, second, third = ex.run_commands([['true']] * 3, max_threads=2)
+	first.stop = True
+	(tmp_path / 'go').touch()
+	assert ex.wait(timeout=30) == []
+	assert ex.get_return_codes() == [0, None, 0, 0]
+	assert ex.runningThreads == []
+
+
+def test_ctrl_c_during_wait_stops_a_call_held_back_by_its_limit_as_well():
+	shared = threading.Semaphore(2)
+	ex = AsyncExecutor(semaphore=shared, quiet=True)
+	tasks = ex.run_commands([['sleep', '30']] * 3, max_threads=1)
+	_started(tasks[0])
+	with pytest.raises(KeyboardInterrupt), sigint_main_after(0.3):
+		ex.wait()
+	assert ex.runningThreads == []
+	assert [task.returncode is None for task in tasks] == [False, True, True]
+	assert shared.acquire(blocking=False) and shared.acquire(blocking=False)
+
+
+def test_a_commands_end_starts_a_dispatcher_for_its_calls_next_one_and_fails_it_when_it_cannot(monkeypatch, tmp_path):
+	# the dispatcher has gone by the time the call's first command ends, so that end starts one: the first such start fails
+	# ( the second command fails, as one whose thread cannot be started does ), and the next one starts it
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	_fail_nth_start(monkeypatch, ex._dispatch, 2)
+	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
+	_started(tasks[0])
+	deadline = time.monotonic() + 10
+	while ex._dispatching and time.monotonic() < deadline:
+		time.sleep(0.005)
+	assert not ex._dispatching
+	(tmp_path / 'go').touch()
+	assert ex.wait(timeout=30) == []
+	assert [task.returncode for task in tasks] == [0, -1, 0]
+	assert "cannot start its thread" in tasks[1].stderr[0]
+	assert ex.runningThreads == [] and not ex._dispatching
 
 
 @pytest.mark.slow
@@ -850,8 +983,10 @@ def test_ctrl_c_while_run_commands_queues_or_makes_the_dispatcher(monkeypatch, w
 	assert [task.returncode for task in ex.tasks] == [None, 0]
 
 
+@pytest.mark.parametrize('limited', [False, True], ids=['unlimited call', 'call limited to 1'])
 @pytest.mark.parametrize('what', ['_Thread', '_HeldPermit'])
-def test_a_command_thread_that_cannot_be_made_fails_and_gives_its_permit_back(monkeypatch, what):
+def test_a_command_thread_that_cannot_be_made_fails_and_gives_its_permit_back(monkeypatch, what, limited):
+	# ( a call's own limit: the command that failed queues the call's next one, as one that ended does )
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	armed = [True]
 	cls = getattr(multiCMD, what)
@@ -862,7 +997,7 @@ def test_a_command_thread_that_cannot_be_made_fails_and_gives_its_permit_back(mo
 			raise MemoryError
 		real_init(self, *args, **kwargs)
 	monkeypatch.setattr(cls, '__init__', init)
-	tasks = ex.run_commands([['true'], ['true']])
+	tasks = ex.run_commands([['true'], ['true']], **({'max_threads': 1} if limited else {}))
 	assert ex.wait(timeout=10) == []
 	# with the one permit leaked the second command would wait for good
 	assert [task.returncode for task in tasks] == [-1, 0]
