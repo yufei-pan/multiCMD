@@ -380,15 +380,17 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### The module-level run_commands() reads a float max_threads by accident
 - Kind: deferred (1.74)
 - What the operator sees: `run_commands(commands, max_threads=1.5)` (or `2.0`, `2.5`) raises `TypeError: 'float' object cannot
-  be interpreted as an integer` from `range()`, where it counts its workers, with three commands, and runs with one: the same
-  call works or fails by how many commands it is given. Below 1 (`0.5` too) is all at once, and `1.0` is one at a time. An
-  `AsyncExecutor` (1.73) reads the same values by one rule, whatever the number of commands: below 1 is no limit, a whole
-  float (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14). No cas tool passes a float.
+  be interpreted as an integer` from `range()`, where it counts its workers, when it waits for its commands (the default) and
+  has two or more, and runs with one: the same call works or fails by how many commands it is given. With
+  `wait_for_return=False` it raises nothing: `1.5` and `2.5` run every command at once (a semaphore of 1.5 never blocks),
+  and `2.0` counts as 2. Below 1 (`0.5` too) and `inf` are all at once, and `1.0` is one at a time. An `AsyncExecutor`
+  (1.73) reads the same values by one rule, whatever the number of commands: below 1 and `inf` are no limit, a whole float
+  (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14). No cas tool passes a float.
 - Why: found in 1.73. Changing what the module-level function accepts reaches hpcp, statblk and statbtrfs, which embed it and
   take a change only at their next embed; 1.73 is an executor release.
 - Plan (1.74): `run_commands()` reads `max_threads` with `_limit`, before `sudo -v`, so `max_threads` reads the same in every
   API (the embedding tools take it at their next embed). A test for each of 1.5, 2.0, 0.5, `inf`, `None` and a string, with
-  one command and with three.
+  one command and with three, and with `wait_for_return=False`.
 - Revisit when: 1.74.
 - Noted: 2026-11-28 (a deferral, not asked).
 
@@ -396,9 +398,40 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: deferred (1.74)
 - What the operator sees: a program that passes a descriptor numbered 0, 1 or 2 in `pass_fds` (it can get one when it opened a
   file while a standard descriptor was closed) has it replaced in the child by the child's own stdin, stdout or stderr, which
-  `Popen` sets over it, so the child reads or writes something else, with no error. hpcp 9.88 to 10.00 lost copies this way (a
+  `Popen` sets over it, so the child reads or writes something else, with no error. hpcp 9.88 to 9.97 lost copies this way (a
   destination file at 1 or 2 became cp's own stdout or stderr pipe).
 - Why: `_check_pass_fds` accepts any open descriptor.
 - Plan (1.74): `_check_pass_fds` refuses 0 to 2 with a message naming the number, so the mistake is loud.
 - Revisit when: 1.74.
-- Noted: 2026-11-28, found in hpcp 10.01 (a deferral, not asked).
+- Noted: 2026-11-28, found in hpcp (a deferral, not asked).
+
+### The executor's dispatcher start hand-off is redesigned
+- Kind: deferred (1.74)
+- What the operator sees: only behind a thread that cannot be made or started, or a signal handler that calls the executor;
+  a run where every start works meets none of it. Another call's queued command can fail with `cannot start its thread`
+  (with an empty reason when a Ctrl-C landed on that start) when a start fails meanwhile, and the call's next runs at the next
+  start. A Ctrl-C that lands on a retried start, after an earlier start failed, is reported as the earlier error. A call
+  with a limit of its own makes about two thread starts per command (the dispatcher exits when its queue is empty, so each
+  command's end starts one for the call's next), where 1.72 made one, so when starts begin to fail the call's remaining
+  commands fail, where 1.72's one dispatcher ran them. A signal handler that calls the executor (`cleanup()`, `run_commands()`) while the dispatcher
+  is being started waits for good, because the start is under the executor's lock; 1.72 waits the same way when the handler
+  lands while a call queues its commands, and 1.73 lengthens that window by one thread start.
+  multiCMD's own handlers raise and never call the executor.
+- Why: in 1.73 each change to the hand-off (`_start_dispatcher`, the lock it holds, its retry, the commands it fails)
+  showed a new corner in it; another patch adds parts to the part that causes them, so it is a design. 1.73 keeps the
+  hand-off as it is: it fixes 1.72's hang, and each case above needs a failed thread start or a handler that calls the
+  executor.
+- Plan (1.74): a fresh design, not another patch. A dispatcher that stays up while any call holds commands back, so that
+  `run_commands()` is the only starter, as in 1.72, and a failed start touches only its own call's commands (no retry
+  loop, no other call's command failed); the start made outside the lock, after claiming the flag under it, so a handler
+  can call the executor. The risk to weigh is the dispatcher's exit condition: a count that misses a decrement hangs
+  `wait()` on a normal path. Tests the design forces, each failing on a variant that undoes the part it pins: a
+  Ctrl-C at the start made by `run_commands()` with another call's command queued meanwhile (the outcome the design chooses
+  is pinned); the branch where the dispatcher started and was then interrupted, run every time and not only on some runs;
+  nothing left queued after that interrupt; a command's end that reaches the hand-off before a failed start is handled,
+  waited for by a bounded wait on the hand-off itself and not by a fixed sleep, so a loaded host cannot let a broken
+  variant pass; a failed dispatcher start, a failed command-thread start (not only a thread that cannot be made) and a
+  `run_commands()` start that fails with an ordinary error, each with `quiet=False`; a limited call's command thread that
+  cannot be started; and a test that does not depend on the 0.3 s windows of the helper that counts what runs at once.
+- Revisit when: 1.74.
+- Noted: 2026-11-28 (a deferral, not asked).
