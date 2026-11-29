@@ -563,8 +563,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 ## Upgrading to 1.74 from 1.73
 
-- Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float that is not
-  whole and not `inf` (`1.5`, `2.5`, `nan`), which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
+- Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float above 1
+  that is not whole (`1.5`, `2.5`) or `nan`, which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
   or calls `wait()` after a `cleanup(timeout)` that timed out and relied on it returning at once.
 - Fix: the module-level `run_command(s)` reads `max_threads` as `AsyncExecutor` does, before anything runs (`sudo -v`
   included), whatever the number of commands and with `wait_for_return=False` too: `1.5`, `2.5`, `nan`, `None` or a
@@ -572,7 +572,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   above 1 (`2.0` too) only when it waited and had at least as many commands as the float, and otherwise ran them (`1.5`
   all at once with `wait_for_return=False`).
 - Changed: `pass_fds` refuses 0, 1 and 2 with a `ValueError` naming the number. The command's own stdin, stdout and
-  stderr take those numbers in the child, so a descriptor passed there was silently replaced (hpcp lost copies so).
+  stderr take those numbers in the child, so a descriptor passed there was silently replaced.
 - Changed, `AsyncExecutor`: a call held at its own `max_threads` waits, and `wait()` and `runningThreads` count it until
   its last command has started. A command its limit held back starts ahead of the calls queued after it once
   its slot frees (1.73: behind them). A thread that did not end within `cleanup(timeout)` stays in `wait()` and
