@@ -478,7 +478,7 @@ class _GatedWake:
 
 def test_a_cleanup_that_times_out_leaves_the_dispatcher_tracked_for_the_next_call(tmp_path):
 	# the dispatcher is still in its step when cleanup(timeout=0) returns, and the next call is served by it: wait() waits for
-	# that call's commands only if the executor still tracks the dispatcher ( cleanup forgot it in 1.74's first build )
+	# that call's commands only if the executor still tracks the dispatcher ( cleanup() once cleared the tracked threads )
 	ex = AsyncExecutor(max_threads=3, quiet=True)
 	ex._wake = wake = _GatedWake(ex._wake)
 	try:

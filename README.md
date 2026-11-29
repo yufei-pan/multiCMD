@@ -564,7 +564,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 ## Upgrading to 1.74 from 1.73
 
 - Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float that is not
-  whole and not `inf` (`1.5`, `2.5`, `nan`), which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`.
+  whole and not `inf` (`1.5`, `2.5`, `nan`), which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
+  or calls `wait()` after a `cleanup(timeout)` that timed out and relied on it returning at once.
 - Fix: the module-level `run_command(s)` reads `max_threads` as `AsyncExecutor` does, before anything runs (`sudo -v`
   included), whatever the number of commands and with `wait_for_return=False` too: `1.5`, `2.5`, `nan`, `None` or a
   string raise `TypeError`, `2.0` counts as 2, and below 1 or `inf` run all at once. 1.73 raised `TypeError` for a float
