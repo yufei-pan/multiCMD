@@ -376,7 +376,9 @@ print(ex.get_results())
 
 `run_command(s)` returns right away and queues the commands. `wait()`, `join()` and
 `stop()` wait until everything is done by default; a `timeout=` is one overall limit in
-seconds (the constructor's `timeout` is only the per-command inactivity timeout).
+seconds (the constructor's `timeout` is only the per-command inactivity timeout). A
+`wait(timeout=0)` polled in a loop can return `[]` before the last commands of its call have finished (to be fixed in
+1.76, [docs/limitations.md](docs/limitations.md)).
 `AsyncExecutor` takes the same `shell`, `prefix`, `color` and `pty` options as
 `run_commands`, as constructor defaults or per call. One dispatcher thread
 starts each queued command only after taking a permit from the semaphore, so with a
@@ -567,7 +569,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 - Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float above 1
   that is not whole (`1.5`, `2.5`) or `nan`, which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
-  or calls `wait()` after a `cleanup(timeout)` that timed out and relied on it returning at once.
+  or calls `wait()` or reads `runningThreads` after a `cleanup(timeout)` that timed out and relied on it returning at once.
 - Fix: the module-level `run_command(s)` reads `max_threads` as `AsyncExecutor` does, before anything runs (`sudo -v`
   included), whatever the number of commands and with `wait_for_return=False` too: `1.5`, `2.5`, `nan`, `None` or a
   string raise `TypeError`, `2.0` counts as 2, and below 1 or `inf` run all at once. 1.73 raised `TypeError` for a float

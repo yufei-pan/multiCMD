@@ -393,11 +393,11 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### `wait()` reads the tracked threads again after its wait
 - Kind: deferred (1.76)
 - What the operator sees: a program with one thread that polls `wait(timeout=0)` in a loop can get `[]` (nothing running)
-  while commands of its call are queued or not yet started: 1 round in 400 on 1.75 (6 `true` commands, polled), 3 in 400 on
-  1.73. A `wait()` without a timeout is not affected.
-- Why: after its wait, `wait()` reads the tracked threads a second time and keeps the ones alive. A dispatcher that tracks
-  a command's thread after the wait's look, and ends before the second read, has that thread left out: it is tracked
-  before it starts, and not alive until it has. Found by 1.75's re-review; 1.73 has it too, so it did not hold 1.75.
+  while the last commands of its call have not finished: 1 round in 400 on 1.75 (6 `true` commands, polled), 3 in 400 on
+  1.73. In such a program, a `wait()` without a timeout is not affected.
+- Why: after its wait, `wait()` lists the tracked threads once more and then keeps the ones alive. A dispatcher that
+  tracks its last commands' threads after that list is taken, starts them and ends before the alive check leaves the
+  answer with neither: the list lacks the commands' threads, and the check drops the dispatcher.
 - Plan (1.76): the answer comes from one read of the tracked threads, with no second read under another filter; a test that
   forces the second read's window (the current wait test arms only the first read's).
 - Revisit when: 1.76.
@@ -407,9 +407,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: deferred (1.76)
 - What the operator sees: a first Ctrl-C landing in one of the steps of `join_threads()` that run before its `try` (taking
   the copy of the threads, `_check_started()`) leaves the fire-and-forget commands running, where one landing after the
-  `try` stops them: 9 of 1,012 steps on Python 3.14 (1.73: 9 of 1,986, the same statements).
-- Why: the list of threads is made before the `try` whose handler stops their commands, as in 1.73. Found by 1.75's
-  re-review; 1.73 has it too, so it did not hold 1.75.
+  `try` stops them: 9 of 1,011 steps on Python 3.14 (1.73: 9 of 1,985, the same statements).
+- Why: the list of threads is made before the `try` whose handler stops their commands, as in 1.73.
 - Plan (1.76): take the copy inside the `try`, measure the steps left, and a step test that forces the stop outcome (the
   reap-first variant passes the current join step test).
 - Revisit when: 1.76.
