@@ -186,7 +186,7 @@ def test_a_max_threads_of_none_given_to_a_call_is_not_given(tmp_path, where):
 	_all_exit_0(ex, 2)
 
 
-@pytest.mark.parametrize('max_threads', [1.5, 2.5, float('nan'), float('inf')])
+@pytest.mark.parametrize('max_threads', [1.5, 2.5, float('nan')])
 def test_a_max_threads_that_is_not_a_whole_number_is_a_type_error_wherever_it_is_read(max_threads):
 	# a semaphore of 1.5 never blocks ( no limit, no error ); run_commands() raises a TypeError where it counts its workers.
 	# The same here, in the constructor and in a call, and before anything is queued
@@ -207,6 +207,20 @@ def test_a_whole_float_is_a_count_as_it_was_in_a_semaphore(tmp_path):
 	ex.run_commands([_pair(tmp_path, 0), _pair(tmp_path, 1), _at_most(tmp_path, 2, 2)], max_threads=2.0)
 	_all_exit_0(ex, 3)
 	assert AsyncExecutor(max_threads=0.5).semaphore is None
+
+
+@pytest.mark.parametrize('where', ['the object default', 'a call'])
+def test_an_infinite_max_threads_is_no_limit(tmp_path, where):
+	# as run_commands() and 1.72 read it ( a semaphore of inf never blocked ): all three commands run together
+	inf = float('inf')
+	if where == 'the object default':
+		ex = AsyncExecutor(max_threads=inf, quiet=True)
+		assert ex.semaphore is None
+		ex.run_commands([_meet(tmp_path, n, 3) for n in range(3)])
+	else:
+		ex = AsyncExecutor(max_threads=1, semaphore=None, quiet=True)
+		ex.run_commands([_meet(tmp_path, n, 3) for n in range(3)], max_threads=inf)
+	_all_exit_0(ex, 3)
 
 
 @pytest.mark.parametrize('max_threads', [None, 1.5])
