@@ -391,3 +391,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   one command and with three.
 - Revisit when: 1.74.
 - Noted: 2026-11-28 (a deferral, not asked).
+
+### `pass_fds` takes descriptors 0 to 2
+- Kind: deferred (1.74)
+- What the operator sees: a program that passes a descriptor numbered 0, 1 or 2 in `pass_fds` (it can get one when it opened a
+  file while a standard descriptor was closed) has it replaced in the child by the child's own stdin, stdout or stderr, which
+  `Popen` sets over it, so the child reads or writes something else, with no error. hpcp 9.88 to 10.00 lost copies this way (a
+  destination file at 1 or 2 became cp's own stdout or stderr pipe).
+- Why: `_check_pass_fds` accepts any open descriptor.
+- Plan (1.74): `_check_pass_fds` refuses 0 to 2 with a message naming the number, so the mistake is loud.
+- Revisit when: 1.74.
+- Noted: 2026-11-28, from hpcp 10.01's reviews (a deferral, not asked).
