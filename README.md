@@ -382,8 +382,9 @@ starts each queued command only after taking a permit from the semaphore, so the
 executor holds at most one thread per permit plus the dispatcher, however many
 commands are queued. `max_threads=0` (or less) is no limit, as for `run_commands`. A
 `max_threads` given to one call limits that call within the executor's limit, never
-past it, and commands start in the order they were queued. A command's `task.thread` is `None` until it starts, and goes
-back to `None` once it has finished and the executor has joined its thread, so a
+past it, and commands start in the order they were queued. A command's `task.thread`
+is `None` until it starts, and goes back to `None` once it has finished and the
+executor has joined its thread, so a
 large batch does not keep a `Thread` object per finished command. `stop()` skips
 commands that have not started yet, and so does a Ctrl-C ( or an error ) that interrupts
 `run_command(s)`, for that call's commands.
