@@ -323,9 +323,10 @@ multiCMD.run_command(["cp", "src/file", "/dev/fd/%d" % fd], pass_fds=(fd,))  # c
 `pass_fds` names descriptors the command inherits, at the same numbers, as `subprocess`'s `pass_fds`
 ( POSIX only ). It takes an int, an object with `fileno()`, or an iterable of either; the default
 passes nothing, and every descriptor past 2 is closed in the command, as before. It is checked
-before anything runs: a negative, `bool` or closed descriptor is a `ValueError`, and so is any
-off POSIX. multiCMD neither closes nor duplicates them, so keep them open until the command has
-started ( with `wait_for_return=False` or `AsyncExecutor`, until its task's `start_time` is set ).
+before anything runs: a negative, `bool` or closed descriptor is a `ValueError`, and so are 0 to 2
+(the command's own stdin, stdout and stderr) and any off POSIX. multiCMD neither closes nor
+duplicates them, so keep them open until the command has started ( with `wait_for_return=False`
+or `AsyncExecutor`, until its task's `start_time` is set ).
 The command opens its own copy by name: `/dev/fd/N` ( on Linux `/proc/self/fd/N`, a new open of the
 file; on macOS a `dup` that shares the offset and ignores the open's flags ). With `use_sudo`, sudo
 closes descriptors past 2 unless its policy lets the caller keep them ( `sudo -C`,
@@ -559,6 +560,26 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.74 from 1.73
+
+- Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is not a whole number
+  (`1.5`, `2.0`), or passes 0, 1 or 2 in `pass_fds`. `AsyncExecutor` changes only how it starts its threads.
+- Fix: the module-level `run_command(s)` reads `max_threads` as `AsyncExecutor` does, before anything runs (`sudo -v`
+  included), whatever the number of commands and with `wait_for_return=False` too: `1.5`, `2.5`, `nan`, `None` or a
+  string raise `TypeError`, `2.0` counts as 2, and below 1 or `inf` run all at once. 1.73 raised `TypeError` for a float
+  above 1 only when it waited and had at least as many commands as the float (`2.0` with two), and otherwise ran them
+  (`1.5` all at once with `wait_for_return=False`).
+- Changed: `pass_fds` refuses 0, 1 and 2 with a `ValueError` naming the number. The command's own stdin, stdout and
+  stderr take those numbers in the child, so a descriptor passed there was silently replaced (hpcp lost copies so).
+- Changed, `AsyncExecutor`: a call held back by its own `max_threads` keeps its commands queued, and the one dispatcher
+  starts the first queued command whose call is below its limit, so it stays (in `wait()` and `runningThreads`) while
+  anything is queued, as in 1.72. A command's end starts no thread (1.73 started a dispatcher for each one of such a
+  call), and a command its call's limit held back starts ahead of the calls queued after it once its slot frees.
+- Fix, `AsyncExecutor`: a dispatcher start that fails or is interrupted touches only its own call, which raises with its
+  commands skipped; they stay queued, with their environments, until the next call or `cleanup()`, as in 1.72. 1.73
+  failed every other queued command with `cannot start its thread`. A call queued meanwhile from another thread runs,
+  and a signal handler that calls `cleanup()` while `run_commands()` starts the dispatcher returns (1.73 waited for good).
 
 ## Upgrading to 1.73 from 1.72
 
