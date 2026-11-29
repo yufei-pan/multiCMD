@@ -1008,7 +1008,7 @@ def test_a_forked_child_lists_none_of_its_parents_threads():
 
 def test_wait_deadline_returns_despite_stale_bookkeeping():
 	ex = AsyncExecutor(max_threads=2, quiet=True)
-	# tracked, not alive, and never done, as the parent's threads are in a child forked meanwhile ( a thread never started stands for one )
+	# a stale entry: tracked, not alive, and never done ( a thread never started stands for it ), so nothing ends it
 	dead = multiCMD._Thread(lambda: None)
 	ex._threads[dead] = None
 	done = _wait_in_thread(ex, 1)

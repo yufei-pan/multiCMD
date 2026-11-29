@@ -390,16 +390,27 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: 1.76.
 - Noted: 2026-11-29 (a deferral, not asked).
 
-### `wait()` can return before a thread that was tracked but not yet started has run
+### `wait()` reads the tracked threads again after its wait
 - Kind: deferred (1.76)
-- What the operator sees: nothing in a normal run: the thread that makes a call waits for it. A `wait()` on another thread,
-  begun while `run_commands()` is between tracking a thread (the dispatcher, a command's thread) and starting it, joins that
-  thread at once, as `Thread.join()` does for one never started, and can return while it, started during the wait, is still
-  running. 1.73 the same.
-- Why: a thread is tracked before it starts, so that no `wait()` misses it between its start and its tracking; and `wait()`
-  looks again only for threads that were not there at its last look, so that a stale entry (a forked child's) never keeps it
-  looping.
-- Plan (1.76): `wait()` waits for a thread tracked but not yet started until it starts or is untracked, with the test of a
-  stale entry (a forked child's) kept.
+- What the operator sees: a program with one thread that polls `wait(timeout=0)` in a loop can get `[]` (nothing running)
+  while commands of its call are queued or not yet started: 1 round in 400 on 1.75 (6 `true` commands, polled), 3 in 400 on
+  1.73. A `wait()` without a timeout is not affected.
+- Why: after its wait, `wait()` reads the tracked threads a second time and keeps the ones alive. A dispatcher that tracks
+  a command's thread after the wait's look, and ends before the second read, has that thread left out, because it is
+  tracked before it starts. Found by 1.75's re-review; 1.73 has it too, so it did not hold 1.75.
+- Plan (1.76): the answer comes from one read of the tracked threads, with no second read under another filter; a test that
+  forces the second read's window (the current wait test arms only the first read's).
+- Revisit when: 1.76.
+- Noted: 2026-11-29 (a deferral, not asked).
+
+### `join_threads()` takes its copy of the threads before its `try`
+- Kind: deferred (1.76)
+- What the operator sees: a first Ctrl-C landing in one of the steps of `join_threads()` that run before its `try` (taking
+  the copy of the threads, `_check_started()`) leaves the fire-and-forget commands running, where one landing after the
+  `try` stops them: 9 of 1,012 steps on Python 3.14 (1.73: 9 of 1,986, the same statements).
+- Why: the list of threads is made before the `try` whose handler stops their commands, as in 1.73. Found by 1.75's
+  re-review; 1.73 has it too, so it did not hold 1.75.
+- Plan (1.76): take the copy inside the `try`, measure the steps left, and a step test that forces the stop outcome (the
+  reap-first variant passes the current join step test).
 - Revisit when: 1.76.
 - Noted: 2026-11-29 (a deferral, not asked).
