@@ -161,6 +161,7 @@ def _reader_quit():
 	return _display.closed
 def _stops(task):return task.stop or task._unread or _reader_quit()
 def _limit(max_threads):
+	if max_threads==float('inf'):return 0
 	if isinstance(max_threads,float)and max_threads.is_integer():max_threads=int(max_threads)
 	return 0 if max_threads<1 else operator.index(max_threads)
 class AsyncExecutor:
@@ -185,17 +186,36 @@ class AsyncExecutor:
 				if task is not None and task.thread is thread:task.thread=None
 	def _track(self,thread):self._threads[thread]=None
 	def _untrack(self,thread):self._threads.pop(thread,None)
-	def _queue_next(self,pending):
-		while pending:
-			with self._lock:
-				if not pending:return
+	def _queue_one(self,pending):
+		with self._lock:
+			while pending:
 				entry=pending.popleft()
-				if self._dispatching:self._queue.append(entry);return
-				dispatcher=_Thread(self._dispatch);self._track(dispatcher)
-				try:dispatcher.start()
-				except Exception as e:self._untrack(dispatcher);error=e
-				else:self._queue.append(entry);self._dispatching=True;return
-			_fail_task(entry[0],f"cannot start its thread: {error}",error,entry[3])
+				if entry[0].stop:entry[0]._env=entry[0]._extra_env=None
+				else:self._queue.append(entry);return True
+		return False
+	def _queue_next(self,pending):
+		if pending and self._queue_one(pending):self._start_dispatcher()
+	def _start_dispatcher(self,refused=()):
+		first=None
+		while True:
+			with self._lock:
+				if self._dispatching or not self._queue:return first
+				dispatcher=None
+				try:dispatcher=_Thread(self._dispatch);self._track(dispatcher);dispatcher.start()
+				except BaseException as e:
+					error=e
+					if first is None:first=e
+					if dispatcher is not None:
+						if dispatcher._started.is_set():self._dispatching=True;return first
+						self._untrack(dispatcher)
+					_stop_tasks(refused);ended=list(self._queue);self._queue.clear()
+				else:self._dispatching=True;return first
+			for entry in ended:
+				task=entry[0]
+				if task.stop:task._env=task._extra_env=None
+				else:_fail_task(task,f"cannot start its thread: {error}",error,entry[3])
+			for entry in ended:
+				if entry[7]:self._queue_one(entry[7])
 	def _dispatch(self):
 		try:
 			while True:
@@ -233,20 +253,15 @@ class AsyncExecutor:
 		if pass_fds is...:pass_fds=self.pass_fds
 		limit=_limit(max_threads)if own_limit or not sem else 0;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
 		if not sem:sem=threading.Semaphore(max(len(taskObjects),1))
-		pending=collections.deque()if 0<limit<len(taskObjects)else None;concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap();start_dispatcher=False;dispatcher=None
+		pending=collections.deque()if 0<limit<len(taskObjects)else None;concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap()
 		try:
 			with self._lock:
 				first=len(self.tasks)+1;queued=[(task,sem,timeout,quiet,dry_run,_decor(first+i,0,prefix and concurrent,use_color),use_pty,pending)for(i,task)in enumerate(taskObjects)];self.tasks.extend(taskObjects)
 				if pending is not None:pending.extend(queued[limit:]);del queued[limit:]
 				self._queue.extend(queued)
-				if not self._dispatching and self._queue:start_dispatcher=True;self._dispatching=True
-			if start_dispatcher:dispatcher=_Thread(self._dispatch);self._track(dispatcher);dispatcher.start()
-		except BaseException:
-			_stop_tasks(taskObjects)
-			if start_dispatcher and(dispatcher is None or not dispatcher._started.is_set()):
-				if dispatcher is not None:self._untrack(dispatcher)
-				self._dispatching=False
-			raise
+			error=self._start_dispatcher(taskObjects)
+			if error is not None:raise error
+		except BaseException:_stop_tasks(taskObjects);raise
 		return taskObjects
 	def run_command(self,command,timeout=...,max_threads=...,quiet=...,dry_run=...,parse=...,sem=...,shell=...,prefix=...,color=...,pty=...,env=...,extra_env=...,pass_fds=...):return self.run_commands([command],timeout=timeout,max_threads=max_threads,quiet=quiet,dry_run=dry_run,parse=parse,sem=sem,shell=shell,prefix=prefix,color=color,pty=pty,env=env,extra_env=extra_env,pass_fds=pass_fds)[0]
 	def wait(self,timeout=None,threads=...):
