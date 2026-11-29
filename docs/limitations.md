@@ -376,16 +376,3 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a tool draws past its total in practice.
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
-
-### The executor keeps a second list of finished threads
-- Kind: deferred (1.75)
-- What the operator sees: nothing in a normal run. A Ctrl-C landing inside `_reap()`, between its taking a finished thread
-  off the executor's list of finished threads and forgetting it, leaves that thread (and its command's output) held until
-  the executor ends; `runningThreads` leaves it out. In a child forked from a program that holds an executor,
-  `runningThreads` lists the parent's running threads, so a child that loops until it is empty never ends (1.73 the same).
-- Why: 1.74's faults after its redesign were all in the executor's thread bookkeeping (`cleanup()` clearing the tracked
-  threads, then this list); the state they need is the second list, which a thread's own `done` flag makes unneeded.
-- Plan (1.75): drop the list of finished threads; `_reap()` joins and forgets the tracked threads whose `done` is set; the
-  tracked threads are the current process's only. Tests for a Ctrl-C at each step and for a forked child.
-- Revisit when: 1.75.
-- Noted: 2026-11-29 (a deferral, not asked).
