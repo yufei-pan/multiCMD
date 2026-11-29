@@ -24,20 +24,115 @@ def test_executor_run_wait_results_codes():
 	assert ex.get_results() == [["a"], ["b"], []]
 
 
-def test_a_call_without_a_semaphore_takes_max_threads_0_as_all_at_once(tmp_path):
-	# the executor's own semaphore holds max_threads; a call that brings none gets one the size of the call, for 0 ( a
-	# semaphore of 0 would start nothing ). Each command makes its marker, then waits up to 10 s for all three markers:
-	# started one at a time, the first two time out ( exit 1 ), so only commands that overlap all exit 0
-	script = ('touch "$1"; i=0; while [ "$(ls "$2" | wc -l)" -lt 3 ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; '
-		'[ "$(ls "$2" | wc -l)" -eq 3 ]')
-	ex = AsyncExecutor(max_threads=1, quiet=True)
+def _meet(folder, n, peers=3):
+	# makes its marker in folder, then waits up to 10 s for peers markers there: it exits 0 only if that many commands overlap
+	script = ('touch "$1"; i=0; while [ "$(ls "$2" | wc -l)" -lt "$3" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; '
+		'[ "$(ls "$2" | wc -l)" -ge "$3" ]')
+	return ["sh", "-c", script, "sh", str(folder / str(n)), str(folder), str(peers)]
+
+
+def _pair(folder, n):
+	# _meet for two, then 0.3 s later at most two markers there ( its own removed as it ends )
+	script = ('touch "$1"; i=0; while [ "$(ls "$2" | wc -l)" -lt 2 ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; '
+		'a=$(ls "$2" | wc -l); sleep 0.3; b=$(ls "$2" | wc -l); rm "$1"; [ "$a" -ge 2 ] && [ "$b" -le 2 ]')
+	return ["sh", "-c", script, "sh", str(folder / str(n)), str(folder)]
+
+
+def _at_most(folder, n, most):
+	# makes its marker in folder, and exits 0 only if it sees at most most markers there as it starts and 0.3 s later ( its own
+	# removed as it ends, so a command that starts once it has ended does not count it )
+	script = ('touch "$1"; a=$(ls "$2" | wc -l); sleep 0.3; b=$(ls "$2" | wc -l); rm "$1"; '
+		'[ "$a" -le "$3" ] && [ "$b" -le "$3" ]')
+	return ["sh", "-c", script, "sh", str(folder / str(n)), str(folder), str(most)]
+
+
+def _all_exit_0(ex, count):
 	try:
-		ex.run_commands([["sh", "-c", script, "sh", str(tmp_path / str(n)), str(tmp_path)] for n in range(3)],
-			max_threads=0, sem=None)
 		assert ex.wait(timeout=30) == []
-		assert ex.get_return_codes() == [0, 0, 0]
+		assert ex.get_return_codes() == [0] * count
 	finally:
 		ex.stop(timeout=5)
+
+
+def test_a_call_without_a_semaphore_takes_max_threads_0_as_all_at_once(tmp_path):
+	# the executor's own semaphore holds max_threads; a call that brings none gets one the size of the call, for 0 ( a
+	# semaphore of 0 would start nothing ). Started one at a time, the first two time out ( exit 1 )
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	ex.run_commands([_meet(tmp_path, n) for n in range(3)], max_threads=0, sem=None)
+	_all_exit_0(ex, 3)
+
+
+@pytest.mark.parametrize('max_threads', [0, -1])
+def test_an_executor_made_with_max_threads_0_or_less_runs_every_command_at_once(tmp_path, max_threads):
+	# as run_commands() and mcmd -m take 0 ( 1.72 made a semaphore of 0, which started nothing, and a negative one raised
+	# ValueError ): no limit, in one call and across calls
+	ex = AsyncExecutor(max_threads=max_threads, quiet=True)
+	ex.run_commands([_meet(tmp_path, n) for n in range(2)])
+	ex.run_command(_meet(tmp_path, 2))
+	_all_exit_0(ex, 3)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('where', ['the executor', 'a semaphore given to the call'])
+@pytest.mark.parametrize('limit', [1, 2])
+def test_a_calls_max_threads_limits_it_within_its_semaphore(tmp_path, where, limit):
+	# a max_threads given to the call is its own limit, within the semaphore it uses ( 1.72 ignored it there: all three ran
+	# at once ). With 2, the first two run together, and the third only once one of them has ended
+	ex = AsyncExecutor(max_threads=3, quiet=True)
+	given = {} if where == 'the executor' else {'sem': threading.Semaphore(3)}
+	if limit == 1:
+		commands = [_at_most(tmp_path, n, 1) for n in range(3)]
+	else:
+		commands = [_pair(tmp_path, 0), _pair(tmp_path, 1), _at_most(tmp_path, 2, 2)]
+	ex.run_commands(commands, max_threads=limit, **given)
+	_all_exit_0(ex, 3)
+
+
+@pytest.mark.slow
+def test_a_calls_max_threads_never_raises_the_executors_limit(tmp_path):
+	# 0 is no limit of the call's own, and a larger one is no more room: the executor's limit of 1 holds for each, so a
+	# loop of run_command(..., max_threads=N) never runs more than the executor allows
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	ex.run_commands([_at_most(tmp_path, n, 1) for n in range(2)], max_threads=0)
+	for n in range(2, 5):
+		ex.run_command(_at_most(tmp_path, n, 1), max_threads=3)
+	_all_exit_0(ex, 5)
+
+
+def test_a_call_with_no_max_threads_of_its_own_runs_within_the_executors_semaphore_alone(tmp_path):
+	# the object default ( 1 here ) sized no semaphore: the one given to the executor is the only limit
+	ex = AsyncExecutor(semaphore=threading.Semaphore(3), quiet=True)
+	ex.run_commands([_meet(tmp_path, n) for n in range(3)])
+	_all_exit_0(ex, 3)
+
+
+def test_a_command_waiting_for_its_calls_limit_holds_no_permit_it_does_not_use(tmp_path):
+	# the call's own permit is given back while the executor's is busy ( held for good, it would leave the call no permit
+	# once the executor's is free ), and each finished command gives back both
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	ex.run_command(['sleep', '0.5'])
+	ex.run_commands([['true']] * 3, max_threads=2)
+	_all_exit_0(ex, 4)
+
+
+def test_a_command_waiting_for_its_calls_limit_keeps_nobody_from_a_shared_semaphore():
+	# the call's own permit is taken first: while the second command waits for it, the dispatcher holds none of a semaphore
+	# that others share, so its other permit stays free for them
+	shared = threading.Semaphore(2)
+	ex = AsyncExecutor(semaphore=shared, quiet=True)
+	first, _ = ex.run_commands([['sleep', '1'], ['true']], max_threads=1)
+	for _ in range(200):
+		if first.start_time:
+			break
+		time.sleep(0.01)
+	time.sleep(0.1)
+	try:
+		for _ in range(5):
+			assert shared.acquire(blocking=False)
+			shared.release()
+			time.sleep(0.05)
+	finally:
+		_all_exit_0(ex, 2)
 
 
 @pytest.mark.slow

@@ -29,7 +29,7 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.72'
+version = '1.73'
 __version__ = version
 COMMIT_DATE = '2026-11-28'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
@@ -251,6 +251,28 @@ class _HeldPermit:
 	def __exit__(self, *exc_info):
 		self.semaphore.release()
 		return False
+
+class _Permits:
+	'''
+	A permit of a call's own semaphore and one of the semaphore it runs within, taken together ( internal )
+	Only the executor's dispatcher takes the call's own one, so it is taken first and held while the other is waited for;
+	an acquire that times out gives it back, so it holds neither, as a plain semaphore's would.
+	'''
+	def __init__(self, own, shared):
+		self.own = own
+		self.shared = shared
+
+	def acquire(self, timeout):
+		if not self.own.acquire(timeout=timeout):
+			return False
+		if self.shared.acquire(timeout=timeout):
+			return True
+		self.own.release()
+		return False
+
+	def release(self):
+		self.shared.release()
+		self.own.release()
 
 class _Done:
 	'''
@@ -634,8 +656,10 @@ class AsyncExecutor:
 		starts, and goes back to None once it has finished and the executor has joined its thread,
 		so finished tasks do not keep their Thread objects.
 		@params:
-			max_threads: The maximum number of threads to use ( int ) ( Note: if passing semaphore, this likely will be ignored )
-			semaphore: The semaphore to use for threading ( threading.Semaphore )
+			max_threads: The most commands that run at once ( int; 0 or less: no limit, as for run_commands ). With a semaphore
+				given, that semaphore is the limit instead
+			semaphore: The semaphore every call's commands take a permit from ( threading.Semaphore; None: none, so each
+				call makes one of its own, sized by its max_threads )
 			timeout: The inactivity timeout for each command, in seconds ( 0: none ). Not a limit for wait() / join()
 			quiet: Whether to suppress output ( bool )
 			dry_run: Whether to simulate running the commands ( bool )
@@ -651,7 +675,8 @@ class AsyncExecutor:
 		'''
 		self.max_threads = max_threads
 		if semaphore is ...:
-			semaphore = threading.Semaphore(max_threads)
+			# 0 or less is no limit: a semaphore of 0 would start nothing ( and a negative one is a ValueError )
+			semaphore = threading.Semaphore(max_threads) if max_threads >= 1 else None
 		self.semaphore = semaphore
 		self.tasks = []
 		self.timeout = timeout
@@ -787,13 +812,14 @@ class AsyncExecutor:
 		@params:
 			commands: A list of commands to run ( list[str] | list[list[str]] )
 			timeout: The inactivity timeout for each command to override the object default
-			max_threads: The call's maximum number of threads ( 0 or less: all at once ), to override the object default. It sizes a
-				semaphore only when the call makes its own ( sem=None, or an executor made with semaphore=None ); with the executor's
-				own semaphore ( the default ) that one sets the limit, and this only decides whether the call's output counts as concurrent
+			max_threads: The most of the call's commands that run at once ( 0 or less: no limit of its own ), within sem's limit:
+				it can lower the executor's limit for the call, never raise it. Commands start in the order they were queued, so the
+				ones queued after the call wait behind it. With no semaphore ( sem=None, or an executor made with semaphore=None or
+				max_threads 0 or less ) it, or the object default, sizes the call's own one
 			quiet: Whether to suppress output to override the object default
 			dry_run: Whether to simulate running the commands to override the object default
 			parse: Whether to parse ranged input to override the object default
-			sem: The semaphore to use for threading to override the object default
+			sem: The semaphore the call's commands take a permit from, to override the object default ( None: none )
 			shell: Whether to run commands through the system shell to override the object default
 			prefix: Whether to prefix output lines with [#] to override the object default
 			color: Whether to color output lines to override the object default
@@ -806,6 +832,8 @@ class AsyncExecutor:
 		'''
 		if timeout is ...:
 			timeout = self.timeout
+		# a max_threads given to the call is a limit of the call's own; the object default only sizes a semaphore the call makes
+		own_limit = max_threads is not ...
 		if max_threads is ...:
 			max_threads = self.max_threads
 		if quiet is ...:
@@ -830,12 +858,16 @@ class AsyncExecutor:
 			extra_env = self.extra_env
 		if pass_fds is ...:
 			pass_fds = self.pass_fds
-		# a call that makes its own semaphore and has a max_threads of the wrong type is refused before _build_tasks runs sudo -v
-		unlimited = not sem and max_threads < 1
+		# a max_threads of the wrong type that the call reads ( given to it, or sizing its own semaphore ) is refused before
+		# _build_tasks runs sudo -v
+		unlimited = (own_limit or not sem) and max_threads < 1
 		taskObjects = _build_tasks(commands, parse=parse, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 			dry_run=dry_run)
 		if not sem:
 			sem = threading.Semaphore(max(len(taskObjects), 1) if unlimited else max_threads)
+		elif own_limit and not unlimited:
+			# the call's own limit, within the semaphore it uses
+			sem = _Permits(threading.Semaphore(max_threads), sem)
 		# the executor's task list keeps growing, so commands count as concurrent whenever max_threads allows it
 		concurrent = max_threads != 1
 		use_color = _resolve_color(color, concurrent)

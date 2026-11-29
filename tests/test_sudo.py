@@ -104,12 +104,14 @@ def test_sudo_v_runs_once_the_arguments_are_checked(monkeypatch):
 	with pytest.raises(ValueError):
 		multiCMD.AsyncExecutor().run_commands([['id']], pass_fds=(-1,))
 	# a max_threads that cannot be compared with a number ( None, a string ) raises before it too, as in 1.71 ( the
-	# executor reads it only to make a semaphore, so only for a call that brings none: sem=None )
+	# executor reads one given to the call, and the object default only to make a semaphore for a call that brings none )
 	for max_threads in (None, '2'):
 		with pytest.raises(TypeError):
 			multiCMD.run_commands([['id']], use_sudo=True, max_threads=max_threads, quiet=True)
 		with pytest.raises(TypeError):
 			multiCMD.AsyncExecutor().run_commands([['id']], max_threads=max_threads, sem=None, quiet=True)
+		with pytest.raises(TypeError):
+			multiCMD.AsyncExecutor().run_commands([['id']], max_threads=max_threads, quiet=True)
 
 
 @pytest.mark.parametrize('signed_in', [True, False])
