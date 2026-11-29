@@ -850,9 +850,8 @@ def test_a_ctrl_c_between_reaps_popleft_and_its_try_leaves_no_finished_thread_li
 
 def test_wait_deadline_returns_despite_stale_bookkeeping():
 	ex = AsyncExecutor(max_threads=2, quiet=True)
-	dead = threading.Thread(target=lambda: None)
-	dead.start()
-	dead.join()
+	# tracked, not alive, and never done, as the parent's threads are in a child forked meanwhile ( a thread never started stands for one )
+	dead = multiCMD._Thread(lambda: None)
 	ex._threads[dead] = None
 	done = _wait_in_thread(ex, 1)
 	assert done.wait(2)
