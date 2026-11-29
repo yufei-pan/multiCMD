@@ -396,8 +396,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   while commands of its call are queued or not yet started: 1 round in 400 on 1.75 (6 `true` commands, polled), 3 in 400 on
   1.73. A `wait()` without a timeout is not affected.
 - Why: after its wait, `wait()` reads the tracked threads a second time and keeps the ones alive. A dispatcher that tracks
-  a command's thread after the wait's look, and ends before the second read, has that thread left out, because it is
-  tracked before it starts. Found by 1.75's re-review; 1.73 has it too, so it did not hold 1.75.
+  a command's thread after the wait's look, and ends before the second read, has that thread left out: it is tracked
+  before it starts, and not alive until it has. Found by 1.75's re-review; 1.73 has it too, so it did not hold 1.75.
 - Plan (1.76): the answer comes from one read of the tracked threads, with no second read under another filter; a test that
   forces the second read's window (the current wait test arms only the first read's).
 - Revisit when: 1.76.
