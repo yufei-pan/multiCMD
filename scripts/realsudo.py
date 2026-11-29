@@ -6,6 +6,8 @@ multiCMD, not installed with it ( setup.py installs scripts/multiCMD only ).
 
 	python3 scripts/realsudo.py build             the images ( sudo 1.8.23 CentOS 7 Python 3.6, 1.9.5 Rocky 8 Python 3.6,
 	                                              1.9.9 Ubuntu 22.04 Python 3.10, 1.9.16 Debian 13 Python 3.14 )
+	                                              ( run build again after a change to USERS: an image keeps the
+	                                              users it was built with, and a missing one shows as `driver N` )
 	python3 scripts/realsudo.py run NAME=DIR ...  every case for each DIR/multiCMD.py ( e.g. v171=old/ new=. ): a table
 	                                              on stdout, one log per case in --logs=DIR ( default: a new temporary
 	                                              directory, named at the end ); --repeat=N runs each N times;
@@ -57,7 +59,8 @@ SETUPS = ['password', 'nopasswd', 'some', 'askpass', 'noquestion', 'some-askpass
 	't0-askpass', 't0-noquestion', 'verifypw-any', 'only-some']
 WHERE = ['cron', 'ssh', 'tty', 'tty-bg', 'tty-pre-bg']
 FRONTS = ['cli', 'lib']
-# whoami is the command that some, verifypw-any and only-some refuse ( their rules cover id only ): in the middle, or last;
+# whoami is the command that some, verifypw-any and only-some refuse without a password ( their NOPASSWD rule covers id
+# only; sudo -n refuses it ): in the middle, or last;
 # one command shows what a refused command alone leaves
 COMMANDS = {'middle': ['id -u', 'whoami', 'id -g'], 'last': ['id -u', 'id -g', 'whoami'], 'one': ['whoami']}
 FAILLOCK = '''if command -v authselect >/dev/null; then authselect select minimal with-faillock --force >/dev/null
@@ -263,6 +266,7 @@ def run(args):
 			pick[key] = values.split(',')
 		else:
 			name, equals, path = arg.partition('=')
+			path = os.path.abspath(path)  # NAME= ( empty ) is the current folder
 			src = os.path.join(path, 'multiCMD.py')
 			if not (name and equals and os.path.isfile(src) and os.access(src, os.R_OK)):
 				sys.exit('%s: NAME=DIR, with a readable DIR/multiCMD.py' % arg)
