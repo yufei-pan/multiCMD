@@ -419,8 +419,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   multiCMD's own handlers raise and never call the executor.
 - Why: in 1.73 each change to the hand-off (`_start_dispatcher`, the lock it holds, its retry, the commands it fails)
   showed a new corner in it; another patch adds parts to the part that causes them, so it is a design. 1.73 keeps the
-  hand-off as it is: it fixes 1.72's hang, and each case above needs a failed thread start or a handler that calls the
-  executor.
+  hand-off as it is, since each case above needs a failed thread start or a handler that calls the executor, and the
+  release's fixes (`max_threads=0`, a call's own limit) do not depend on it.
 - Plan (1.74): a fresh design, not another patch. A dispatcher that stays up while any call holds commands back, so that
   `run_commands()` is the only starter, as in 1.72, and a failed start touches only its own call's commands (no retry
   loop, no other call's command failed); the start made outside the lock, after claiming the flag under it, so a handler
