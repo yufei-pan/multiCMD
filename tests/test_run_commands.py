@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from multiCMD import run_commands
+from multiCMD import join_threads, run_commands
 
 
 def test_batch_stdout():
@@ -117,3 +117,40 @@ def test_shared_semaphore_bounds_concurrency():
 def test_raise_error_batch():
 	with pytest.raises(Exception, match="Commands failed"):
 		run_commands([["true"], ["false"]], quiet=True, raise_error=True)
+
+
+# ---- max_threads reads as AsyncExecutor reads it ( 1.74 ), whatever the number of commands, before anything runs
+
+@pytest.mark.parametrize('wait', [True, False], ids=['waits', 'fire-and-forget'])
+@pytest.mark.parametrize('count', [1, 2, 3])
+@pytest.mark.parametrize('max_threads', [1.5, 2.5, float('nan'), None, '2'])
+def test_a_max_threads_that_is_not_a_whole_number_is_a_type_error_before_anything_runs(tmp_path, max_threads, count, wait):
+	# 1.73 raised for a float only where it counted its workers, when it waited and had at least as many commands as the
+	# float, and ran the commands otherwise
+	commands = [['touch', str(tmp_path / str(n))] for n in range(count)]
+	with pytest.raises(TypeError):
+		run_commands(commands, max_threads=max_threads, quiet=True, wait_for_return=wait)
+	join_threads(timeout=5)
+	assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('wait', [True, False], ids=['waits', 'fire-and-forget'])
+@pytest.mark.parametrize('count', [1, 2])
+@pytest.mark.parametrize('max_threads', [2.0, 0.5, float('inf')])
+def test_a_whole_float_one_below_1_or_inf_runs_every_command(max_threads, count, wait):
+	tasks = run_commands([['true']] * count, max_threads=max_threads, quiet=True, wait_for_return=wait, return_object=True)
+	join_threads(timeout=10)
+	assert [task.returncode for task in tasks] == [0] * count
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('wait', [True, False], ids=['waits', 'fire-and-forget'])
+@pytest.mark.parametrize('max_threads, most', [(2.0, 2), (0.5, 3), (float('inf'), 3)])
+def test_a_whole_float_counts_as_its_int_and_one_below_1_or_inf_as_no_limit(tmp_path, max_threads, most, wait):
+	# three commands, each counting the ones running half a second after it started
+	script = 'touch "$1/$2"; sleep 0.5; ls "$1" | wc -l; rm "$1/$2"'
+	commands = [['sh', '-c', script, 'sh', str(tmp_path), str(n)] for n in range(3)]
+	tasks = run_commands(commands, max_threads=max_threads, quiet=True, wait_for_return=wait, return_object=True)
+	join_threads(timeout=10)
+	assert [task.returncode for task in tasks] == [0] * 3
+	assert max(int(task.stdout[0]) for task in tasks) == most

@@ -666,7 +666,7 @@ def _limit(max_threads):
 	'''
 	How many commands a max_threads lets run at once ( internal ): 0 for no limit, which is any value below 1 and float('inf'),
 	else a whole number ( a float that is whole counts, as it did in a semaphore: 2.0 is 2 ). Any other value is a TypeError:
-	1.5, as run_commands() meets it where it counts its workers, and None or a string
+	1.5, None or a string. AsyncExecutor and the module-level run_commands() read it so
 	'''
 	if max_threads == float('inf'):
 		return 0
@@ -975,9 +975,9 @@ class AsyncExecutor:
 		except BaseException:
 			# a Ctrl-C or a failure from here on: this call's commands are skipped, whoever would start them; a
 			# dispatcher that started stays one, and without one the next run_commands() starts one for what is still queued
-			_stop_tasks(taskObjects)
 			if dispatcher is not None and not dispatcher._started.is_set():
 				self._untrack(dispatcher)
+			_stop_tasks(taskObjects)
 			raise
 		return taskObjects
 	
