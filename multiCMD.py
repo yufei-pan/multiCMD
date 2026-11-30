@@ -1014,30 +1014,34 @@ class AsyncExecutor:
 		once ) and re-raises. A plain Thread never started is a RuntimeError, as for Thread.join(); one run_commands()
 		could not start returns at once.
 		'''
-		deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
 		if threads is not ...:
 			threads = list(threads)
 			_check_started(threads)
-		# inside the try, a Ctrl-C stops the commands: the wait, and the read of the threads the answer is made from. The
-		# lines above, the try line itself and, from Python 3.11, the return come outside it, and they change nothing: a Ctrl-C
-		# there leaves what one landing before the call would
+		# the stop handler's try holds one call, and that call holds the rest ( the wait, the read of the threads and the
+		# answer ), with no loop or read left under the try itself, where from Python 3.12 an interrupt can find a way past
+		# the handler. Only the lines above ( a caller's list copied and checked ) and the return come outside it: a Ctrl-C
+		# there leaves what one landing just before or just after the call would. join() and stop() have the same form
 		try:
-			self._wait_until(deadline, threads)
-			# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a
-			# dispatcher that tracks its last commands' threads after the list, starts them and ends would leave the answer
-			# with neither. Only a thread that has not started is left out ( it has tracked nothing yet ). One that never
-			# will, as an interrupt cut its start short before the helper thread that makes it existed ( see _Thread.start )
-			# and a second cut its untracking short, would otherwise be listed for good. A filter() call, not a list
-			# comprehension: from Python 3.12 one is compiled into this frame, and some of its back jumps lie outside the
-			# try's exception table, where an interrupt escapes the handler
-			return list(filter(lambda thread: thread._started.is_set(), self.runningThreads))
+			return self._wait(timeout, threads)
 		except BaseException:
-			# the commands run in process groups of their own, so the terminal's Ctrl-C did not reach them
-			# not wait(): a second Ctrl-C must end this wait, not nest another one ( it is raised with the first as its
-			# __context__ )
+			# the commands run in process groups of their own, so the terminal's Ctrl-C did not reach them. Not wait(): a
+			# second Ctrl-C must end this wait, not nest another one ( it is raised with the first as its __context__ )
 			_stop_tasks(self.tasks)
 			self._wait_until(time.monotonic() + 5)
 			raise
+
+	def _wait(self, timeout, threads=...):
+		'''
+		wait() once its arguments are read, with no stop handler of its own ( internal ): the wait, then the answer. Called
+		under the handler of wait(), join() or stop(): a body calls bodies, never a public method, so handlers never nest
+		'''
+		self._wait_until(None if timeout is None or timeout < 0 else time.monotonic() + timeout, threads)
+		# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a
+		# dispatcher that tracks its last commands' threads after the list, starts them and ends would leave the answer
+		# with neither. Only a thread that has not started is left out ( it has tracked nothing yet ). One that never
+		# will, as an interrupt cut its start short before the helper thread that makes it existed ( see _Thread.start )
+		# and a second cut its untracking short, would otherwise be listed for good
+		return [thread for thread in self.runningThreads if thread._started.is_set()]
 
 	def _wait_until(self, deadline, threads=...):
 		'''
@@ -1063,11 +1067,23 @@ class AsyncExecutor:
 			timeout: The longest to wait in total, in seconds ( None or negative: until everything is done )
 		@returns:
 			list[Task]: The list of tasks that are managed by this object
+		A Ctrl-C ( or whatever a signal handler raises ) while it asks or waits stops every command of the executor,
+		as in wait(), waits up to 5 s for them ( a second Ctrl-C ends that wait at once ) and re-raises.
 		'''
+		try:
+			return self._stop(timeout)
+		except BaseException:
+			# ( as in wait() )
+			_stop_tasks(self.tasks)
+			self._wait_until(time.monotonic() + 5)
+			raise
+
+	def _stop(self, timeout):
+		'''stop() with no stop handler of its own ( internal, see _wait ): every command asked to stop, then the wait'''
 		_stop_tasks(self.tasks)
-		self.wait(timeout)
+		self._wait(timeout)
 		return self.tasks
-	
+
 	def cleanup(self,timeout=None):
 		'''
 		Cleanup the tasks. This calls stop() and forgets the tasks and what is still queued. A thread that did not end within
@@ -1096,8 +1112,24 @@ class AsyncExecutor:
 			print_error: Whether to print failed, skipped and still running commands
 		@returns:
 			list[Task]: The list of tasks that are managed by this object
+		A Ctrl-C ( or whatever a signal handler raises ) while it waits or prints its report stops every command of the
+		executor, as in wait(), waits up to 5 s for them ( a second Ctrl-C ends that wait at once ) and re-raises. A plain
+		Thread never started is a RuntimeError, as for wait().
 		'''
-		self.wait(timeout=timeout, threads=threads)
+		if threads is not ...:
+			threads = list(threads)
+			_check_started(threads)
+		try:
+			return self._join(timeout, threads, print_error)
+		except BaseException:
+			# ( as in wait() )
+			_stop_tasks(self.tasks)
+			self._wait_until(time.monotonic() + 5)
+			raise
+
+	def _join(self, timeout, threads, print_error):
+		'''join() once its arguments are read, with no stop handler of its own ( internal, see _wait ): the wait, then the report'''
+		self._wait(timeout, threads)
 		if print_error:
 			for task in self.tasks:
 				# ( through the display: a stdout that fails loses the report, it does not raise out of join )
