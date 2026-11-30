@@ -1004,12 +1004,15 @@ def test_a_ctrl_c_at_any_step_of_wait_from_its_try_to_its_answer_stops_the_runni
 	def run(at):
 		'''wait( timeout=0 ) interrupted at step at: ( whether it was, where, whether the running command was stopped )'''
 		ex = AsyncExecutor(max_threads=2, quiet=True)
-		finished, running = ex.run_commands([['true'], ['sleep', '30']])
+		# the running command first: the dispatcher reaps before each start, so the one that finishes, started last, is still
+		# tracked when wait() runs, and every run takes the same steps ( a run with fewer would end the steps early )
+		running, finished = ex.run_commands([['sleep', '30'], ['true']])
 		try:
 			_started(running)
 			# the dispatcher and the finished command's thread are done: the wait's reaps join and forget them
 			_until(lambda: finished.returncode is not None
 				and all(thread.done.is_set() for thread in list(ex._threads) if thread.task is not running))
+			assert len(ex._threads) == 3, at
 			threads = [running.thread] if given else ...
 			where = []
 			interrupted = _interrupted_at_step(lambda: ex.wait(timeout=0, threads=threads), at, where, step)
