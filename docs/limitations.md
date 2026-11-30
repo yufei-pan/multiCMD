@@ -394,8 +394,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - What the operator sees: a Ctrl-C (or whatever a signal handler raises) that lands in `join()` as it prints its report of
   failed, skipped and still running commands, once its wait is over (after its `timeout`, or with `threads=` given),
   raises out of `join()` with the executor's commands left running, where one during the wait stops them. Forced at each
-  step of `join(timeout=0)` with a command running, 1.77 left it running at 25 steps of the report on Python 3.6 and 55 on
-  3.14 (1.76 the same, beside the steps of `wait()`'s answer).
+  step of `join(timeout=0)` with a command running, 1.77 left it running at 25 steps of the report on Python 3.6 and 47 to
+  55 on 3.14, in two runs (1.76 the same, beside the steps of `wait()`'s answer).
 - Why: the report reads the tasks after `wait()` has returned, outside the handler that stops the commands: the shape 1.77
   fixed in `wait()`.
 - Plan (1.78): first the design check of the shape `wait()`, `_wait_until`, `join_threads()` and `join()` share (read,
