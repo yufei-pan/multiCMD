@@ -749,6 +749,36 @@ def test_join_reports_failed_skipped_and_still_running(capsys):
 	ex.stop()
 
 
+class _FinishingOnItsFirstRead(multiCMD.Task):
+	'''A stopped command that ends, its thread joined and dropped by the dispatcher's reap, right after it is first read as not
+	finalized'''
+	@property
+	def _finalized(self):
+		done = self.__dict__['done']
+		if not done:
+			self.__dict__['done'] = True
+			self.returncode = -15
+			self.thread = None
+		return done
+
+	@_finalized.setter
+	def _finalized(self, value):
+		self.__dict__['done'] = value
+
+
+def test_joins_report_calls_a_stopped_command_that_ends_as_it_is_read_still_running(capsys):
+	# join()'s report reads _finalized, then stop and thread: a stopped command that ended between the reads, its thread joined and
+	# dropped since ( thread goes back to None ), was printed as never started. start_time, which cannot change back, says it ran
+	ex = AsyncExecutor(quiet=True)
+	task = _FinishingOnItsFirstRead(['sleep', '30'])
+	task.start_time, task.stop, task.thread = time.time(), True, object()
+	ex.tasks.append(task)
+	ex.join(timeout=0)
+	out = capsys.readouterr().out
+	# before ( v1.77 ): "Command: ['sleep', '30'] skipped: stopped before it started"
+	assert "Command: ['sleep', '30'] still running" in out and 'skipped' not in out, out
+
+
 @pytest.mark.slow
 def test_ctrl_c_during_wait_stops_the_executors_commands():
 	ex = AsyncExecutor(max_threads=1)

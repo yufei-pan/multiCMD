@@ -1134,7 +1134,9 @@ class AsyncExecutor:
 			for task in self.tasks:
 				# ( through the display: a stdout that fails loses the report, it does not raise out of join )
 				if not task._finalized:
-					if task.stop and task.thread is None:
+					# skipped only if it never started: start_time, once set, cannot change back, where thread goes back to None
+					# once a command has finished and its thread is joined ( a stopped one that ended after the read above )
+					if task.stop and task.thread is None and task.start_time is None:
 						_display.message(f'Command: {task.command} skipped: stopped before it started')
 					else:
 						_display.message(f'Command: {task.command} still running')
