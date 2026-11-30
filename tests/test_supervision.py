@@ -350,7 +350,7 @@ else:
 @pytest.mark.skipif(not hasattr(signal, 'SIGTERM') or os.name == 'nt', reason='POSIX signals')
 @pytest.mark.parametrize('how', ['join_threads', 'executor', 'its own wait'])
 def test_a_sigterm_handlers_exit_leaves_no_command_running(tmp_path, how):
-	# ( review of round 10, finding 8; probe r10probes/ff_exit2.py ) a program's SIGTERM handler calls kill_all() and
+	# a program's SIGTERM handler calls kill_all() and
 	# sys.exit(): join_threads() and AsyncExecutor.wait() stopped the commands only on KeyboardInterrupt, so on that
 	# SystemExit the queued commands went on starting, after kill_all() and after the exit hook's snapshot
 	pids = tmp_path / 'pids'
@@ -394,7 +394,7 @@ import multiCMD
 
 
 def test_a_command_run_from_an_atexit_handler_after_the_exit_hook_runs(tmp_path):
-	# ( review of round 11, finding 1 ) the exit hook's _exiting gated the main thread too, and was never cleared: a
+	# the exit hook's _exiting gated the main thread too, and was never cleared: a
 	# command run from an atexit handler or a weakref.finalize callback that runs after the hook was skipped silently
 	# ( returncode None, task.stop set, raise_error not raising ), where 1.54 ran it
 	proc = subprocess.run([sys.executable, '-c', _LATE_AT_EXIT, str(PACKAGE_ROOT)],
@@ -426,7 +426,7 @@ while not multiCMD._live_procs and time.monotonic() < deadline:
 
 
 def test_a_command_the_exit_hook_keeps_from_starting_fails_with_that_reason(tmp_path):
-	# ( review of round 11, finding 1 ) never skipped silently: a daemon thread's command that would start after the
+	# never skipped silently: a daemon thread's command that would start after the
 	# exit hook began fails, -1 with the reason in its stderr
 	proc = subprocess.run([sys.executable, '-c', _REFUSED_AT_EXIT, str(PACKAGE_ROOT)],
 		stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
@@ -466,7 +466,7 @@ while time.monotonic() < deadline:
 
 @linux_only
 def test_a_command_started_as_the_exit_hook_begins_is_still_stopped(tmp_path):
-	# ( review of round 11, finding 2; probe exit_inflight.py ) a daemon thread past the start's check of _exiting
+	# a daemon thread past the start's check of _exiting
 	# that had not registered its command yet registered it after the hook's last look at the registry, and was then
 	# frozen with the interpreter: the command outlived the program
 	pids = tmp_path / 'pids'
@@ -486,7 +486,7 @@ def test_a_command_started_as_the_exit_hook_begins_is_still_stopped(tmp_path):
 
 @linux_only
 def test_a_sigterm_handlers_exit_while_a_serial_run_drains_output_stops_what_holds_it(tmp_path, request):
-	# ( review of round 11, finding 3; probe drain_exit.py ) the command exited, and what it started in the background
+	# the command exited, and what it started in the background
 	# holds its output open: _drain() stopped that on KeyboardInterrupt only, so a SIGTERM handler's sys.exit() left
 	# the background group running
 	previous = signal.signal(signal.SIGTERM, lambda *args: sys.exit(143))

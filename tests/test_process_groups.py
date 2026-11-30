@@ -53,7 +53,7 @@ def test_a_command_inherits_sigint_blocked_from_a_caller_that_blocks_it(launcher
 
 def test_a_command_inherits_sigint_ignored_from_a_caller_that_ignores_it(launcher):
 	# `mcmd ... &` in a non-interactive script: the shell ignores SIGINT for it, and so must the command. The exec wrapper
-	# sets SIGINT back to its default for the command only where it is not ignored ( 1.61 review )
+	# sets SIGINT back to its default for the command only where it is not ignored
 	before = signal.signal(signal.SIGINT, signal.SIG_IGN)
 	try:
 		proc, _ = multiCMD._spawn(['grep', 'SigIgn', '/proc/self/status'], subprocess.PIPE, subprocess.DEVNULL)
@@ -184,7 +184,7 @@ def test_spawn_restores_default_sigpipe_and_sigxfsz(launcher):
 
 
 def test_a_command_stopped_before_the_exec_wrapper_made_its_group_is_still_stopped(monkeypatch, tmp_path):
-	# ( review of round 9, finding 14 ) before 3.11 the group exists only once the wrapper's Python has called
+	# before 3.11 the group exists only once the wrapper's Python has called
 	# setpgid: a kill right after the start found no group ( ESRCH, swallowed ), took the command for gone and
 	# dropped it, and it then ran on, untracked. Here the wrapper takes 1.5 s to get there.
 	monkeypatch.setattr(multiCMD, '_HAS_PROCESS_GROUP', False)
@@ -224,7 +224,7 @@ def test_a_command_still_running_stays_registered():
 
 @pytest.mark.parametrize('quiet', [False, True])
 def test_a_command_no_signal_stops_is_dropped_after_a_full_kill(monkeypatch, capfd, quiet):
-	# ( review of round 10, finding 7 ) one in uninterruptible sleep, or not ours to signal ( EPERM, which _send
+	# a command in uninterruptible sleep, or not ours to signal ( EPERM, which _send
 	# swallows ): here no signal is ever sent. It stayed registered for good, and every later kill_all() and the exit
 	# waited their full 2 s for it
 	proc, pgid = multiCMD._spawn(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
@@ -253,7 +253,7 @@ def test_a_command_no_signal_stops_is_dropped_after_a_full_kill(monkeypatch, cap
 
 @pytest.mark.skipif(not hasattr(signal, 'SIGKILL'), reason='POSIX signals')
 def test_kill_all_says_nothing_of_a_command_a_quiet_run_started(monkeypatch, capfd):
-	# ( review of round 11, finding 9 ) kill_all() and the exit hook passed no quiet down, so a command no signal stops
+	# kill_all() and the exit hook passed no quiet down, so a command no signal stops
 	# was named on stderr even when every multiCMD call was quiet ( statblk at exit )
 	ran = multiCMD.run_commands([['sleep', '30']], quiet=True, wait_for_return=False, return_object=True)
 	deadline = time.monotonic() + 5

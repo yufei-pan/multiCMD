@@ -221,7 +221,7 @@ def _failing_worker_starts(monkeypatch, failing):
 
 
 def test_the_pool_runs_the_tasks_on_the_workers_that_start_when_the_first_cannot(monkeypatch, capfd):
-	# ( review round 8, finding 2 ) a passing failure ( EAGAIN ) of the very first start
+	# a passing failure ( EAGAIN ) of the very first start
 	calls = _failing_worker_starts(monkeypatch, {1})
 	tasks = run_commands([['true']] * 4, max_threads=4, quiet=False, return_object=True)
 	# before ( a96b922 ): no other worker was tried, and every task failed with -1
@@ -296,7 +296,7 @@ def _normal_runs():
 	ex.cleanup()
 	# a timeout kills the command: still no signal handler set
 	assert multiCMD.run_command(['sleep', '5'], quiet=True, timeout=0.3, return_code_only=True) == 124
-	# ( review of round 9, finding 4 ) nothing to run: statbtrfs.execute_commands([]) and hpcp do this
+	# nothing to run: statbtrfs.execute_commands([]) and hpcp do this
 	assert run_commands([], max_threads=4, quiet=True) == [] and run_commands([], quiet=True) == []
 	# the executor stopped, and cleaned up, while a command runs and others are queued
 	for finish in ('stop', 'cleanup'):
@@ -310,7 +310,7 @@ def _normal_runs():
 
 
 def test_a_normal_run_never_sets_a_signal_handler(monkeypatch):
-	# ( review round 8, finding 1 ) round 8 held a Ctrl-C around every spawn, swapping SIGINT's handler each time
+	# a normal run sets no signal handler ( a design that held a Ctrl-C around every spawn swapped SIGINT's each time )
 	calls = []
 	real = signal.signal
 	def record(signum, handler):
@@ -352,7 +352,7 @@ def _builds(monkeypatch):
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
 @pytest.mark.parametrize('where', ['waiting', 'draining'])
 def test_what_a_programs_handler_raises_into_a_serial_run_stops_the_run(monkeypatch, tmp_path, cancelling_handler, where):
-	# ( review of round 11, finding 6 ) a program's SIGINT handler that raises an Exception of its own while a serial run
+	# a program's SIGINT handler that raises an Exception of its own while a serial run
 	# waits for its command: _execute stopped the command, and __run_command's `except Exception` recorded the
 	# handler's exception as multiCMD's own failure ( -1 ) and swallowed it, so the run went on with the next command
 	tasks = _builds(monkeypatch)
@@ -388,7 +388,7 @@ def test_what_a_programs_handler_raises_into_a_serial_run_stops_the_run(monkeypa
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
 @pytest.mark.parametrize('how', ['timed out', 'drained'])
 def test_a_ctrl_c_as_the_command_is_stopped_has_it_sent_sigterm_and_still_registered(monkeypatch, tmp_path, how):
-	# ( review of rounds 14 and 15 ) the only Ctrl-C of the run lands as _execute begins the stop of a timed-out command,
+	# the only Ctrl-C of the run lands as _execute begins the stop of a timed-out command,
 	# or of the group of one that exited while something it started held its output: before, the group was forgotten,
 	# or the command left unsignalled
 	spawned = []
@@ -463,7 +463,7 @@ def _unhook():
 
 @pytest.mark.skipif(not hasattr(signal, 'pthread_sigmask'), reason='POSIX signals')
 def test_a_ctrl_c_anywhere_in_a_start_leaves_the_signal_mask_as_it_was(launcher):
-	# ( matrix of round 12, finding 2 ) _spawn_process blocked SIGTTIN / SIGTTOU with signal.pthread_sigmask(), whose
+	# _spawn_process blocked SIGTTIN / SIGTTOU with signal.pthread_sigmask(), whose
 	# Python wrapper turns the C call's result into a set in a generator expression once the mask is set: a Ctrl-C
 	# landing there left them blocked on the main thread for good ( old_mask never assigned, the finally never entered:
 	# 45 % of the Ctrl-Cs raised in that wrapper, by a probe ), and one landing as the restoring call began left them
@@ -500,7 +500,7 @@ def test_a_ctrl_c_anywhere_in_a_start_leaves_the_signal_mask_as_it_was(launcher)
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='POSIX commands')
 @pytest.mark.parametrize('command', [['true'], ['mcmd-no-such-command-xyz']], ids=['true', 'missing'])
 def test_a_ctrl_c_at_any_point_of_a_serial_run_is_raised(command):
-	# ( matrix of round 12, finding 4 ) one KeyboardInterrupt at each call, return and C-call return of a serial run in
+	# one KeyboardInterrupt at each call, return and C-call return of a serial run in
 	# turn, in every frame of the main thread ( subprocess's, os's, threading's ... ): run_command() raises it every time,
 	# for a command that runs and for one that is not found. Up to 1.59 threading's own frames were left out on 3.6 - 3.9
 	# and 3.14: a Ctrl-C at one instruction of the output readers' Thread.start() could leave _active_limbo_lock held, and
@@ -531,7 +531,7 @@ def test_a_ctrl_c_at_any_point_of_a_serial_run_is_raised(command):
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='POSIX commands')
 @pytest.mark.parametrize('batch', [False, True], ids=['run_command', 'serial batch'])
 def test_the_only_ctrl_c_anywhere_while_a_missing_command_is_dealt_with_is_raised(monkeypatch, batch):
-	# ( review of round 13, B1 ) as the run deals with a failure, that is its only Ctrl-C: before, run_command() could
+	# as the run deals with a failure, that is its only Ctrl-C: before, run_command() could
 	# return 127 and a serial batch run its next command. The only Ctrl-C of the run at each point of multiCMD's code in
 	# turn, from the moment the command is found missing until the next one would start: it is raised, and the next
 	# command never starts
@@ -658,9 +658,9 @@ print('%d calls, %d stopped, %d other errors, %d strays reaped' % (n, stops, oth
 @pytest.mark.slow
 @pytest.mark.skipif(not hasattr(signal, 'setitimer'), reason='POSIX timers')
 def test_stops_in_serial_commands_never_jam_thread_starts(tmp_path):
-	# ( the 1.60 plan, K; seen in hpcp 9.87's re-review ) a stop inside an output reader's Thread.start() on the main thread
+	# ( seen in hpcp 9.87 ) a stop inside an output reader's Thread.start() on the main thread
 	# left threading's _active_limbo_lock held, and every later thread start hung: up to 1.59 on 3.14 this probe hung in 6 of
-	# 6 runs of 20,000 calls, after 30 to 9,000 calls ( three runs by the plan, three by the build ). 3.6 never hung so in
+	# 6 runs of 20,000 calls, after 30 to 9,000 calls. 3.6 never hung so in
 	# 60,000 calls. 5,000 calls take about 75 s on 3.6 ( a call and the sleep after it ): 600 s leaves eight times that
 	# under -n auto. The probe reaps the zombies such stops leave ( 1.69: 1.68's probe failed under a process limit of 1,024 )
 	probe = tmp_path / 'probe.py'

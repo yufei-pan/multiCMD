@@ -28,7 +28,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   gap no person can double-tap into.
 - Revisit when: someone hits it, for example a program that sends signals in bursts.
 - Approved: 2026-10-23, the user chose "Simple design (Recommended)" and "Drop _settle (Recommended)". The
-  3.6 - 3.10 part added after the 1.56 review: 2026-10-23, the user chose "Accept both (Recommended)".
+  3.6 - 3.10 part added in 1.56: 2026-10-23, the user chose "Accept both (Recommended)".
 
 ### A Ctrl-C inside Popen during a serial start can orphan the command (3.11+) or leave a zombie (any Python)
 - Kind: known limitation
@@ -71,8 +71,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: recovering took about 114 lines (`_peek`, `_inside*`, `_exit_code`) reaching into CPython's internals,
   to save 2 s.
 - Revisit when: someone hits it on a free-threaded build, or CPython fixes the poll lock.
-- Approved: 2026-10-23, the user chose "Known limitation (Recommended)". Re-worded after the 1.56 review
-  measured it: 2026-10-23, the user chose "Accept both (Recommended)".
+- Approved: 2026-10-23, the user chose "Known limitation (Recommended)". Re-worded in 1.56, when it was
+  measured: 2026-10-23, the user chose "Accept both (Recommended)".
 
 ### A program's own handler exception during a serial start counts as a start failure
 - Kind: known limitation
@@ -87,7 +87,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     exists. The exception is then taken for a thread that could not start: the pool (unless quiet) says "started 7
     of 8 threads" and runs its commands to the end, a fire-and-forget batch records that command as failed (-1) and
     runs it anyway, and the program's own timeout never fires.
-  - Measured by the fix round, with 1,000 exceptions aimed at random into the first 2 ms (6 ms on 3.6) of an
+  - Measured with 1,000 exceptions aimed at random into the first 2 ms (6 ms on 3.6) of an
     8-command batch: 7 to 16 of the pools and 8 to 13 of the fire-and-forget batches lost it, on 3.6, 3.12 and
     3.14; without the fix, 928 of 1,000 pools did, on 3.12. 1.59 lost it for the whole of its starts too (a median
     1.3 ms of an 8-worker batch's), and 1.60 without the fix for 2.2 ms.
@@ -130,8 +130,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     commands never start and a later `run_commands()` or `cleanup()` on it blocks, and so does `wait()` if its dispatcher was running; with the live-output lock, the next call that is not
     quiet hangs at its first output line ("Running command: ..."), before it starts its command, and commands still
     running are no longer read, so one that fills its pipe stalls. Only a program that catches the Ctrl-C and keeps
-    going (an interactive prompt, say) gets that far; nothing is orphaned, and the exit does not hang. Measured by
-    the 1.56 review with real signals aimed at the executor's locked region: about 60% of those interrupts left the
+    going (an interactive prompt, say) gets that far; nothing is orphaned, and the exit does not hang. Measured in
+    1.56 with real signals aimed at the executor's locked region: about 60% of those interrupts left the
     lock held on 3.14, 0.2 - 0.5% on 3.6 - 3.9, none on 3.10 and 3.12. The same in 1.55.
   - **A Python-level primitive** (`threading.Semaphore`, `Condition`): on every Python, 3.10 to 3.13 included,
     because their `acquire`, `release`, `__enter__` and `__exit__` are Python code, where the Ctrl-C can land
@@ -140,7 +140,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     the permit. A program that catches the Ctrl-C and keeps going can then find the permit lost (with `Semaphore(1)`
     its next call waits for ever, or until another Ctrl-C if it waits on the main thread) or the semaphore's internal
     lock jammed (every later `acquire()` or `release()` of it blocks, on any thread, and no Ctrl-C reaches another
-    thread's run that shares it). Measured by the 1.60 review (3.11 and 3.13 by its fixer, with the same probe): a serial `run_command(['true'], sem=S)` with
+    thread's run that shares it). Measured with one probe on each Python: a serial `run_command(['true'], sem=S)` with
     `S = Semaphore(1)`, stopped at a random moment of its 0.2 - 5 ms by a SIGALRM handler raising `KeyboardInterrupt`,
     5,000 times per Python (Docker):
 
@@ -175,14 +175,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   with every command still running. The next Ctrl-C works. CPython ignores an exception raised inside a weakref
   callback, and `threading` keeps every `Thread` in a `WeakSet` (`threading._dangling`), whose callback runs on the
   main thread when a finished thread is freed there.
-  - Measured by the 1.60 review: stops at random moments in the first 4 ms of an 8-command batch, 1.60 against 1.59.
+  - Measured in 1.60: stops at random moments in the first 4 ms of an 8-command batch, 1.60 against 1.59.
   - 3 times 5,000 stops: 3.12 dropped 23 (0.15 %) against 11 (0.07 %); 3.14 dropped 22 (0.15 %), and 1.59 hung in
     all three runs (the thread-start hang that 1.60 fixes).
   - 1,500 stops: 3.6 dropped 1 against 0, 3.13 2 against 0, 3.14 3 against 0, and the free-threaded 3.13t 53
     against 52.
   - Serial runs drop fewer stops with 1.60 than with 1.59, since a command's readers are no longer `Thread`s in that
     `WeakSet`; pools dropped none with either.
-  - Also in a serial run (widened by the 1.61 review): a Ctrl-C that lands in `Popen`'s cleanup (`Popen.__del__`) of a
+  - Also in a serial run (widened in 1.61): a Ctrl-C that lands in `Popen`'s cleanup (`Popen.__del__`) of a
     command that has finished, on the main thread, is dropped the same way. Python prints "Exception ignored in: ...
     Popen.__del__" with the `KeyboardInterrupt`'s traceback on stderr, the run goes on, and the next Ctrl-C works: press
     it again. Measured with SIGINTs aimed at random into back-to-back serial `run_command(['true'])` and
@@ -195,14 +195,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   loss of about 1 in 700 of the first Ctrl-Cs that land in those few ms, with the next one working.
 - Revisit when: someone hits it, or CPython stops ignoring an exception in a weakref callback or a `__del__`.
 - Approved: 2026-11-11, the user chose "Release; note it (Recommended)". Widened to serial runs and `Popen.__del__`
-  2026-11-11 (the 1.61 review's P1): the user chose "Widen the entry (Recommended)".
+  2026-11-11 (found in 1.61): the user chose "Widen the entry (Recommended)".
 
 ### On Python 3.6 - 3.10 a Ctrl-C as a command starts waits for the exec wrapper's Popen
 - Kind: known limitation
 - What the operator sees: on Python 3.6 - 3.10 (macOS 3.9 included), in a serial run, a Ctrl-C that arrives while
   multiCMD starts a command waits for the exec wrapper's `Popen` to return (the fork, the exec of the Python binary
   itself, and the read of Popen's error pipe), then stops the command as usual. Normally that is about 1 ms, and 2 - 5 ms
-  at p99: the 1.61 review aimed 1,000 SIGINTs at random into back-to-back serial `true` and `sleep 0.005` commands, and
+  at p99: in 1.61, 1,000 SIGINTs were aimed at random into back-to-back serial `true` and `sleep 0.005` commands, and
   the time from a SIGINT until the `KeyboardInterrupt` reached the caller was p50 / p90 / p99 11.6 / 14.4 / 20.8 ms on 3.6
   and 11.5 / 14.4 / 19.6 ms on 3.10, against 10.4 / 12.3 / 17.3 and 10.5 / 11.8 / 14.5 ms with 1.60 (about 10 ms of it is
   the stop's own wait between SIGINT and SIGTERM). If the exec of the Python binary itself hangs (a venv on an NFS mount
@@ -239,8 +239,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: Windows has no cheap way to ask a pipe whether its reader is still there (`PeekNamedPipe` through `ctypes` would be
   the route, testable only on GitHub's Windows runner). cas runs on Linux HPC hosts.
 - Revisit when: a Windows user hits it.
-- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". The user did not ask for it explicitly; the 1.63
-  review's second opinion found it.
+- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". The user did not ask for it explicitly; it was
+  found in 1.63.
 
 ### A program that imports multiCMD learns that its reader quit only from a failed write
 - Kind: known limitation
@@ -258,7 +258,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   the reader gone (another command's line, a progress bar), and then stops as any output that keeps coming.
 - Why: stopping it needs either the pipe poll in the library (asking a stdout the library does not own, with one poll
   object per shown call and per thread, handed down to every wait; declined 2026-11-12) or a stop on somebody else's failed
-  write, the global flag whose timing made 1.63's findings: a fan-out of shown calls over the program's threads ran for
+  write, the global flag whose timing caused 1.63's bugs: a fan-out of shown calls over the program's threads ran for
   ever, and a cleanup was skipped when it was the first to meet the quit.
 - Revisit when: someone hits it.
 - Approved: 2026-11-12, the user chose "Known limitation (Recommended)". Reworded 2026-11-13 for 1.64's rule: the user chose
@@ -294,12 +294,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   stdout left `O_NONBLOCK`).
 - Why: a correct retry needs mcmd's own write loop on the descriptor (with a wait for POLLOUT). Retrying through Python's
   stdout lost bytes once a single write passed its 8 KB buffer: 78,560 of 1,000,000 bytes with 20 KB writes, 336,448 with 100
-  KB, none with 100-byte writes (Docker, Python 3.14 and 3.6, the 1.63 second review's `pi.py`). The `O_NONBLOCK` is another
+  KB, none with 100-byte writes (Docker, Python 3.14 and 3.6, measured in 1.63). The `O_NONBLOCK` is another
   program's bug in the environment, and it breaks every other program that writes to that terminal.
 - Revisit when: someone hits it.
 - Approved: 2026-11-12, the user chose "Known limitation (Recommended)". Widened 2026-11-12 (a reader that quits after the
-  EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask for it, the
-  1.63 re-review's second opinion found it. Widened 2026-11-13 to `mcmd` on a socket stdout: the user chose "Approve the
+  EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask for it, it was
+  found in 1.63. Widened 2026-11-13 to `mcmd` on a socket stdout: the user chose "Approve the
   sentence (Recommended)".
 
 ### A program that read part of a line at a terminal itself keeps the rest of it
@@ -324,9 +324,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   gone for another program that shares the pipe or file. At a terminal the call returns at its timeout whatever was
   typed.
 - Why: only Python knows what its own reader already holds, and it cannot be asked without a read that may wait.
-  Reading the descriptor beside it, as the first 1.66 builds did, gave a wrong answer in a new place at each review: a
-  later line from a pipe the program had read from, the middle of a line from a file, a lost answer behind a `codecs`
-  reader. hpcp asks only at a terminal.
+  Reading the descriptor beside it, as the first 1.66 builds did, gave a wrong answer in a new place each time it was
+  fixed: a later line from a pipe the program had read from, the middle of a line from a file, a lost answer behind a
+  `codecs` reader. hpcp asks only at a terminal.
 - Revisit when: someone hits it.
 - Approved: 2026-11-14, the user chose "Terminal only (Recommended)".
 
@@ -358,11 +358,11 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - What the operator sees: on a terminal set to draw East Asian "ambiguous" characters two columns wide (an option some CJK
   setups turn on; most terminals draw them narrow by default), a `print_progress_bar()` frame with a total is about twice as
   wide as counted and wraps, a row per update. The bar's blocks (U+2588 and the eighths) are ambiguous-width, and multiCMD
-  counts them as one column each, as 1.67 did. Found by 1.68's second opinions, from reading; not seen on such a terminal.
+  counts them as one column each, as 1.67 did. Found by reading the code, not seen on such a terminal.
 - Why: a program cannot ask the terminal how it draws them. Guessing from a CJK locale would be wrong for most CJK terminals,
   which draw them narrow, and an ASCII bar would change every bar for everyone.
 - Revisit when: someone sees it on a real terminal.
-- Approved: 2026-11-23, chief's decision (C206), not the user's words: option (1), a known limitation with one README line.
+- Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation with one README line.
 
 ### A bar drawn on past its total leaves its last frame's line open
 - Kind: known limitation
@@ -370,31 +370,74 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   first frame past the total's line ended (1.69); the later frames draw on the next line and the last stays open, so the
   program's next output joins it (`...|103.0% | next`). 1.68 drew them all on one row and joined it the same way, so 1.69
   adds one line, holding the 101% frame. A second bar of the same total whose first frame is already past it gets no line
-  end, as in 1.68. No hpcp bar passes its total (hpcp 9.96's counters, read in 1.69's final review and fix round).
+  end, as in 1.68. No hpcp bar passes its total (hpcp 9.96's counters, read for 1.69).
 - Why: only the caller knows which frame is its last; ending every frame at or past the total would scroll a line per frame
   for a program whose total is an estimate.
 - Revisit when: a tool draws past its total in practice.
-- Approved: 2026-11-23, chief's decision (C207), not the user's words: option (1), a known limitation; the README's 1.69
+- Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
 
-### AsyncExecutor(max_threads=0) starts nothing, and a per-call max_threads is ignored while the executor's semaphore is used
-- Kind: deferred (1.73)
-- What the operator sees: `AsyncExecutor(max_threads=0)` makes a semaphore of 0, so no command ever starts: `run_command()`
-  returns a Task whose `returncode` stays None, `join()` never returns, and nothing is reported (the module-level
-  `run_commands(max_threads=0)` and `mcmd -m 0` mean "all at once", and a call with `sem=None` takes 0 the same way). A
-  negative value raises `ValueError` from `threading.Semaphore`. Separately, `run_commands(..., max_threads=N)` on an executor
-  uses the executor's own semaphore and ignores N: `AsyncExecutor(max_threads=1).run_commands([sleep 1] * 3, max_threads=0)`
-  takes 3.0 s, and `AsyncExecutor(max_threads=3).run_commands([sleep 1] * 3, max_threads=1)` takes 1.0 s; with `sem=None` the
-  call's value is used. The same in 1.70 and 1.71 (run in Docker). No cas tool builds an executor with 0 or passes a
-  per-call `max_threads` to one. 1.72's docstring and code comment now say what the code does.
-- Why: found by the 1.72 re-read. Both are old and unrelated to sudo; changing what 0 means in the constructor, or what a
-  per-call value means next to the executor's semaphore, is an API change, and 1.72 is a sudo release.
-- Plan (1.73): in `AsyncExecutor.__init__` make the semaphore `threading.Semaphore(max_threads) if max_threads >= 1 else None`,
-  so 0 (and a negative value) means all at once, as `run_commands()` takes it, with a test on `AsyncExecutor(max_threads=0)`
-  that three commands waiting for each other all finish, and a lessons entry for the changed meaning. Then decide whether a
-  per-call `max_threads` should size a semaphore of its own for that call when the executor has one.
-- Revisit when: 1.73.
-- Noted: 2026-11-28, the 1.72 re-read (a deferral, not asked).
+### The module-level run_commands() reads a float max_threads by accident
+- Kind: deferred (1.74)
+- What the operator sees: `run_commands(commands, max_threads=1.5)` (or `2.0`, `2.5`) raises `TypeError: 'float' object cannot
+  be interpreted as an integer` from `range()`, where it counts its workers, when it waits for its commands (the default) and
+  has at least as many as the float (two for `1.5` or `2.0`, three for `2.5`), and runs with fewer: the same call works or
+  fails by how many commands it is given. With `wait_for_return=False` it raises nothing: `1.5` and `2.5` run every command
+  at once (a semaphore of 1.5 never blocks), and `2.0` counts as 2. Below 1 (`0.5` too) and `inf` are all at once, and `1.0`
+  is one at a time. An `AsyncExecutor` (1.73) reads the same values by one rule, whatever the number of commands: below 1
+  and `inf` are no limit, a whole float (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14).
+  No cas tool passes a float.
+- Why: found in 1.73. Changing what the module-level function accepts reaches hpcp, statblk and statbtrfs, which embed it and
+  take a change only at their next embed; 1.73 is an executor release.
+- Plan (1.74): `run_commands()` reads `max_threads` with `_limit`, before `sudo -v`, so `max_threads` reads the same in every
+  API (the embedding tools take it at their next embed). A test for each of 1.5, 2.0, 2.5, 0.5, `inf`, `None` and a string,
+  with one, two and three commands, and with `wait_for_return=False`.
+- Revisit when: 1.74.
+- Noted: 2026-11-28 (a deferral, not asked).
+
+### `pass_fds` takes descriptors 0 to 2
+- Kind: deferred (1.74)
+- What the operator sees: a program that passes a descriptor numbered 0, 1 or 2 in `pass_fds` (it can get one when it opened a
+  file while a standard descriptor was closed) has it replaced in the child by the child's own stdin, stdout or stderr, which
+  `Popen` sets over it, so the child reads or writes something else, with no error. hpcp 9.88 to 9.97 lost copies this way (a
+  destination file at 1 or 2 became cp's own stdout or stderr pipe).
+- Why: `_check_pass_fds` accepts any open descriptor.
+- Plan (1.74): `_check_pass_fds` refuses 0 to 2 with a message naming the number, so the mistake is loud.
+- Revisit when: 1.74.
+- Noted: 2026-11-28, found in hpcp (a deferral, not asked).
+
+### The executor's dispatcher start hand-off is redesigned
+- Kind: deferred (1.74)
+- What the operator sees: only behind a thread that cannot be made or started, or a signal handler that calls the executor;
+  a run with neither meets none of it. Another call's queued command can fail with `cannot start its thread`
+  (with an empty reason when a Ctrl-C landed on that start) when a start fails meanwhile, and the call's next runs at the next
+  start. A Ctrl-C that lands on a retried start, after an earlier start failed, is reported as the earlier error. A call
+  with a limit of its own makes about two thread starts per command (the dispatcher exits when its queue is empty, so each
+  command's end starts one for the call's next), where 1.72 made one, so it meets about twice as many starts that can fail.
+  A signal handler that calls the executor (`cleanup()`, `run_commands()`) while the dispatcher is being started waits for
+  good, because the start is under the executor's lock; 1.72 waits the same way when the handler lands while a call queues
+  its commands, and 1.73 lengthens that window by one thread start. multiCMD's own handlers raise and never call the
+  executor.
+- Why: in 1.73 each change to the hand-off (`_start_dispatcher`, the lock it holds, its retry, the commands it fails)
+  showed a new corner in it; another patch adds parts to the part that causes them, so it is a design. 1.73 keeps the
+  hand-off as it is: a call's own limit needs it (and so does the executor's `max_threads` as each call's limit when it has
+  no semaphore), because the dispatcher exits when its queue is empty and a command's end must start one for the call's
+  next. Each case above needs a failed thread start or a signal handler that calls the executor. `max_threads=0` does not
+  use it.
+- Plan (1.74): a fresh design, not another patch. A dispatcher that stays up while any call holds commands back, so that
+  `run_commands()` is the only starter, as in 1.72, and a failed start touches only its own call's commands (no retry
+  loop, no other call's command failed); the start made outside the lock, after claiming the flag under it, so a handler
+  can call the executor. The risk to weigh is the dispatcher's exit condition: a count that misses a decrement hangs
+  `wait()` on a normal path. Tests the design forces, each failing on a variant that undoes the part it pins: a
+  Ctrl-C at the start made by `run_commands()` with another call's command queued meanwhile (the outcome the design chooses
+  is pinned); the branch where the dispatcher started and was then interrupted, run every time and not only on some runs;
+  nothing left queued after that interrupt; a command's end that reaches the hand-off before a failed start is handled,
+  waited for by a bounded wait on the hand-off itself and not by a fixed sleep, so a loaded host cannot let a broken
+  variant pass; a failed dispatcher start, a failed command-thread start (not only a thread that cannot be made) and a
+  `run_commands()` start that fails with an ordinary error, each with `quiet=False`; a limited call's command thread that
+  cannot be started; and a test that does not depend on the 0.3 s windows of the helper that counts what runs at once.
+- Revisit when: 1.74.
+- Noted: 2026-11-28 (a deferral, not asked).
 
 ### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
 - Kind: known limitation
@@ -447,3 +490,16 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   sudo that signs in with no question, which works there.
 - Revisit when: someone hits it.
 - Approved: chief's decision, 2026-11-30 (C313), not the user's words: a known limitation.
+
+### A fire-and-forget `run_commands()` given a shared semaphore ignores `max_threads`
+- Kind: known limitation
+- What the operator sees: a module-level `run_commands()` call that returns at once (`wait_for_return=False`)
+  and is given a shared semaphore starts every command at once and lets the semaphore alone limit them: three
+  `sleep 0.5` with `max_threads=1` and `sem=Semaphore(3)` take 0.5 s, where the same call that waits, or one
+  with no `sem`, takes 1.5 s. 1.72 the same. The docstring says so.
+- Why: that call cannot tell the default `max_threads=1` from a chosen 1, so honouring it would make every
+  existing fire-and-forget call that shares a semaphore run one command at a time.
+- Revisit when: a caller needs a per-call limit beside a shared semaphore without waiting (`AsyncExecutor` gives
+  one).
+- Approved: chief's decision, 2026-11-30 (C315), not the user's words: option (a), a known limitation with one
+  docstring clause on `sem`.

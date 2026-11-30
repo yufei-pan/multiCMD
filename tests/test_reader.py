@@ -61,7 +61,7 @@ class Chunked(io.RawIOBase):
 CASES = [
 	b'a\nb\n', b'x\r1\r2\r3\n', b'a\r\nb\r\n', b'\r\rp\n\n', b'no-newline', b'a\n\nb',
 	b'p\rq', '✓ ok\n'.encode(), b'\n\n\n', b'p\r\n\nq\n', b'p\rq\nr\n',
-	# review focus: invalid UTF-8, and one 200 KB line
+	# invalid UTF-8, and one 200 KB line
 	b'\xff\xfe bad utf8\n', b'x' * 200000 + b'\n',
 ]
 

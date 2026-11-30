@@ -142,7 +142,7 @@ def test_run_cli_help():
 
 - [ ] **Step 4: Run harness tests**
 
-Run: `cd /mnt/klein/work/cas/multiCMD && pytest tests/test_harness_smoke.py -v`  
+Run: `cd <cas checkout>/multiCMD && pytest tests/test_harness_smoke.py -v`  
 Expected: PASS (2 tests). Confirm root `test_multiCMD.py` is **not** collected: `pytest --collect-only -q` should only list `tests/...`.
 
 - [ ] **Step 5: Commit**
@@ -1028,7 +1028,7 @@ Keep surrounding License section intact.
 Run:
 
 ```bash
-cd /mnt/klein/work/cas/multiCMD
+cd <cas checkout>/multiCMD
 pytest --collect-only -q
 pytest -m "not slow" -v
 pytest -v
