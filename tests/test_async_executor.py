@@ -1,4 +1,5 @@
 import _thread
+import dis
 import inspect
 import os
 import signal
@@ -819,11 +820,11 @@ def test_interrupted_reap_leaves_no_dead_thread_behind():
 _BYTECODE_STEPS = sys.version_info >= (3, 11)
 
 
-def _interrupted_at_step(call, at, where=None):
+def _interrupted_at_step(call, at, where=None, describe=None):
 	'''
 	call() with a KeyboardInterrupt raised before the at-th step ( a line; from Python 3.11 a bytecode too ) that multiCMD.py runs
 	under it on this thread: a Ctrl-C at that step, forced. where ( a list ), if given, gets the ( function name, line ) it was
-	raised at
+	raised at, or what describe( frame ) returns for the frame of that step
 	@returns:
 		bool: Whether it was raised ( False: the call has fewer steps )
 	'''
@@ -833,7 +834,7 @@ def _interrupted_at_step(call, at, where=None):
 			count[0] += 1
 			if count[0] == at:
 				if where is not None:
-					where.append((frame.f_code.co_name, frame.f_lineno))
+					where.append(describe(frame) if describe else (frame.f_code.co_name, frame.f_lineno))
 				raise KeyboardInterrupt
 		return local
 	def trace(frame, event, arg):
@@ -978,6 +979,56 @@ def test_a_ctrl_c_at_any_step_of_join_threads_from_its_try_or_its_first_read_to_
 		if taken < reads and (taken or function != 'join_threads' or line >= in_try):
 			assert stopped, (at, where, taken)
 	# ( the reads, two joins and the reap: a count that shrinks means the trace no longer reaches them )
+	assert at > 20
+
+
+@pytest.mark.parametrize('given', [False, True], ids=['its threads', 'threads given'])
+def test_a_ctrl_c_at_any_step_of_wait_from_its_try_to_its_answer_stops_the_running_commands(given):
+	# one run per step of wait( timeout=0 ), with a finished command and a running one. 1.76 read its answer after its try: a
+	# Ctrl-C at a step of that read left the running command running. Before the try, wait() has done nothing that a Ctrl-C
+	# landing before the call would not have left the same ( a caller's list copied and checked ), and from Python 3.11 the
+	# return of the answer comes after the try's last step, as a Ctrl-C right after the call: those steps are not asserted on.
+	# The line wait() was at, not step numbers, says where it landed: the steps of a call vary a little from run to run
+	code = AsyncExecutor.wait.__code__
+	lines, start = inspect.getsourcelines(AsyncExecutor.wait)
+	lines = [line.strip() for line in lines]
+	in_try = start + lines.index('try:') + 1
+	answer = start + [line.startswith('return [') for line in lines].index(True)
+	def step(frame):
+		'''( the line wait() was at, whether wait() itself was about to return ) for the step at frame'''
+		returning = _BYTECODE_STEPS and frame.f_code is code and dis.opname[code.co_code[frame.f_lasti]] == 'RETURN_VALUE'
+		while frame.f_code is not code:
+			frame = frame.f_back
+		return frame.f_lineno, returning
+	def run(at):
+		'''wait( timeout=0 ) interrupted at step at: ( whether it was, where, whether the running command was stopped )'''
+		ex = AsyncExecutor(max_threads=2, quiet=True)
+		finished, running = ex.run_commands([['true'], ['sleep', '30']])
+		try:
+			_started(running)
+			# the dispatcher and the finished command's thread are done: the wait's reaps join and forget them
+			_until(lambda: finished.returncode is not None
+				and all(thread.done.is_set() for thread in list(ex._threads) if thread.task is not running))
+			threads = [running.thread] if given else ...
+			where = []
+			interrupted = _interrupted_at_step(lambda: ex.wait(timeout=0, threads=threads), at, where, step)
+			return interrupted, where, running.stop and running.returncode is not None
+		finally:
+			ex.stop(timeout=10)
+	at = 0
+	in_answer = 0
+	while True:
+		at += 1
+		interrupted, where, stopped = run(at)
+		if not interrupted:
+			break
+		(line, returning), = where
+		if line >= in_try and not returning:
+			assert stopped, (at, line, given)
+			in_answer += line == answer
+	# ( the answer's read: the reap under it and the list made from it; a count that shrinks means the trace no longer
+	# reaches them )
+	assert in_answer > 5
 	assert at > 20
 
 

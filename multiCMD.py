@@ -1018,8 +1018,16 @@ class AsyncExecutor:
 		if threads is not ...:
 			threads = list(threads)
 			_check_started(threads)
+		# from the try on, a Ctrl-C stops the commands: the wait, and the read of the threads the answer is made from. Only the
+		# lines above come before it, and they change nothing: a Ctrl-C there leaves what one landing before the call would
 		try:
 			self._wait_until(deadline, threads)
+			# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a
+			# dispatcher that tracks its last commands' threads after the list, starts them and ends would leave the answer
+			# with neither. Only a thread that has not started is left out ( it has tracked nothing yet ). One that never
+			# will, as an interrupt cut its start short before the helper thread that makes it existed ( see _Thread.start )
+			# and a second cut its untracking short, would otherwise be listed for good
+			return [thread for thread in self.runningThreads if thread._started.is_set()]
 		except BaseException:
 			# the commands run in process groups of their own, so the terminal's Ctrl-C did not reach them
 			# not wait(): a second Ctrl-C must end this wait, not nest another one ( it is raised with the first as its
@@ -1027,12 +1035,6 @@ class AsyncExecutor:
 			_stop_tasks(self.tasks)
 			self._wait_until(time.monotonic() + 5)
 			raise
-		# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a dispatcher
-		# that tracks its last commands' threads after the list, starts them and ends would leave the answer with neither.
-		# Only a thread that has not started is left out ( it has tracked nothing yet ). One that never will, as an interrupt cut
-		# its start short before the helper thread that makes it existed ( see _Thread.start ) and a second cut its untracking
-		# short, would otherwise be listed for good
-		return [thread for thread in self.runningThreads if thread._started.is_set()]
 
 	def _wait_until(self, deadline, threads=...):
 		'''
