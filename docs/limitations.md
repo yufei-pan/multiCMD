@@ -125,8 +125,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: on Python 3.6 - 3.9, which raise a Ctrl-C at nearly any instruction, a single Ctrl-C
   landing at one of a few points between the steps of a run can leave its command registered but not
-  signalled: it keeps running until `kill_all()` or the program's exit stops it. From 3.10 on, no such point is
-  known. The same in 1.55, whose README named it.
+  signalled: it keeps running until `kill_all()` or the program's exit stops it. From 3.10 to 3.12, no such point is
+  known; from 3.13, one in `_run_pool`'s poll loop, a few instructions every 0.1 s (in 1.78's check). The same in
+  1.55, whose README named it.
 - Why: closing it would mean guarding every step against an interrupt at any instruction, which is what the
   machinery removed in 1.56 tried to do; the Pythons involved are past their end of life.
 - Revisit when: someone hits it on 3.6 - 3.9.
