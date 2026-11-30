@@ -109,6 +109,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a program needs a cross-thread join while a batch starts.
 - Approved: 2026-10-23, the user chose "Simplify, keep pool retry (Recommended)".
 
+### An executor's `wait()` on another thread can return before a command still starting
+- Kind: known limitation
+- What the operator sees: with two threads using one `AsyncExecutor`, one calling `run_commands()` while the
+  other is in `wait()`, the `wait()` can return before a command whose thread was tracked but not yet started
+  has finished (a probe: returned at 2.00 s with it running, on 1.73 and 1.75). One thread using the executor,
+  or a `wait()` after the call returns, waits for every command.
+- Why: waiting for threads not started yet is the machinery dropped for `join_threads()` (the entry above); the
+  same trade holds here.
+- Revisit when: a program needs a cross-thread `wait()` while another thread queues.
+- Approved: chief's decision, 2026-11-30 (C318), not the user's words: option (a), a known limitation beside the
+  approved `join_threads()` entry.
+
 ### A first Ctrl-C between the steps of a run, on Python 3.6 - 3.9
 - Kind: known limitation
 - What the operator sees: on Python 3.6 - 3.9, which raise a Ctrl-C at nearly any instruction, a single Ctrl-C
@@ -377,67 +389,42 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
 
-### The module-level run_commands() reads a float max_threads by accident
-- Kind: deferred (1.74)
-- What the operator sees: `run_commands(commands, max_threads=1.5)` (or `2.0`, `2.5`) raises `TypeError: 'float' object cannot
-  be interpreted as an integer` from `range()`, where it counts its workers, when it waits for its commands (the default) and
-  has at least as many as the float (two for `1.5` or `2.0`, three for `2.5`), and runs with fewer: the same call works or
-  fails by how many commands it is given. With `wait_for_return=False` it raises nothing: `1.5` and `2.5` run every command
-  at once (a semaphore of 1.5 never blocks), and `2.0` counts as 2. Below 1 (`0.5` too) and `inf` are all at once, and `1.0`
-  is one at a time. An `AsyncExecutor` (1.73) reads the same values by one rule, whatever the number of commands: below 1
-  and `inf` are no limit, a whole float (`2.0`) counts as its int, any other float is a `TypeError` (Docker, Python 3.14).
-  No cas tool passes a float.
-- Why: found in 1.73. Changing what the module-level function accepts reaches hpcp, statblk and statbtrfs, which embed it and
-  take a change only at their next embed; 1.73 is an executor release.
-- Plan (1.74): `run_commands()` reads `max_threads` with `_limit`, before `sudo -v`, so `max_threads` reads the same in every
-  API (the embedding tools take it at their next embed). A test for each of 1.5, 2.0, 2.5, 0.5, `inf`, `None` and a string,
-  with one, two and three commands, and with `wait_for_return=False`.
-- Revisit when: 1.74.
-- Noted: 2026-11-28 (a deferral, not asked).
+### A forked child that exits normally stops its parent's running commands
+- Kind: deferred (1.76)
+- What the operator sees: a program that forks with `os.fork()` (no exec) while commands run, and whose child ends by a
+  normal interpreter exit (`sys.exit()`, or the end of its code) instead of `os._exit()`, finds its running commands stopped
+  (return code -15): the child's exit hook runs on the registry of running commands it inherited and stops them. A child that
+  execs, or ends with `os._exit()`, is not affected. 1.73 the same.
+- Why: the registry of running commands, and the exit hook that reads it, do not know which process started a command; 1.75
+  made the executor's and the module's thread lists know it, and left this one.
+- Plan (1.76): the exit hook of a child stops none of its parent's commands; a test that forks, exits normally in the child
+  and checks that the parent's command ran to its end.
+- Revisit when: 1.76.
+- Noted: 2026-11-29 (a deferral, not asked).
 
-### `pass_fds` takes descriptors 0 to 2
-- Kind: deferred (1.74)
-- What the operator sees: a program that passes a descriptor numbered 0, 1 or 2 in `pass_fds` (it can get one when it opened a
-  file while a standard descriptor was closed) has it replaced in the child by the child's own stdin, stdout or stderr, which
-  `Popen` sets over it, so the child reads or writes something else, with no error. hpcp 9.88 to 9.97 lost copies this way (a
-  destination file at 1 or 2 became cp's own stdout or stderr pipe).
-- Why: `_check_pass_fds` accepts any open descriptor.
-- Plan (1.74): `_check_pass_fds` refuses 0 to 2 with a message naming the number, so the mistake is loud.
-- Revisit when: 1.74.
-- Noted: 2026-11-28, found in hpcp (a deferral, not asked).
+### `wait()` reads the tracked threads again after its wait
+- Kind: deferred (1.76)
+- What the operator sees: a program with one thread that polls `wait(timeout=0)` in a loop can get `[]` (nothing running)
+  while the last commands of its call have not finished: 1 round in 400 on 1.75 (6 `true` commands, polled), 3 in 400 on
+  1.73. In such a program, a `wait()` without a timeout is not affected.
+- Why: after its wait, `wait()` lists the tracked threads once more and then keeps the ones alive. A dispatcher that
+  tracks its last commands' threads after that list is taken, starts them and ends before the alive check leaves the
+  answer with neither: the list lacks the commands' threads, and the check drops the dispatcher.
+- Plan (1.76): the answer comes from one read of the tracked threads, with no second read under another filter; a test that
+  forces the second read's window (the current wait test arms only the first read's).
+- Revisit when: 1.76.
+- Noted: 2026-11-29 (a deferral, not asked).
 
-### The executor's dispatcher start hand-off is redesigned
-- Kind: deferred (1.74)
-- What the operator sees: only behind a thread that cannot be made or started, or a signal handler that calls the executor;
-  a run with neither meets none of it. Another call's queued command can fail with `cannot start its thread`
-  (with an empty reason when a Ctrl-C landed on that start) when a start fails meanwhile, and the call's next runs at the next
-  start. A Ctrl-C that lands on a retried start, after an earlier start failed, is reported as the earlier error. A call
-  with a limit of its own makes about two thread starts per command (the dispatcher exits when its queue is empty, so each
-  command's end starts one for the call's next), where 1.72 made one, so it meets about twice as many starts that can fail.
-  A signal handler that calls the executor (`cleanup()`, `run_commands()`) while the dispatcher is being started waits for
-  good, because the start is under the executor's lock; 1.72 waits the same way when the handler lands while a call queues
-  its commands, and 1.73 lengthens that window by one thread start. multiCMD's own handlers raise and never call the
-  executor.
-- Why: in 1.73 each change to the hand-off (`_start_dispatcher`, the lock it holds, its retry, the commands it fails)
-  showed a new corner in it; another patch adds parts to the part that causes them, so it is a design. 1.73 keeps the
-  hand-off as it is: a call's own limit needs it (and so does the executor's `max_threads` as each call's limit when it has
-  no semaphore), because the dispatcher exits when its queue is empty and a command's end must start one for the call's
-  next. Each case above needs a failed thread start or a signal handler that calls the executor. `max_threads=0` does not
-  use it.
-- Plan (1.74): a fresh design, not another patch. A dispatcher that stays up while any call holds commands back, so that
-  `run_commands()` is the only starter, as in 1.72, and a failed start touches only its own call's commands (no retry
-  loop, no other call's command failed); the start made outside the lock, after claiming the flag under it, so a handler
-  can call the executor. The risk to weigh is the dispatcher's exit condition: a count that misses a decrement hangs
-  `wait()` on a normal path. Tests the design forces, each failing on a variant that undoes the part it pins: a
-  Ctrl-C at the start made by `run_commands()` with another call's command queued meanwhile (the outcome the design chooses
-  is pinned); the branch where the dispatcher started and was then interrupted, run every time and not only on some runs;
-  nothing left queued after that interrupt; a command's end that reaches the hand-off before a failed start is handled,
-  waited for by a bounded wait on the hand-off itself and not by a fixed sleep, so a loaded host cannot let a broken
-  variant pass; a failed dispatcher start, a failed command-thread start (not only a thread that cannot be made) and a
-  `run_commands()` start that fails with an ordinary error, each with `quiet=False`; a limited call's command thread that
-  cannot be started; and a test that does not depend on the 0.3 s windows of the helper that counts what runs at once.
-- Revisit when: 1.74.
-- Noted: 2026-11-28 (a deferral, not asked).
+### `join_threads()` takes its copy of the threads before its `try`
+- Kind: deferred (1.76)
+- What the operator sees: a first Ctrl-C landing in one of the steps of `join_threads()` that run before its `try` (taking
+  the copy of the threads, `_check_started()`) leaves the fire-and-forget commands running, where one landing after the
+  `try` stops them: 9 of 1,011 steps on Python 3.14 (1.73: 9 of 1,985, the same statements).
+- Why: the list of threads is made before the `try` whose handler stops their commands, as in 1.73.
+- Plan (1.76): take the copy inside the `try`, measure the steps left, and a step test that forces the stop outcome (the
+  reap-first variant passes the current join step test).
+- Revisit when: 1.76.
+- Noted: 2026-11-29 (a deferral, not asked).
 
 ### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
 - Kind: known limitation
@@ -503,3 +490,41 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   one).
 - Approved: chief's decision, 2026-11-30 (C315), not the user's words: option (a), a known limitation with one
   docstring clause on `sem`.
+
+### A signal handler that calls an executor while its own thread is inside that executor waits for good
+- Kind: known limitation
+- What the operator sees: a program whose own signal handler calls `cleanup()` or `run_commands()` of an
+  `AsyncExecutor`, when the signal lands while the main thread is queueing commands in that executor or in its
+  `cleanup()`, hangs there: the handler waits for the lock its own thread holds (1.72 and 1.73 the same).
+  multiCMD's own handlers raise and never call the executor.
+- Why: it needs the main thread never to take the lock (an inbox the dispatcher drains), new parts for every
+  queued command; a re-entrant lock does not help, as `cleanup()` would then wait for a dispatcher that waits
+  for the lock.
+- Revisit when: a program's handler needs it.
+- Approved: chief's decision, 2026-11-30 (C316), not the user's words: option (a), a known limitation.
+
+### A call's commands wait while an earlier call's next command waits for its busy semaphore
+- Kind: known limitation
+- What the operator sees: on one `AsyncExecutor`, a call's commands wait while an earlier call's next command
+  waits for its own busy semaphore, even when theirs is free: two calls each given a `sem` (a probe: 1.01 s
+  where they could start at once); a call without `sem=` behind one given a `sem` (an executor of 4, call A with
+  `sem=Semaphore(1)` running two `sleep 1`: call B starts at 1.00 s with three executor permits free); a `sem`
+  or `sem=None` call behind one waiting for the executor's semaphore. 1.72 and 1.73 the same. Calls that all use
+  the executor's semaphore wait only for it, and a call held at its own `max_threads` holds back no other call.
+- Why: the one dispatcher waits on a command's permit; not waiting would mean polling a semaphore released from
+  outside the executor, up to 0.1 s more for each start.
+- Revisit when: an operator runs calls with separate semaphores on one executor and needs them side by side.
+- Approved: chief's decision, 2026-11-30 (C317), not the user's words: option (a), a known limitation.
+
+### An executor that was busy when the process forked runs nothing in the child
+- Kind: known limitation
+- What the operator sees: a program that forks while its `AsyncExecutor` has commands running or queued, and
+  then calls `run_commands()` on that executor in the child, gets nothing run, and their return codes stay None:
+  where commands were queued at the fork, `wait()` returns at once; where every permit was held by a running
+  command and nothing was queued (the default `max_threads=1`, one command running), the child's dispatcher
+  waits for a permit for good, so `wait()` without a timeout never returns. 1.73 the same. An executor idle at
+  the fork works in the child.
+- Why: the child inherits the dispatcher's flag, the queue, the lock and the permits held by threads that do not
+  exist there; a reset needs a fork check at every entry and cannot restore a caller's own semaphore.
+- Revisit when: a program needs an executor across a fork.
+- Approved: chief's decision, 2026-11-30 (C319), not the user's words: option (a), a known limitation.

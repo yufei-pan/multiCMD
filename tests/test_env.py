@@ -969,10 +969,8 @@ def test_a_task_whose_thread_cannot_start_drops_its_snapshot(monkeypatch):
 		raise RuntimeError("can't start new thread")
 	monkeypatch.setattr(ex, '_track', broken)
 	task = ex.run_commands([['true']], extra_env={'MCMD_SECRET': 'x'})[0]
-	deadline = time.monotonic() + 10
-	while time.monotonic() < deadline and ex._dispatching:
-		time.sleep(0.02)
-	assert task._extra_env is None and task._env is None
+	assert ex.wait(timeout=10) == []
+	assert task.returncode == -1 and task._extra_env is None and task._env is None
 
 
 def test_a_bare_name_is_looked_up_without_os_get_exec_path(launcher, monkeypatch):

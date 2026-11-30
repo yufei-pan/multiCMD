@@ -103,8 +103,8 @@ def test_sudo_v_runs_once_the_arguments_are_checked(monkeypatch):
 		multiCMD.run_commands(["echo 'oops"], use_sudo=True, quiet=True)
 	with pytest.raises(ValueError):
 		multiCMD.AsyncExecutor().run_commands([['id']], pass_fds=(-1,))
-	# a max_threads that cannot be compared with a number ( None, a string ) raises before it too, as in 1.71
-	for max_threads in (None, '2'):
+	# a max_threads that is not a whole number ( None, a string as in 1.71; 1.5 and 2.5 from 1.74 ) raises before it too
+	for max_threads in (None, '2', 1.5, 2.5):
 		with pytest.raises(TypeError):
 			multiCMD.run_commands([['id']], use_sudo=True, max_threads=max_threads, quiet=True)
 	# the executor reads one given to the call ( None: not given ), and the object default only to make a semaphore for a call

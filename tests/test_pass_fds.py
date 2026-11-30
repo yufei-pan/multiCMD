@@ -143,3 +143,27 @@ def test_pass_fds_off_posix_is_refused(monkeypatch, pipes):
 	# nothing to pass is fine everywhere
 	assert multiCMD._check_pass_fds(()) == ()
 	assert AsyncExecutor().pass_fds == ()
+
+
+@pytest.mark.parametrize('fd', [0, 1, 2])
+def test_a_standard_descriptor_is_refused_with_its_number_before_anything_runs(tmp_path, fd):
+	# the command's own stdin, stdout and stderr take 0 to 2 over in the child: a descriptor passed there would be another
+	# file, read or written with no error ( hpcp lost copies so )
+	marker = tmp_path / 'ran'
+	class Held:
+		def fileno(self):
+			return fd
+	message = 'descriptor %d is a standard one' % fd
+	for given in (fd, [fd], Held()):
+		with pytest.raises(ValueError, match=message):
+			run_commands([['touch', str(marker)]], quiet=True, pass_fds=given)
+		with pytest.raises(ValueError, match=message):
+			run_command(['touch', str(marker)], quiet=True, wait_for_return=False, pass_fds=given)
+		with pytest.raises(ValueError, match=message):
+			AsyncExecutor(pass_fds=given)
+		ex = AsyncExecutor(quiet=True)
+		with pytest.raises(ValueError, match=message):
+			ex.run_command(['touch', str(marker)], pass_fds=given)
+		assert ex.tasks == []
+	multiCMD.join_threads(timeout=5)
+	assert not marker.exists()

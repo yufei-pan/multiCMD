@@ -325,9 +325,10 @@ multiCMD.run_command(["cp", "src/file", "/dev/fd/%d" % fd], pass_fds=(fd,))  # c
 `pass_fds` names descriptors the command inherits, at the same numbers, as `subprocess`'s `pass_fds`
 ( POSIX only ). It takes an int, an object with `fileno()`, or an iterable of either; the default
 passes nothing, and every descriptor past 2 is closed in the command, as before. It is checked
-before anything runs: a negative, `bool` or closed descriptor is a `ValueError`, and so is any
-off POSIX. multiCMD neither closes nor duplicates them, so keep them open until the command has
-started ( with `wait_for_return=False` or `AsyncExecutor`, until its task's `start_time` is set ).
+before anything runs: a negative, `bool` or closed descriptor is a `ValueError`, and so are 0 to 2
+(the command's own stdin, stdout and stderr) and any off POSIX. multiCMD neither closes nor
+duplicates them, so keep them open until the command has started ( with `wait_for_return=False`
+or `AsyncExecutor`, until its task's `start_time` is set ).
 The command opens its own copy by name: `/dev/fd/N` ( on Linux `/proc/self/fd/N`, a new open of the
 file; on macOS a `dup` that shares the offset and ignores the open's flags ). With `use_sudo`, sudo
 closes descriptors past 2 unless its policy lets the caller keep them ( `sudo -C`,
@@ -377,7 +378,9 @@ print(ex.get_results())
 
 `run_command(s)` returns right away and queues the commands. `wait()`, `join()` and
 `stop()` wait until everything is done by default; a `timeout=` is one overall limit in
-seconds (the constructor's `timeout` is only the per-command inactivity timeout).
+seconds (the constructor's `timeout` is only the per-command inactivity timeout). A
+`wait(timeout=0)` polled in a loop can return `[]` before the last commands of its call have finished (to be fixed in
+1.76, [docs/limitations.md](docs/limitations.md)).
 `AsyncExecutor` takes the same `shell`, `prefix`, `color` and `pty` options as
 `run_commands`, as constructor defaults or per call. One dispatcher thread
 starts each queued command only after taking a permit from the semaphore, so with a
@@ -478,6 +481,10 @@ about 6,000 aimed Ctrl-Cs with 1.60, 3 with 1.61): the same message, and the nex
 Ctrl-C that arrives as a command starts waits for the exec wrapper's `Popen`, normally about 1 ms (2-5 ms at p99); if the
 exec of the Python binary itself hangs (a venv on an NFS mount that stopped answering), it does nothing until the mount
 answers.
+For programs that use `AsyncExecutor` (no cas tool does): a `wait()` on another thread can return before a command
+another thread's `run_commands()` is still starting; a signal handler that calls the executor while its own thread is inside
+it waits for good; a call's commands can wait behind an earlier call's command whose own semaphore is busy; and an executor
+busy at a `fork()` runs nothing in the child.
 These and the other known limits are in [docs/limitations.md](docs/limitations.md).
 
 ## When stdout fails
@@ -561,6 +568,34 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.75 from 1.73
+
+1.74 was not released: its changes are here.
+
+- Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float above 1
+  that is not whole (`1.5`, `2.5`) or `nan`, which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
+  or, after a `cleanup(timeout)` that timed out, calls `wait()` and relied on it returning at once, or reads
+  `runningThreads` and relied on it being empty.
+- Fix: the module-level `run_command(s)` reads `max_threads` as `AsyncExecutor` does, before anything runs (`sudo -v`
+  included), whatever the number of commands and with `wait_for_return=False` too: `1.5`, `2.5`, `nan`, `None` or a
+  string raise `TypeError`, `2.0` counts as 2, and below 1 or `inf` run all at once. 1.73 raised `TypeError` for a float
+  above 1 (`2.0` too) only when it waited and had at least as many commands as the float, and otherwise ran them (`1.5`
+  all at once with `wait_for_return=False`).
+- Changed: `pass_fds` refuses 0, 1 and 2 with a `ValueError` naming the number. The command's own stdin, stdout and
+  stderr take those numbers in the child, so a descriptor passed there was silently replaced.
+- Changed, `AsyncExecutor`: a call held at its own `max_threads` waits, and `wait()` and `runningThreads` count it until
+  its last command has started. A command its limit held back starts ahead of the calls queued after it once
+  its slot frees (1.73: behind them). A thread that did not end within `cleanup(timeout)` stays in `wait()` and
+  `runningThreads` until it does (1.73 forgot it).
+- Fix, `AsyncExecutor`: a dispatcher start that fails or is interrupted fails only its own call, which raises with its
+  commands skipped; they stay queued until the next call or `cleanup()`. 1.73 failed every other queued command with
+  `cannot start its thread`. A signal handler may call `cleanup()` while `run_commands()` starts the dispatcher (1.73
+  deadlocked).
+- Fix: a Ctrl-C while multiCMD joins a finished thread leaves it to the next call, which joins and forgets it. 1.73 could
+  keep such a thread, with its command's output, until the executor ended, or for good if it ran a fire-and-forget command.
+- Fix: in a child forked while commands ran, `AsyncExecutor.runningThreads` and `join_threads()` hold none of the
+  parent's threads. 1.73 listed the executor's, so a child that waited for `runningThreads` to be empty never ended.
 
 ## Upgrading to 1.73 from 1.72
 

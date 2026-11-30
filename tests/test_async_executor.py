@@ -1,5 +1,6 @@
 import _thread
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -46,10 +47,11 @@ def _at_most(folder, n, most):
 	return ["sh", "-c", script, "sh", str(folder / str(n)), str(folder), str(most)]
 
 
-def _held(folder):
-	# holds its permit until folder/go exists ( made by the test ), for 10 s at most: it exits 0 only if the test made it
-	script = 'i=0; while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e "$1" ]'
-	return ["sh", "-c", script, "sh", str(folder / "go")]
+def _held(folder, poll=0.05):
+	# holds its permit until folder/go exists ( made by the test ), for 10 s at most: it exits 0 only if the test made it.
+	# It looks every poll seconds
+	script = 'i=0; while [ ! -e "$1" ] && [ "$i" -lt "$3" ]; do sleep "$2"; i=$((i+1)); done; [ -e "$1" ]'
+	return ["sh", "-c", script, "sh", str(folder / "go"), str(poll), str(int(10 / poll))]
 
 
 def _started(task):
@@ -120,8 +122,8 @@ def test_a_call_with_no_max_threads_of_its_own_runs_within_the_executors_semapho
 
 
 def test_a_call_of_more_commands_than_its_limit_runs_all_of_them(tmp_path):
-	# each command that ends queues the call's next one: the executor is busy when the call is queued, and the call's third
-	# command is queued only by the end of its first or second
+	# each command that ends gives its slot of the call's limit back: the executor is busy when the call is queued, and the
+	# call's third command starts only once its first or second has ended
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	ex.run_command(['sleep', '0.5'])
 	ex.run_commands([['true']] * 3, max_threads=2)
@@ -160,8 +162,8 @@ def test_a_call_with_no_semaphore_is_limited_by_the_object_default(tmp_path):
 
 
 def test_a_command_waiting_for_its_calls_limit_takes_no_permit_of_the_executor(tmp_path):
-	# the call's two commands each hold their permit until the test says so: the second is not even queued, so the
-	# semaphore of 2 has a permit to spare all the while
+	# the call's two commands each hold their permit until the test says so: the second waits for its call's slot, which the
+	# dispatcher takes before any permit, so the semaphore of 2 has a permit to spare all the while
 	shared = threading.Semaphore(2)
 	ex = AsyncExecutor(semaphore=shared, quiet=True)
 	first, second = ex.run_commands([_held(tmp_path), _held(tmp_path)], max_threads=1)
@@ -193,7 +195,7 @@ def test_a_max_threads_of_none_given_to_a_call_is_not_given(tmp_path, where):
 
 @pytest.mark.parametrize('max_threads', [1.5, 2.5, float('nan')])
 def test_a_max_threads_that_is_not_a_whole_number_is_a_type_error_wherever_it_is_read(max_threads):
-	# a semaphore of 1.5 never blocks ( no limit, no error ); run_commands() raises a TypeError where it counts its workers.
+	# a semaphore of 1.5 never blocks ( no limit, no error ); the module-level run_commands() refuses it with a TypeError.
 	# The same here, in the constructor and in a call, and before anything is queued
 	with pytest.raises(TypeError):
 		AsyncExecutor(max_threads=max_threads)
@@ -242,8 +244,8 @@ def test_the_object_default_is_read_only_where_it_sizes_a_semaphore(max_threads)
 
 
 def test_stop_ends_what_a_calls_limit_holds_back_with_the_call(tmp_path):
-	# four commands in a call limited to 1, the first running: stop() kills it, and the three that never got queued end with
-	# it ( skipped, as queued ones are, keeping no environment ), with both permits of the semaphore back
+	# four commands in a call limited to 1, the first running: stop() kills it, and the three its limit held back end with it
+	# ( skipped, keeping no environment ), with both permits of the semaphore back
 	shared = threading.Semaphore(2)
 	ex = AsyncExecutor(semaphore=shared, quiet=True)
 	tasks = ex.run_commands([['sleep', '30']] * 4, max_threads=1, extra_env={'MCMD_X': '1'})
@@ -264,23 +266,44 @@ def test_stop_ends_what_a_calls_limit_holds_back_with_the_call(tmp_path):
 	assert [task.returncode for task in later] == [0, 0]
 
 
-def test_a_command_stopped_while_it_waits_for_a_permit_still_queues_its_calls_next(tmp_path):
-	# the executor's one permit is held while the call's first command is queued: stopping it skips it, and that, with no
-	# command of the call running to do it, queues the call's second
+def _taken(ex, task):
+	'''Wait until the dispatcher has taken task off the queue ( with its call's slot ), up to 10 s'''
+	deadline = time.monotonic() + 10
+	while time.monotonic() < deadline:
+		with ex._lock:
+			if not any(entry[0] is task for call in ex._queue for entry in call.entries):
+				return
+		time.sleep(0.005)
+	raise AssertionError('the dispatcher never took the command')
+
+
+def test_a_command_stopped_while_it_waits_for_a_permit_gives_its_calls_slot_back(tmp_path):
+	# the executor's one permit is held when the dispatcher takes the call's first command, with the call's one slot: stopping
+	# it skips it and gives the slot back, but not a permit it never took, so the call's second starts only once the held one
+	# ends, and the semaphore is whole again at the end
 	ex = AsyncExecutor(max_threads=1, quiet=True)
-	held = ex.run_command(_held(tmp_path))
-	_started(held)
-	first, second = ex.run_commands([['true']] * 2, max_threads=1)
-	first.stop = True
-	(tmp_path / 'go').touch()
-	assert ex.wait(timeout=30) == []
-	assert ex.get_return_codes() == [0, None, 0]
-	assert ex.runningThreads == []
+	try:
+		held = ex.run_command(_held(tmp_path))
+		_started(held)
+		first, second = ex.run_commands([['true']] * 2, max_threads=1)
+		_taken(ex, first)
+		first.stop = True
+		# a permit given back that was never taken would let the second start beside the held one ( 0.3 s: a start takes ms )
+		time.sleep(0.3)
+		assert not second.start_time
+		(tmp_path / 'go').touch()
+		assert ex.wait(timeout=10) == []
+		assert ex.get_return_codes() == [0, None, 0]
+		assert ex.runningThreads == []
+		assert ex.semaphore.acquire(blocking=False) and not ex.semaphore.acquire(blocking=False)
+	finally:
+		(tmp_path / 'go').touch()
+		ex.stop(timeout=10)
 
 
 @pytest.mark.parametrize('first, given', [(['false'], {}), (['mcmd-no-such-command'], {}), (['sleep', '5'], {'timeout': 0.3})],
 	ids=['exits non-zero', 'not found', 'times out'])
-def test_a_calls_next_command_is_queued_however_the_one_before_it_ended(first, given):
+def test_a_calls_next_command_starts_however_the_one_before_it_ended(first, given):
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	tasks = ex.run_commands([first, ['true'], ['true']], max_threads=1, **given)
 	start = time.monotonic()
@@ -313,100 +336,190 @@ def test_ctrl_c_during_wait_stops_a_call_held_back_by_its_limit_as_well():
 	assert shared.acquire(blocking=False) and shared.acquire(blocking=False)
 
 
-@pytest.mark.parametrize('how', ['start', 'make'])
-def test_a_commands_end_starts_a_dispatcher_for_its_calls_next_one_and_fails_it_when_it_cannot(monkeypatch, tmp_path, how):
-	# the dispatcher has gone by the time the call's first command ends, so that end starts one: the first such start fails
-	# ( or its thread object cannot be made: the second command fails, as one whose thread cannot be started does ), and the
-	# next one starts it
-	ex = AsyncExecutor(max_threads=2, quiet=True)
-	(_fail_nth_start if how == 'start' else _fail_nth_make)(monkeypatch, ex._dispatch, 2)
-	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
-	_started(tasks[0])
-	_dispatcher_gone(ex)
-	(tmp_path / 'go').touch()
-	assert ex.wait(timeout=30) == []
-	assert [task.returncode for task in tasks] == [0, -1, 0]
-	assert "cannot start its thread" in tasks[1].stderr[0]
-	assert ex.runningThreads == [] and not ex._dispatching
+def _count_starts(monkeypatch):
+	'''Count the _Thread starts by the name of the target they run: {name: count}'''
+	count = {}
+	real_start = multiCMD._Thread.start
+	def start(self):
+		name = getattr(getattr(self, '_target', None), '__name__', '?')
+		count[name] = count.get(name, 0) + 1
+		return real_start(self)
+	monkeypatch.setattr(multiCMD._Thread, 'start', start)
+	return count
 
 
-def test_a_stopped_command_is_skipped_and_starts_no_dispatcher_when_its_calls_command_ends(monkeypatch, tmp_path):
-	# the second command is stopped while the first runs: its call's next is the third, and the one start that fails is the
-	# third's ( a start for the second would have failed, or been skipped, and the third run )
-	ex = AsyncExecutor(max_threads=2, quiet=True)
-	_fail_nth_start(monkeypatch, ex._dispatch, 2)
-	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1, extra_env={'MCMD_X': '1'})
-	_started(tasks[0])
-	_dispatcher_gone(ex)
-	tasks[1].stop = True
-	(tmp_path / 'go').touch()
-	assert ex.wait(timeout=30) == []
-	assert [task.returncode for task in tasks] == [0, None, -1]
-	assert tasks[1].stderr == [] and 'cannot start its thread' in tasks[2].stderr[0]
-	assert all(task._extra_env is None for task in tasks[1:])
-	assert ex.runningThreads == [] and not ex._dispatching
+def test_a_limited_call_makes_one_dispatcher_start_and_one_start_per_command(monkeypatch):
+	# the call's commands stay queued while its limit holds them back, so the one dispatcher run_commands() starts stays
+	# until they have all started: a command's end starts no thread ( 1.73 started a dispatcher for each one's next )
+	count = _count_starts(monkeypatch)
+	ex = AsyncExecutor(max_threads=4, quiet=True)
+	try:
+		ex.run_commands([['true']] * 20, max_threads=1)
+		assert ex.wait(timeout=30) == []
+		assert ex.get_return_codes() == [0] * 20
+		assert count == {'_dispatch': 1, '_run_executor_task': 20}
+	finally:
+		ex.stop(timeout=10)
 
 
-def test_a_command_that_ends_as_run_commands_cannot_start_its_dispatcher_still_queues_its_calls_next(monkeypatch, tmp_path):
-	# the held command ends while the dispatcher run_commands() starts is being started, and fails to start: the call's next
-	# command is queued after it, and runs ( it was left queued behind a dispatcher that never ran, and never started )
+def _dispatchers(ex):
+	return [thread for thread in ex.runningThreads if getattr(thread, '_target', None) == ex._dispatch]
+
+
+def test_the_dispatcher_stays_tracked_and_at_work_while_a_call_is_held_back_by_its_limit(tmp_path):
+	# wait() and runningThreads see the dispatcher while the call's second command waits for its first to end
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	tasks = ex.run_commands([_held(tmp_path), ['true']], max_threads=1)
-	_started(tasks[0])
-	_dispatcher_gone(ex)
-	real = multiCMD._Thread.start
-	def start(self):
-		if getattr(self, '_target', None) == ex._dispatch:
-			monkeypatch.setattr(multiCMD._Thread, 'start', real)
-			(tmp_path / 'go').touch()
-			deadline = time.monotonic() + 5
-			while tasks[0].returncode is None and time.monotonic() < deadline:
-				time.sleep(0.002)
-			time.sleep(0.05)
-			raise RuntimeError("can't start new thread")
-		real(self)
-	monkeypatch.setattr(multiCMD._Thread, 'start', start)
-	with pytest.raises(RuntimeError, match="can't start new thread"):
-		ex.run_commands([['true']])
-	assert ex.wait(timeout=30) == []
-	# the refused call's command is skipped, the other call's runs
-	assert [task.returncode for task in ex.tasks] == [0, 0, None]
-	assert ex.tasks[2].stop and not ex._dispatching and not ex._queue
+	try:
+		_started(tasks[0])
+		time.sleep(0.3)
+		assert ex._dispatching and len(_dispatchers(ex)) == 1 and _dispatchers(ex)[0].is_alive()
+		assert ex.wait(timeout=0.3) != [] and tasks[1].start_time is None
+	finally:
+		(tmp_path / 'go').touch()
+		_all_exit_0(ex, 2)
 
 
-def test_what_a_calls_command_queued_as_run_commands_cannot_start_its_dispatcher_fails_with_it(monkeypatch, tmp_path):
-	# the held command's end has queued its call's next, and not yet asked for a dispatcher, when run_commands() asks for one
-	# that cannot start: the queued command fails ( as one whose thread cannot be started does, and the call's later ones go
-	# on ), the refused call's is skipped, the third is queued again as the second fails, and the retry of that same start
-	# starts a dispatcher for it ( it runs ); the end's own ask, made after, starts none ( that dispatcher runs, or has already
-	# run the third )
+@pytest.mark.parametrize('how', ['make', 'start'])
+def test_a_limited_calls_command_whose_thread_cannot_be_made_or_started_fails_and_gives_its_slot_back(monkeypatch, capfd, how):
+	# shown ( not quiet ): the failure is said on stderr, and the call's next command starts in its slot
+	ex = AsyncExecutor(max_threads=2, quiet=False)
+	(_fail_nth_make if how == 'make' else _fail_nth_start)(monkeypatch, multiCMD._run_executor_task, 1)
+	tasks = ex.run_commands([['true']] * 3, max_threads=1)
+	try:
+		assert ex.wait(timeout=10) == []
+		assert [task.returncode for task in tasks] == [-1, 0, 0]
+		assert 'cannot start its thread' in tasks[0].stderr[0]
+		assert 'cannot start its thread' in capfd.readouterr().err
+	finally:
+		ex.stop(timeout=10)
+
+
+def test_stopped_commands_of_a_call_held_back_by_its_limit_leave_the_queue_while_its_first_still_runs(tmp_path):
+	# they are skipped as the dispatcher next looks, whatever their call's limit: they lose their environments then, and the
+	# dispatcher, with nothing left queued, ends before the first command does
 	ex = AsyncExecutor(max_threads=2, quiet=True)
-	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1)
-	_started(tasks[0])
-	_dispatcher_gone(ex)
-	_fail_nth_start(monkeypatch, ex._dispatch, 1)
-	real, queued, refused = ex._start_dispatcher, threading.Event(), threading.Event()
-	def ask(*args):
-		if not args:
-			# a command's end: its call's next is queued, and this waits for run_commands() to have asked
-			queued.set()
-			refused.wait(10)
-		try:
-			return real(*args)
-		finally:
-			if args:
-				refused.set()
-	monkeypatch.setattr(ex, '_start_dispatcher', ask)
-	(tmp_path / 'go').touch()
-	assert queued.wait(10)
-	with pytest.raises(RuntimeError, match="can't start new thread"):
-		ex.run_commands([['true']], extra_env={'MCMD_X': '1'})
-	assert ex.wait(timeout=30) == []
-	# the second fails, the third is tried for its own dispatcher and runs
-	assert [task.returncode for task in ex.tasks] == [0, -1, 0, None]
-	assert 'cannot start its thread' in tasks[1].stderr[0]
-	assert ex.tasks[3].stop and ex.tasks[3]._extra_env is None
-	assert ex.runningThreads == [] and not ex._dispatching and not ex._queue
+	tasks = ex.run_commands([_held(tmp_path), ['true'], ['true']], max_threads=1, env={'PATH': os.environ.get('PATH', os.defpath)},
+		extra_env={'MCMD_X': '1'})
+	try:
+		_started(tasks[0])
+		tasks[1].stop = tasks[2].stop = True
+		deadline = time.monotonic() + 5
+		while (ex._queue or ex._dispatching) and time.monotonic() < deadline:
+			time.sleep(0.01)
+		assert not ex._queue and not ex._dispatching and tasks[0].returncode is None
+		assert all(task._extra_env is None and task._env is None for task in tasks[1:])
+		(tmp_path / 'go').touch()
+		assert ex.wait(timeout=10) == []
+		assert [task.returncode for task in tasks] == [0, None, None]
+	finally:
+		(tmp_path / 'go').touch()
+		ex.stop(timeout=10)
+
+
+class _SlowWake:
+	'''
+	The executor's wake lock with each timed wait on it 50 times longer: only a wake ends one early. entered is set when the
+	dispatcher first comes to wait on it
+	'''
+	def __init__(self, lock):
+		self.lock = lock
+		self.entered = threading.Event()
+
+	def acquire(self, blocking=True, timeout=-1):
+		self.entered.set()
+		return self.lock.acquire(blocking, timeout * 50 if timeout > 0 else timeout)
+
+	def release(self):
+		self.lock.release()
+
+
+@pytest.mark.parametrize('what', ['a command of the call ends', 'a call is queued'])
+def test_the_dispatcher_waiting_for_calls_at_their_limit_is_woken(tmp_path, what):
+	# the dispatcher looks again when a command of a call at its limit ends, and when a call is queued, not only at the end
+	# of its step ( 5 s here )
+	ex = AsyncExecutor(max_threads=3, quiet=True)
+	ex._wake = _SlowWake(ex._wake)
+	tasks = ex.run_commands([_held(tmp_path), ['true']], max_threads=1)
+	try:
+		_started(tasks[0])
+		assert ex._wake.entered.wait(10)
+		start = time.monotonic()
+		if what == 'a call is queued':
+			waited = ex.run_command(['true'])
+		else:
+			waited = tasks[1]
+			(tmp_path / 'go').touch()
+		while waited.returncode is None and time.monotonic() - start < 10:
+			time.sleep(0.005)
+		assert waited.returncode == 0 and time.monotonic() - start < 2.5
+	finally:
+		(tmp_path / 'go').touch()
+		ex.stop(timeout=10)
+
+
+class _GatedWake:
+	'''
+	The executor's wake lock with each timed wait on it held until the test opens its gate ( 10 s at most ): the dispatcher
+	stays in its wait for as long as the test wants. entered is set when it first comes to wait on it
+	'''
+	def __init__(self, lock):
+		self.lock = lock
+		self.entered = threading.Event()
+		self.gate = threading.Event()
+
+	def acquire(self, blocking=True, timeout=-1):
+		if blocking and timeout > 0:
+			self.entered.set()
+			self.gate.wait(10)
+		return self.lock.acquire(blocking, timeout)
+
+	def release(self):
+		self.lock.release()
+
+
+def test_a_cleanup_that_times_out_leaves_the_dispatcher_tracked_for_the_next_call(tmp_path):
+	# the dispatcher is still in its step when cleanup(timeout=0) returns, and the next call is served by it: wait() waits for
+	# that call's commands only if the executor still tracks the dispatcher ( cleanup() once cleared the tracked threads )
+	ex = AsyncExecutor(max_threads=3, quiet=True)
+	ex._wake = wake = _GatedWake(ex._wake)
+	try:
+		ex.run_commands([_held(tmp_path), ['true']], max_threads=1)
+		assert wake.entered.wait(10)
+		assert ex.cleanup(timeout=0) == []
+		assert len(_dispatchers(ex)) == 1
+		dispatcher = _dispatchers(ex)[0]
+		later = ex.run_commands([['true']] * 2)
+		# held by the gate, it is what wait() waits for
+		assert dispatcher in ex.wait(timeout=0.2)
+		wake.gate.set()
+		assert ex.wait(timeout=10) == []
+		assert [task.returncode for task in later] == [0, 0]
+		assert ex.runningThreads == [] and not ex._queue and not ex._dispatching
+	finally:
+		wake.gate.set()
+		(tmp_path / 'go').touch()
+		ex.stop(timeout=10)
+
+
+def test_a_command_a_timed_out_cleanup_did_not_wait_for_stays_in_wait_and_running_threads(monkeypatch):
+	# the command's thread is still stopping it when cleanup(timeout=0) returns ( its kill waits for the test ): wait() and
+	# runningThreads keep it until it ends, as they keep the dispatcher ( cleanup() once cleared every tracked thread )
+	release = _slow_kill(monkeypatch)
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	task = ex.run_command(['sleep', '30'])
+	try:
+		_started(task)
+		assert ex.cleanup(timeout=0) == []
+		thread = task.thread
+		assert thread is not None and thread in ex.runningThreads
+		assert thread in ex.wait(timeout=0.2)
+		release.set()
+		assert ex.wait(timeout=10) == []
+		assert ex.runningThreads == [] and task.returncode is not None
+	finally:
+		release.set()
+		ex.stop(timeout=10)
 
 
 @pytest.mark.slow
@@ -526,7 +639,7 @@ def test_executor_threads_stay_out_of_global_set():
 		time.sleep(0.01)
 	threads = {task.thread for task in tasks}
 	assert None not in threads
-	assert not threads & _global_threads()
+	assert not threads & set(_global_threads())
 	ex.wait(timeout=-1)
 
 
@@ -535,7 +648,7 @@ def test_finished_fire_and_forget_threads_leave_global_set():
 	for task in tasks:
 		task.thread.join()
 	run_commands([['true']], wait_for_return=False, quiet=True)
-	assert not {task.thread for task in tasks} & _global_threads()
+	assert not {task.thread for task in tasks} & set(_global_threads())
 
 
 def test_finished_executor_tasks_release_their_threads():
@@ -686,51 +799,265 @@ def test_interrupted_reap_leaves_no_dead_thread_behind():
 	deadline = time.monotonic() + 10
 	while time.monotonic() < deadline:
 		thread = task.thread
-		if thread is not None and any(entry[0] is thread for entry in list(ex._finished)):
+		if thread is not None and thread.done.is_set():
 			break
 		time.sleep(0.01)
 	else:
-		raise AssertionError('the task thread never reported itself finished')
+		raise AssertionError('the task thread never finished')
 	_interrupt_join(thread)
 	with pytest.raises(KeyboardInterrupt):
 		ex.runningThreads
+	# the interrupted join left it tracked: the next call joins and forgets it
 	assert thread not in ex.runningThreads
-	assert task.thread is None
+	assert task.thread is None and thread not in ex._threads
 	done = _wait_in_thread(ex, 1)
 	assert done.wait(2)
+
+
+# a raise at a bytecode step before a C call is a SystemError on Python 3.7 - 3.10: whole lines there, and on 3.6
+_BYTECODE_STEPS = sys.version_info >= (3, 11)
+
+
+def _interrupted_at_step(call, at):
+	'''
+	call() with a KeyboardInterrupt raised before the at-th step ( a line; from Python 3.11 a bytecode too ) that multiCMD.py runs
+	under it on this thread: a Ctrl-C at that step, forced
+	@returns:
+		bool: Whether it was raised ( False: the call has fewer steps )
+	'''
+	count = [0]
+	def local(frame, event, arg):
+		if event in ('line', 'opcode'):
+			count[0] += 1
+			if count[0] == at:
+				raise KeyboardInterrupt
+		return local
+	def trace(frame, event, arg):
+		if frame.f_code.co_filename != multiCMD.__file__:
+			return None
+		if _BYTECODE_STEPS:
+			frame.f_trace_opcodes = True
+		return local
+	old = sys.gettrace()
+	sys.settrace(trace)
+	try:
+		call()
+	except KeyboardInterrupt:
+		return True
+	finally:
+		sys.settrace(old)
+	assert count[0] < at
+	return False
+
+
+def _until(condition):
+	deadline = time.monotonic() + 10
+	while not condition():
+		assert time.monotonic() < deadline
+		time.sleep(0.002)
+
+
+def _spy_joins(monkeypatch):
+	'''The _Thread objects whose join() is called, in the returned list ( join() itself is untouched )'''
+	joined = []
+	real = multiCMD._Thread.join
+	def join(self, *args, **kwargs):
+		joined.append(self)
+		return real(self, *args, **kwargs)
+	monkeypatch.setattr(multiCMD._Thread, 'join', join)
+	return joined
+
+
+def test_a_ctrl_c_at_any_step_of_the_reap_leaves_every_finished_thread_to_the_next_one(monkeypatch, tmp_path):
+	# one run per step of runningThreads ( the reap and the joins under it ): whatever the step, the next call lists nothing
+	# finished, forgets every finished thread and has it joined, and the tasks dropped their threads
+	joined = _spy_joins(monkeypatch)
+	at = 0
+	while True:
+		at += 1
+		folder = tmp_path / str(at)
+		folder.mkdir()
+		ex = AsyncExecutor(max_threads=2, quiet=True)
+		# the first command is held until the second has started: the dispatcher reaps before each start, and finds the first
+		# not finished, so every run tracks three threads and every one of them is joined, cleared and forgotten by a call
+		# under the trace ( the first command's too, which a dispatcher on a loaded host would otherwise have forgotten )
+		tasks = ex.run_commands([_held(folder, 0.005), ['true']])
+		_started(tasks[1])
+		(folder / 'go').touch()
+		# the dispatcher and the last command's thread at least are still tracked: nothing reaps after the last start
+		_until(lambda: all(task.returncode == 0 for task in tasks) and all(thread.done.is_set() for thread in list(ex._threads)))
+		threads = list(ex._threads)
+		assert len(threads) == 3
+		del joined[:]
+		if not _interrupted_at_step(lambda: ex.runningThreads, at):
+			break
+		assert ex.runningThreads == [], at
+		assert not ex._threads, at
+		assert all(task.thread is None for task in tasks), at
+		assert not any(threading.Thread.is_alive(thread) for thread in threads), at
+		# ( a finished thread is forgotten only after it was joined: no join, and its stack stays mapped )
+		assert all(thread in joined for thread in threads), at
+	# ( the reap, the three joins and what they call: a count that shrinks means the trace no longer reaches them )
+	assert at > 20
+
+
+def test_a_ctrl_c_at_any_step_of_join_threads_leaves_every_finished_thread_to_the_next_one(monkeypatch):
+	joined = _spy_joins(monkeypatch)
+	at = 0
+	while True:
+		at += 1
+		tasks = run_commands([['true'], ['true']], wait_for_return=False, return_object=True, quiet=True)
+		threads = [task.thread for task in tasks]
+		_until(lambda: all(thread.done.is_set() for thread in threads))
+		del joined[:]
+		try:
+			if not _interrupted_at_step(multiCMD.join_threads, at):
+				break
+			multiCMD.join_threads()
+			assert not _global_threads(), at
+			assert not any(threading.Thread.is_alive(thread) for thread in threads), at
+			assert all(thread in joined for thread in threads), at
+		finally:
+			for thread in threads:
+				_global_threads().pop(thread, None)
+	assert at > 20
+
+
+class _TrackedThreadsThatLetTheDispatcherFinish(dict):
+	'''
+	The executor's tracked threads ( a dict ), whose next snapshot, copy(), taken from the thread named in armed_for, lets
+	the dispatcher get its permit, start its command and end before it returns: what a reap built from that snapshot lists
+	has not seen the command's thread
+	'''
+	def __init__(self, permit):
+		dict.__init__(self)
+		self.permit = permit
+		self.armed_for = None
+
+	def copy(self):
+		snapshot = dict(self)
+		if self.armed_for == threading.get_ident():
+			self.armed_for = None
+			self.permit.release()
+			# the dispatcher is the tracked thread with no task: once it has ended, its command's thread is tracked
+			_until(lambda: all(thread.done.is_set() for thread in list(self) if thread.task is None))
+		return snapshot
+
+
+@pytest.mark.parametrize('how', ['runningThreads', 'wait'])
+def test_a_command_started_and_a_dispatcher_ended_during_a_reap_is_still_listed(how):
+	# the dispatcher waits for a permit, and gets it right after the reap took its snapshot: it starts its command and ends,
+	# and the reap forgets it. runningThreads came back empty then, and wait() returned with the command running
+	permit = threading.Semaphore(0)
+	ex = AsyncExecutor(semaphore=permit, quiet=True)
+	ex._threads = _TrackedThreadsThatLetTheDispatcherFinish(permit)
+	try:
+		task = ex.run_command(['sleep', '0.3'])
+		ex._threads.armed_for = threading.get_ident()
+		if how == 'runningThreads':
+			assert [thread.task for thread in ex.runningThreads] == [task]
+		else:
+			assert ex.wait(timeout=10) == []
+			assert task.returncode == 0
+	finally:
+		ex.stop(timeout=5)
+
+
+def _in_a_forked_child(body):
+	'''Whether body() returned True in a forked child, which has 10 s for it'''
+	pid = os.fork()
+	if pid == 0:
+		status = 2
+		try:
+			status = 0 if body() else 1
+		finally:
+			os._exit(status)
+	deadline = time.monotonic() + 10
+	while time.monotonic() < deadline:
+		done, status = os.waitpid(pid, os.WNOHANG)
+		if done:
+			return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+		time.sleep(0.01)
+	os.kill(pid, signal.SIGKILL)
+	os.waitpid(pid, 0)
+	return False
+
+
+# ( os.fork() with threads running warns from 3.12 )
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')
+@pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
+def test_a_forked_child_lists_none_of_its_parents_threads():
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	tasks = ex.run_commands([['sleep', '30'], ['true']])
+	batch = run_commands([['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
+	try:
+		_until(lambda: tasks[0].thread is not None)
+		def child():
+			# the dispatcher and the running command's thread do not exist here, nor does the batch's
+			listed = ex.runningThreads
+			multiCMD.join_threads()
+			return listed == [] and not ex._threads and ex.wait() == [] and not _global_threads()
+		assert _in_a_forked_child(child)
+		# the parent still has them
+		assert len(ex.runningThreads) == 2 and batch[0].thread in _global_threads()
+	finally:
+		ex.stop()
+		batch[0].stop = True
+		multiCMD.join_threads(timeout=10)
 
 
 def test_wait_deadline_returns_despite_stale_bookkeeping():
 	ex = AsyncExecutor(max_threads=2, quiet=True)
-	dead = threading.Thread(target=lambda: None)
-	dead.start()
-	dead.join()
+	# a stale entry: tracked, not alive, and never done ( a thread never started stands for it ), so nothing ends it
+	dead = multiCMD._Thread(lambda: None)
 	ex._threads[dead] = None
 	done = _wait_in_thread(ex, 1)
 	assert done.wait(2)
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	ex._threads[dead] = None
-	assert not ex.wait()
+	# bounded, so a wait that never returns fails here instead of hanging the run
+	result = []
+	done = threading.Event()
+	def waiter():
+		result.append(ex.wait())
+		done.set()
+	threading.Thread(target=waiter, daemon=True).start()
+	assert done.wait(5) and not result[0]
 
 
 def test_interrupted_module_reap_forgets_the_thread():
-	reap = getattr(multiCMD, '__reap_finished_threads')
-	finished = getattr(multiCMD, '__finished_threads')
-	thread = threading.Thread(target=lambda: None)
-	thread.start()
-	thread.join()
-	_global_threads().add(thread)
-	finished.append(thread)
+	task = multiCMD.run_command(['true'], wait_for_return=False, return_object=True, quiet=True)
+	thread = task.thread
+	_until(thread.done.is_set)
 	_interrupt_join(thread)
 	try:
 		with pytest.raises(KeyboardInterrupt):
-			reap()
-		assert thread not in _global_threads()
-		assert thread not in finished
+			multiCMD.join_threads()
+		# the interrupted join left it tracked: the next call joins and forgets it
+		multiCMD.join_threads()
+		assert thread not in _global_threads() and not threading.Thread.is_alive(thread)
 	finally:
-		_global_threads().discard(thread)
-		if thread in finished:
-			finished.remove(thread)
+		_global_threads().pop(thread, None)
+
+
+def test_a_ctrl_c_as_join_threads_joins_a_finished_thread_stops_the_running_commands():
+	# the joins of the threads that finished are part of the wait: a Ctrl-C in one of them stops the commands still running too
+	# one batch: a later call would reap the finished thread, and there would be no join to interrupt
+	finished, running = multiCMD.run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
+	try:
+		_until(finished.thread.done.is_set)
+		_started(running)
+		_interrupt_join(finished.thread)
+		with pytest.raises(KeyboardInterrupt):
+			multiCMD.join_threads()
+		assert running.stop and running.returncode is not None
+		multiCMD.join_threads()
+		assert not _global_threads()
+	finally:
+		running.stop = True
+		multiCMD.join_threads(timeout=10)
+		for task in (finished, running):
+			_global_threads().pop(task.thread, None)
 
 
 # ---- an interrupted join ( Ctrl-C ) never makes a running thread look finished: CPython bpo-45274, 3.9.8 - 3.12
@@ -860,7 +1187,7 @@ def test_a_second_ctrl_c_during_the_stop_gets_out_at_once(monkeypatch, how):
 	tasks = []
 	try:
 		if how.startswith('executor'):
-			# ( a limited call: its commands that never got queued are there while the stop waits ) queued before the first
+			# ( a limited call: the commands its limit holds back are queued while the stop waits ) queued before the first
 			# SIGINT is armed: on a loaded host it could land inside run_commands(), leaving tasks empty for the check below
 			tasks = ex.run_commands([['sleep', '30']] * 3, **({'max_threads': 1} if 'limited' in how else {}))
 		start = time.monotonic()
@@ -943,18 +1270,11 @@ def _fail_nth_make(monkeypatch, target, n):
 	monkeypatch.setattr(multiCMD._Thread, '__init__', init)
 
 
-def _dispatcher_gone(ex):
-	deadline = time.monotonic() + 10
-	while ex._dispatching and time.monotonic() < deadline:
-		time.sleep(0.005)
-	assert not ex._dispatching
-
-
 def _fail_nth_start(monkeypatch, target, n, exc=RuntimeError("can't start new thread"), after=False):
 	'''
-	Make the nth start() of a thread running target raise exc: before the thread starts, or after it got to its target.
-	Every other start of such a thread returns only once it got to its target, so what ran before the nth does not
-	depend on timing.
+	Make the nth start() of a thread running target raise exc: before the thread starts, or after it started ( its
+	_started is set, as Python does before it calls run() ). Every other start of such a thread returns only once it has
+	started, so what ran before the nth does not depend on timing.
 	'''
 	real_start = multiCMD._Thread.start
 	count = [0]
@@ -988,7 +1308,7 @@ def test_a_command_thread_that_cannot_start_fails_and_the_rest_still_run(monkeyp
 
 
 def test_a_fire_and_forget_thread_that_cannot_start_fails_and_the_rest_still_run(monkeypatch, capfd):
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 2)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 2)
 	tasks = run_commands([['true']] * 3, quiet=True, wait_for_return=False, return_object=True)
 	multiCMD.join_threads()
 	assert [task.returncode for task in tasks] == [0, -1, 0]
@@ -1002,7 +1322,7 @@ def test_a_fire_and_forget_thread_that_cannot_start_fails_and_the_rest_still_run
 
 def test_a_fire_and_forget_task_whose_thread_cannot_start_can_still_be_joined(monkeypatch):
 	# statblk: lsblk_result = run_command(..., wait_for_return=False, return_object=True); lsblk_result.thread.join(timeout)
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 1)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 1)
 	task = multiCMD.run_command(['true'], timeout=5, quiet=True, wait_for_return=False, return_object=True)
 	start = time.monotonic()
 	task.thread.join(1)
@@ -1019,8 +1339,8 @@ def test_ctrl_c_while_fire_and_forget_threads_start(monkeypatch, after):
 		tasks.extend(built)
 		return built
 	monkeypatch.setattr(multiCMD, '_build_tasks', build)
-	# ( the first thread got to its target before the second start fails, see _fail_nth_start )
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 2, KeyboardInterrupt(), after)
+	# ( the first thread started before the second start fails, see _fail_nth_start )
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 2, KeyboardInterrupt(), after)
 	start = time.monotonic()
 	with pytest.raises(KeyboardInterrupt):
 		run_commands([['sleep', '30']] * 4, max_threads=0, quiet=True, wait_for_return=False)
@@ -1032,7 +1352,7 @@ def test_ctrl_c_while_fire_and_forget_threads_start(monkeypatch, after):
 	assert all(task.stop and not _runs(task.thread) and not task.thread.is_alive() and task.returncode is None
 		and task._extra_env is None for task in tasks[ran:])
 	assert not _global_threads() or all(not thread.is_alive() for thread in _global_threads())
-	assert not set(task.thread for task in tasks[ran:]) & _global_threads()
+	assert not set(task.thread for task in tasks[ran:]) & set(_global_threads())
 	assert not multiCMD._live_procs
 
 
@@ -1108,18 +1428,152 @@ def test_a_join_after_an_interrupted_one_left_the_tstate_lock_held_does_not_bloc
 
 
 @pytest.mark.parametrize('limit', [{}, {'max_threads': 1}], ids=['unlimited call', 'call limited to 1'])
-def test_ctrl_c_before_the_dispatcher_runs_skips_the_call_and_ends_the_queue(monkeypatch, limit):
+@pytest.mark.parametrize('exc', [RuntimeError("can't start new thread"), KeyboardInterrupt()], ids=['start fails', 'Ctrl-C before it runs'])
+def test_a_dispatcher_start_that_fails_or_is_interrupted_skips_its_call_and_the_next_call_runs(monkeypatch, capfd, exc, limit):
+	# shown ( not quiet ): the call raises, its commands are skipped, not failed, and stay queued for the next dispatcher,
+	# which drops them ( and their environments ) as it runs the next call's
+	ex = AsyncExecutor(max_threads=1, quiet=False)
+	_fail_nth_start(monkeypatch, ex._dispatch, 1, exc)
+	try:
+		with pytest.raises(type(exc)):
+			ex.run_commands([['true']] * 3, env={'PATH': os.environ.get('PATH', os.defpath)}, extra_env={'MCMD_X': '1'}, **limit)
+		assert not ex._dispatching and ex.runningThreads == []
+		assert all(task.stop and task.thread is None and task.returncode is None for task in ex.tasks)
+		ex.run_commands([['true']])
+		assert ex.wait(timeout=10) == []
+		assert [task.returncode for task in ex.tasks] == [None, None, None, 0]
+		assert all(task._extra_env is None and task._env is None for task in ex.tasks)
+		assert not ex._queue and not ex._dispatching
+		assert 'cannot start its thread' not in capfd.readouterr().err
+	finally:
+		ex.stop(timeout=10)
+
+
+@pytest.mark.parametrize('limit', [{}, {'max_threads': 1}], ids=['unlimited call', 'call limited to 1'])
+def test_a_ctrl_c_once_the_dispatcher_runs_leaves_it_tracked_and_it_skips_the_call(monkeypatch, limit):
+	# the Ctrl-C lands in run_commands() once the dispatcher it started runs ( every time: see _fail_nth_start ), which is
+	# held at its first look: it stays tracked, so wait() waits for it, and once let go it skips the call and ends
 	ex = AsyncExecutor(max_threads=1, quiet=True)
-	_fail_nth_start(monkeypatch, ex._dispatch, 1, KeyboardInterrupt())
-	with pytest.raises(KeyboardInterrupt):
-		ex.run_commands([['true']] * 3, extra_env={'MCMD_X': '1'}, **limit)
-	assert not ex._dispatching and ex.runningThreads == [] and not ex._queue
-	# the same outcome as when the dispatcher got to run: the interrupted call's commands are skipped, those a limit held
-	# back as well
-	assert all(task.stop and task._extra_env is None and task._env is None for task in ex.tasks)
-	ex.run_commands([['true']])
-	assert ex.wait(timeout=10) == []
-	assert [task.returncode for task in ex.tasks] == [None, None, None, 0]
+	gate = threading.Event()
+	real_next = ex._next
+	def held_next():
+		gate.wait(10)
+		return real_next()
+	monkeypatch.setattr(ex, '_next', held_next)
+	_fail_nth_start(monkeypatch, ex._dispatch, 1, KeyboardInterrupt(), after=True)
+	try:
+		with pytest.raises(KeyboardInterrupt):
+			ex.run_commands([['true']] * 3, extra_env={'MCMD_X': '1'}, **limit)
+		assert len(_dispatchers(ex)) == 1 and _dispatchers(ex)[0].is_alive()
+		assert ex.wait(timeout=0.2) == _dispatchers(ex)
+		# the call's commands were stopped by the call, not by the dispatcher once let go
+		assert all(task.stop for task in ex.tasks)
+	finally:
+		gate.set()
+		ex.stop(timeout=10)
+	assert ex.runningThreads == [] and not ex._queue and not ex._dispatching
+	assert [task.returncode for task in ex.tasks] == [None] * 3
+	assert all(task.stop and task._extra_env is None for task in ex.tasks)
+
+
+@pytest.mark.parametrize('exc', [RuntimeError("can't start new thread"), KeyboardInterrupt()], ids=['start fails', 'Ctrl-C before it runs'])
+def test_a_call_another_thread_queues_while_a_dispatcher_start_fails_runs(monkeypatch, exc):
+	# the main thread's run_commands() is starting its dispatcher, outside the executor's lock, when another thread queues
+	# a call: that thread starts a dispatcher of its own ( nothing was claimed for the one that fails ), which runs its call
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	go, queued, waited, other = threading.Event(), threading.Event(), [], []
+	def queue_other():
+		go.wait(10)
+		other.extend(ex.run_commands([['true'], ['true']]))
+		queued.set()
+	real_start = multiCMD._Thread.start
+	def start(self):
+		if getattr(self, '_target', None) == ex._dispatch and threading.current_thread() is threading.main_thread() and not go.is_set():
+			go.set()
+			waited.append(queued.wait(10))
+			raise exc
+		real_start(self)
+	monkeypatch.setattr(multiCMD._Thread, 'start', start)
+	thread = threading.Thread(target=queue_other, daemon=True)
+	thread.start()
+	try:
+		with pytest.raises(type(exc)):
+			ex.run_commands([['sleep', '0.3'], ['true'], ['true']])
+		thread.join(10)
+		assert waited == [True] and not thread.is_alive()
+		assert ex.wait(timeout=10) == []
+		assert [task.returncode for task in other] == [0, 0]
+		assert not ex._queue and not ex._dispatching
+	finally:
+		go.set()
+		queued.set()
+		ex.stop(timeout=10)
+
+
+def test_a_second_exception_while_a_failed_dispatcher_start_is_handled_leaves_the_next_call_working(monkeypatch):
+	# a signal's exception lands as run_commands() handles the failed start ( in its _stop_tasks ): nothing was claimed, so
+	# nothing is left set, and the next call starts a dispatcher ( 1.72 kept its claim and started nothing more )
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	_fail_nth_start(monkeypatch, ex._dispatch, 1)
+	real_stop = multiCMD._stop_tasks
+	def stop_once(tasks):
+		monkeypatch.setattr(multiCMD, '_stop_tasks', real_stop)
+		raise KeyboardInterrupt
+	monkeypatch.setattr(multiCMD, '_stop_tasks', stop_once)
+	try:
+		with pytest.raises(KeyboardInterrupt):
+			ex.run_command(['true'])
+		later = ex.run_command(['true'])
+		assert ex.wait(timeout=10) == []
+		assert later.returncode == 0 and not ex._queue and not ex._dispatching
+	finally:
+		monkeypatch.setattr(multiCMD, '_stop_tasks', real_stop)
+		ex.stop(timeout=10)
+
+
+def test_a_second_dispatcher_beside_one_at_work_leaves_at_once(tmp_path):
+	# two run_commands() that both find no dispatcher at work each start one ( the second is started here by hand ): the
+	# second to look finds the first at work
+	ex = AsyncExecutor(max_threads=2, quiet=True)
+	tasks = ex.run_commands([_held(tmp_path), ['true']], max_threads=1)
+	try:
+		_started(tasks[0])
+		assert ex._dispatching
+		second = threading.Thread(target=ex._dispatch, daemon=True)
+		second.start()
+		second.join(2)
+		assert not second.is_alive() and tasks[1].start_time is None
+	finally:
+		(tmp_path / 'go').touch()
+		_all_exit_0(ex, 2)
+
+
+def test_a_handler_that_calls_cleanup_as_run_commands_starts_the_dispatcher_returns(monkeypatch):
+	# cleanup() from the thread that is in run_commands(), right before the dispatcher's start, as a signal handler on the
+	# main thread would: the start is made outside the executor's lock, so cleanup() gets the lock and returns ( run in a
+	# thread of its own, so a hang ends the test )
+	ex = AsyncExecutor(max_threads=1, quiet=True)
+	cleaned = []
+	real_start = multiCMD._Thread.start
+	def start(self):
+		if getattr(self, '_target', None) == ex._dispatch and not cleaned:
+			ex.cleanup(timeout=1)
+			cleaned.append(True)
+		real_start(self)
+	monkeypatch.setattr(multiCMD._Thread, 'start', start)
+	result = []
+	caller = threading.Thread(target=lambda: result.append(ex.run_commands([['true']] * 2)), daemon=True)
+	caller.start()
+	caller.join(10)
+	try:
+		assert not caller.is_alive() and cleaned == [True]
+		# cleaned up before they started: skipped
+		assert [task.returncode for task in result[0]] == [None, None] and all(task.stop for task in result[0])
+		# and the executor runs what comes next
+		ex.run_command(['true'])
+		assert ex.wait(timeout=10) == [] and ex.get_return_codes() == [0]
+	finally:
+		ex.stop(timeout=10)
 
 
 @pytest.mark.parametrize('limit', [{}, {'max_threads': 1}], ids=['unlimited call', 'call limited to 1'])
@@ -1138,8 +1592,8 @@ def test_ctrl_c_while_run_commands_queues_or_makes_the_dispatcher(monkeypatch, w
 		monkeypatch.setattr(multiCMD._Thread, '__init__', init)
 	else:
 		class Queue(type(ex._queue)):
-			def extend(self, items):
-				super().extend(items)
+			def append(self, item):
+				super().append(item)
 				if armed[0]:
 					armed[0] = False
 					raise KeyboardInterrupt
@@ -1155,27 +1609,28 @@ def test_ctrl_c_while_run_commands_queues_or_makes_the_dispatcher(monkeypatch, w
 
 
 @pytest.mark.parametrize('limited', [False, True], ids=['unlimited call', 'call limited to 1'])
-@pytest.mark.parametrize('what', ['_Thread', '_HeldPermit'])
-def test_a_command_thread_that_cannot_be_made_fails_and_gives_its_permit_back(monkeypatch, what, limited):
-	# ( a call's own limit: the command that failed queues the call's next one, as one that ended does )
+def test_a_command_thread_that_cannot_be_made_fails_and_gives_its_permit_back(monkeypatch, limited):
+	# ( a call's own limit: the command that failed gives its slot back, as one that ended does )
 	ex = AsyncExecutor(max_threads=1, quiet=True)
 	armed = [True]
-	cls = getattr(multiCMD, what)
-	real_init = cls.__init__
+	real_init = multiCMD._Thread.__init__
 	def init(self, *args, **kwargs):
-		if armed[0] and (what == '_HeldPermit' or getattr(args[0], '__name__', '') == '_run_executor_task'):
+		if armed[0] and getattr(args[0], '__name__', '') == '_run_executor_task':
 			armed[0] = False
 			raise MemoryError
 		real_init(self, *args, **kwargs)
-	monkeypatch.setattr(cls, '__init__', init)
-	tasks = ex.run_commands([['true'], ['true']], **({'max_threads': 1} if limited else {}))
-	assert ex.wait(timeout=10) == []
-	# with the one permit leaked the second command would wait for good
-	assert [task.returncode for task in tasks] == [-1, 0]
-	assert tasks[0]._finalized and 'MemoryError' in '\n'.join(tasks[0].stderr)
-	ex.run_command(['true'])
-	assert ex.wait(timeout=10) == []
-	assert ex.tasks[-1].returncode == 0
+	monkeypatch.setattr(multiCMD._Thread, '__init__', init)
+	try:
+		tasks = ex.run_commands([['true'], ['true']], **({'max_threads': 1} if limited else {}))
+		assert ex.wait(timeout=10) == []
+		# with the one permit leaked the second command would wait for good
+		assert [task.returncode for task in tasks] == [-1, 0]
+		assert tasks[0]._finalized and 'MemoryError' in '\n'.join(tasks[0].stderr)
+		ex.run_command(['true'])
+		assert ex.wait(timeout=10) == []
+		assert ex.tasks[-1].returncode == 0
+	finally:
+		ex.stop(timeout=10)
 
 
 @pytest.mark.parametrize('quiet', [True, False])
@@ -1221,7 +1676,7 @@ class _BrokenStderr:
 
 def test_a_failure_that_cannot_be_shown_is_still_recorded(monkeypatch):
 	# a fire-and-forget thread that cannot start, its message on a stderr that cannot be written
-	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_tracked_command'), 1)
+	_fail_nth_start(monkeypatch, getattr(multiCMD, '__run_command'), 1)
 	monkeypatch.setattr(sys, 'stderr', _BrokenStderr())
 	tasks = run_commands([['true']] * 3, wait_for_return=False, return_object=True)
 	multiCMD.join_threads()
