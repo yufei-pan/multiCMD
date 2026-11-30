@@ -378,9 +378,8 @@ print(ex.get_results())
 
 `run_command(s)` returns right away and queues the commands. `wait()`, `join()` and
 `stop()` wait until everything is done by default; a `timeout=` is one overall limit in
-seconds (the constructor's `timeout` is only the per-command inactivity timeout). A
-`wait(timeout=0)` polled in a loop can return `[]` before the last commands of its call have finished (to be fixed in
-1.76, [docs/limitations.md](docs/limitations.md)).
+seconds (the constructor's `timeout` is only the per-command inactivity timeout). `wait()`
+returns the threads still running; like `runningThreads`, it may list one that finished as it returned.
 `AsyncExecutor` takes the same `shell`, `prefix`, `color` and `pty` options as
 `run_commands`, as constructor defaults or per call. One dispatcher thread
 starts each queued command only after taking a permit from the semaphore, so with a
@@ -453,7 +452,8 @@ the commands still running are killed, and a command queued on one of multiCMD's
 handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
-stderr, unless quiet.
+stderr, unless quiet. A child made by `os.fork()` stops none of its parent's commands, at its exit or with `kill_all()`;
+it stops its own.
 
 multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP handlers and ignores SIGTTIN / SIGTTOU,
 nothing else). What your handler raises while a call waits for its commands is handled as a Ctrl-C.
@@ -568,6 +568,17 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.76 from 1.75
+
+- Nothing needs doing.
+- Fix: a child made by `os.fork()` while commands ran, which ends with a normal exit (`sys.exit()`, or the end of its
+  code) or calls `kill_all()`, no longer stops its parent's commands (1.75: they ended with -15). It still stops its own.
+  Its exit no longer waits up to a second for a command its parent was starting at the fork.
+- Fix, `AsyncExecutor`: `wait(timeout=0)` polled in a loop no longer returns `[]` while the last commands of its call have
+  not finished. `wait()` may now list a thread that finished as it returned, as `runningThreads` does.
+- Fix: a Ctrl-C as `join_threads()` begins (when no list is given), or after its `timeout`, now stops the commands it
+  waits for, as one during the wait does. 1.75 left them running.
 
 ## Upgrading to 1.75 from 1.73
 

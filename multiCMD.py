@@ -30,9 +30,9 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.75'
+version = '1.76'
 __version__ = version
-COMMIT_DATE = '2026-11-29'
+COMMIT_DATE = '2026-11-30'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -1007,7 +1007,8 @@ class AsyncExecutor:
 			threads: The threads to join, default to all running threads managed by this object,
 				including the ones the dispatcher starts while waiting
 		@returns:
-			list[threading.Thread]: The threads that are still running
+			list[threading.Thread]: The threads that are still running ( one that finishes as the call returns may still be
+				listed, as in runningThreads )
 		A Ctrl-C ( or whatever a signal handler raises, as a SIGTERM handler's sys.exit() ) while it waits stops every
 		command of the executor, queued ones skipped, waits up to 5 s for them ( a second Ctrl-C ends that wait at
 		once ) and re-raises. A plain Thread never started is a RuntimeError, as for Thread.join(); one run_commands()
@@ -1026,7 +1027,12 @@ class AsyncExecutor:
 			_stop_tasks(self.tasks)
 			self._wait_until(time.monotonic() + 5)
 			raise
-		return [thread for thread in self.runningThreads if thread.is_alive()]
+		# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a dispatcher
+		# that tracks its last commands' threads after the list, starts them and ends would leave the answer with neither.
+		# Only a thread that has not started is left out ( it has tracked nothing yet ). One that never will, as an interrupt cut
+		# its start short before the helper thread that makes it existed ( see _Thread.start ) and a second cut its untracking
+		# short, would otherwise be listed for good
+		return [thread for thread in self.runningThreads if thread._started.is_set()]
 
 	def _wait_until(self, deadline, threads=...):
 		'''
@@ -1870,7 +1876,8 @@ def kill_all(sig=None):
 	waiting on another thread never sees the interrupt: a program that runs multiCMD from its own
 	threads should call this from its KeyboardInterrupt handler. This also reaches what a finished
 	command left running while a call is still reading its output. When the interpreter exits,
-	multiCMD stops the commands still running itself.
+	multiCMD stops the commands still running itself. In a child that fork() made, the parent's
+	commands are not this process's: neither this nor the child's exit stops them.
 
 	@params:
 		sig: The first signal to send ( default SIGTERM; POSIX only ), followed by SIGTERM and SIGKILL as needed
@@ -1925,6 +1932,32 @@ def _kill_running_at_exit():
 		_kill_commands(commands, signal.SIGTERM)
 
 atexit.register(_kill_running_at_exit)
+
+def _forget_the_parents_commands():
+	'''
+	In a child that fork() made, before any of its own code runs ( internal ): the registered commands, the exited ones whose
+	output is still being read ( _draining ) and the starts under way are its parent's, as the threads that run them stay
+	there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too ) stops them, and
+	its exit does not wait for a start of its parent's. The child's own commands are registered from then on as anywhere.
+	'''
+	_live_procs.clear()
+	_draining.clear()
+	_starting.clear()
+
+if hasattr(os, 'register_at_fork'):
+	os.register_at_fork(after_in_child=_forget_the_parents_commands)
+elif hasattr(os, 'fork') and hasattr(threading, '_after_fork'):
+	# Python 3.6 has no os.register_at_fork, but os.fork() runs threading._after_fork() in the child once the process has
+	# started a thread, as one that has run a command has ( its output readers ): the hook goes there, as TSVZ's does. 3.6 is
+	# frozen, so this private name cannot change under it
+	_threading_after_fork = threading._after_fork
+
+	def _after_fork_36():
+		try:
+			_threading_after_fork()
+		finally:
+			_forget_the_parents_commands()
+	threading._after_fork = _after_fork_36
 
 def _resolve_pty(pty):
 	'''
@@ -3066,22 +3099,29 @@ def join_threads(threads=...,timeout=None):
 	@returns:
 		None
 	'''
-	if threads is ...:
-		# all of them, the finished ones too ( they join at once ): a reap here, before the try, would let a Ctrl-C in it leave
-		# the running commands unstopped
-		threads = list(__running_threads.copy())
-	else:
+	if threads is not ...:
+		# the caller's error is told before the wait, whose every exception is taken for an interrupt
 		threads = list(threads)
-	_check_started(threads)
+		_check_started(threads)
+	# from the try on, a Ctrl-C stops the commands: with no list given, the copy of the running threads and the reap are in it.
+	# Only the lines above come before it ( a caller's list is copied and checked there ), and they change nothing: a Ctrl-C
+	# there leaves what one landing before the call would
 	try:
+		if threads is ...:
+			# all of them, the finished ones too ( they join at once ): a reap first would leave the running ones unstopped by a
+			# Ctrl-C in its joins
+			threads = list(__running_threads.copy())
 		for thread in threads:
 			_join(thread, timeout)
+		_reap_done(__running_threads)
 	except BaseException:
+		if threads is ...:
+			# ( it landed before the copy was made )
+			threads = list(__running_threads.copy())
 		ours = [thread for thread in threads if isinstance(thread, _Thread) and thread.task is not None]
 		_stop_tasks([thread.task for thread in ours])
 		_join_all(ours, 5)
 		raise
-	_reap_done(__running_threads)
 
 _EXIT_STATUS_HELP = '''exit status:
   0      every command succeeded, or --dry-run

@@ -1,4 +1,5 @@
 import _thread
+import inspect
 import os
 import signal
 import subprocess
@@ -818,10 +819,11 @@ def test_interrupted_reap_leaves_no_dead_thread_behind():
 _BYTECODE_STEPS = sys.version_info >= (3, 11)
 
 
-def _interrupted_at_step(call, at):
+def _interrupted_at_step(call, at, where=None):
 	'''
 	call() with a KeyboardInterrupt raised before the at-th step ( a line; from Python 3.11 a bytecode too ) that multiCMD.py runs
-	under it on this thread: a Ctrl-C at that step, forced
+	under it on this thread: a Ctrl-C at that step, forced. where ( a list ), if given, gets the ( function name, line ) it was
+	raised at
 	@returns:
 		bool: Whether it was raised ( False: the call has fewer steps )
 	'''
@@ -830,6 +832,8 @@ def _interrupted_at_step(call, at):
 		if event in ('line', 'opcode'):
 			count[0] += 1
 			if count[0] == at:
+				if where is not None:
+					where.append((frame.f_code.co_name, frame.f_lineno))
 				raise KeyboardInterrupt
 		return local
 	def trace(frame, event, arg):
@@ -923,24 +927,81 @@ def test_a_ctrl_c_at_any_step_of_join_threads_leaves_every_finished_thread_to_th
 	assert at > 20
 
 
+class _ThreadsThatCountTheirReads(dict):
+	'''The fire-and-forget threads ( the module's dict ), that count the copies taken of them in reads'''
+	def __init__(self):
+		dict.__init__(self)
+		self.reads = 0
+
+	def copy(self):
+		self.reads += 1
+		return dict.copy(self)
+
+
+def test_a_ctrl_c_at_any_step_of_join_threads_from_its_try_or_its_first_read_to_its_last_read_stops_the_running_commands(monkeypatch):
+	# one run per step of join_threads( timeout=0 ), with a finished command and a running one. 1.75 took its copy of the
+	# threads before its try, and reaped after it: a Ctrl-C at a step from the copy to the try, or in the reap's joins, left the
+	# running command running ( a reap first, which reads them too, would leave it running from its read on ). One that lands
+	# in the try before the copy is made stops them too. Before the try and the first read, and after the last read,
+	# join_threads has done nothing, or everything, that a Ctrl-C landing before or after the call would not have left the
+	# same: those steps are not asserted on ( the default's test of threads; on 3.11 the return after the try ). Reads and
+	# lines, not step numbers, say where it landed: the steps of a call vary a little from run to run in a long session
+	lines, start = inspect.getsourcelines(multiCMD.join_threads)
+	in_try = start + [line.strip() for line in lines].index('try:') + 1
+	def run(at):
+		'''join_threads( timeout=0 ) interrupted at step at: ( whether it was, where, the reads it took, whether the running
+		command was stopped )'''
+		tracked = _ThreadsThatCountTheirReads()
+		monkeypatch.setitem(vars(multiCMD), '__running_threads', tracked)
+		finished, running = run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
+		try:
+			_until(finished.thread.done.is_set)
+			_started(running)
+			# ( not the read run_commands took )
+			tracked.reads = 0
+			where = []
+			interrupted = _interrupted_at_step(lambda: multiCMD.join_threads(timeout=0), at, where)
+			return interrupted, where, tracked.reads, running.stop and running.returncode is not None
+		finally:
+			running.stop = True
+			multiCMD.join_threads(timeout=10)
+	# the reads of a call no Ctrl-C cuts short
+	interrupted, _, reads, _ = run(10 ** 9)
+	assert not interrupted and reads
+	at = 0
+	while True:
+		at += 1
+		interrupted, where, taken, stopped = run(at)
+		if not interrupted:
+			break
+		(function, line), = where
+		if taken < reads and (taken or function != 'join_threads' or line >= in_try):
+			assert stopped, (at, where, taken)
+	# ( the reads, two joins and the reap: a count that shrinks means the trace no longer reaches them )
+	assert at > 20
+
+
 class _TrackedThreadsThatLetTheDispatcherFinish(dict):
 	'''
-	The executor's tracked threads ( a dict ), whose next snapshot, copy(), taken from the thread named in armed_for, lets
-	the dispatcher get its permit, start its command and end before it returns: what a reap built from that snapshot lists
-	has not seen the command's thread
+	The executor's tracked threads ( a dict ), whose snapshot number at ( 1: the next ), copy(), taken from the thread named
+	in armed_for, lets the dispatcher get its permit, start its command and end before it returns: what is built from that
+	snapshot has not seen the command's thread. armed_for goes back to None once it has
 	'''
 	def __init__(self, permit):
 		dict.__init__(self)
 		self.permit = permit
 		self.armed_for = None
+		self.at = 1
 
 	def copy(self):
 		snapshot = dict(self)
 		if self.armed_for == threading.get_ident():
-			self.armed_for = None
-			self.permit.release()
-			# the dispatcher is the tracked thread with no task: once it has ended, its command's thread is tracked
-			_until(lambda: all(thread.done.is_set() for thread in list(self) if thread.task is None))
+			self.at -= 1
+			if not self.at:
+				self.armed_for = None
+				self.permit.release()
+				# the dispatcher is the tracked thread with no task: once it has ended, its command's thread is tracked
+				_until(lambda: all(thread.done.is_set() for thread in list(self) if thread.task is None))
 		return snapshot
 
 
@@ -961,6 +1022,38 @@ def test_a_command_started_and_a_dispatcher_ended_during_a_reap_is_still_listed(
 			assert task.returncode == 0
 	finally:
 		ex.stop(timeout=5)
+
+
+def test_wait_answers_from_its_read_whatever_the_dispatcher_does_after_it(tmp_path):
+	# a dispatcher waiting for a permit gets it as wait( timeout=0 ) takes one of its reads of the tracked threads, each read
+	# in turn: it starts its command and ends before that read returns. 1.75 listed the tracked threads once more after its
+	# wait and kept the ones alive: armed on that last read, the answer had neither the dispatcher ( ended ) nor the
+	# command's thread ( tracked after the read ), and was [] with the command running
+	at = 0
+	while True:
+		at += 1
+		folder = tmp_path / str(at)
+		folder.mkdir()
+		permit = threading.Semaphore(0)
+		ex = AsyncExecutor(semaphore=permit, quiet=True)
+		ex._threads = _TrackedThreadsThatLetTheDispatcherFinish(permit)
+		try:
+			task = ex.run_command(_held(folder))
+			ex._threads.at, ex._threads.armed_for = at, threading.get_ident()
+			running = ex.wait(timeout=0)
+			if ex._threads.armed_for is not None:
+				# wait( timeout=0 ) takes fewer reads: every one was armed
+				break
+			# the command cannot end before the test lets it ( and the answer may list the dispatcher, ended as it returned )
+			assert running and task.returncode is None, at
+			(folder / 'go').touch()
+			assert ex.wait(timeout=10) == [] and task.returncode == 0, at
+		finally:
+			(folder / 'go').touch()
+			permit.release()
+			ex.stop(timeout=5)
+	# ( the wait's own reads and the answer's: a count that shrinks means the arm no longer reaches the answer's )
+	assert at > 2
 
 
 def _in_a_forked_child(body):

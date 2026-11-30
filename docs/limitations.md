@@ -389,42 +389,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
 
-### A forked child that exits normally stops its parent's running commands
-- Kind: deferred (1.76)
-- What the operator sees: a program that forks with `os.fork()` (no exec) while commands run, and whose child ends by a
-  normal interpreter exit (`sys.exit()`, or the end of its code) instead of `os._exit()`, finds its running commands stopped
-  (return code -15): the child's exit hook runs on the registry of running commands it inherited and stops them. A child that
-  execs, or ends with `os._exit()`, is not affected. 1.73 the same.
-- Why: the registry of running commands, and the exit hook that reads it, do not know which process started a command; 1.75
-  made the executor's and the module's thread lists know it, and left this one.
-- Plan (1.76): the exit hook of a child stops none of its parent's commands; a test that forks, exits normally in the child
-  and checks that the parent's command ran to its end.
-- Revisit when: 1.76.
-- Noted: 2026-11-29 (a deferral, not asked).
-
-### `wait()` reads the tracked threads again after its wait
-- Kind: deferred (1.76)
-- What the operator sees: a program with one thread that polls `wait(timeout=0)` in a loop can get `[]` (nothing running)
-  while the last commands of its call have not finished: 1 round in 400 on 1.75 (6 `true` commands, polled), 3 in 400 on
-  1.73. In such a program, a `wait()` without a timeout is not affected.
-- Why: after its wait, `wait()` lists the tracked threads once more and then keeps the ones alive. A dispatcher that
-  tracks its last commands' threads after that list is taken, starts them and ends before the alive check leaves the
-  answer with neither: the list lacks the commands' threads, and the check drops the dispatcher.
-- Plan (1.76): the answer comes from one read of the tracked threads, with no second read under another filter; a test that
-  forces the second read's window (the current wait test arms only the first read's).
-- Revisit when: 1.76.
-- Noted: 2026-11-29 (a deferral, not asked).
-
-### `join_threads()` takes its copy of the threads before its `try`
-- Kind: deferred (1.76)
-- What the operator sees: a first Ctrl-C landing in one of the steps of `join_threads()` that run before its `try` (taking
-  the copy of the threads, `_check_started()`) leaves the fire-and-forget commands running, where one landing after the
-  `try` stops them: 9 of 1,011 steps on Python 3.14 (1.73: 9 of 1,985, the same statements).
-- Why: the list of threads is made before the `try` whose handler stops their commands, as in 1.73.
-- Plan (1.76): take the copy inside the `try`, measure the steps left, and a step test that forces the stop outcome (the
-  reap-first variant passes the current join step test).
-- Revisit when: 1.76.
-- Noted: 2026-11-29 (a deferral, not asked).
+### `AsyncExecutor.wait()` reads its answer after its `try`
+- Kind: deferred (1.77)
+- What the operator sees: a Ctrl-C (or whatever a signal handler raises) that lands in `wait()` as it reads the executor's
+  threads for its answer, once its wait is over, raises out of `wait()` with the executor's commands left running, where
+  one during the wait stops them. Forced at each step of `wait(timeout=0)` with a command running, it left that command
+  running at 15 of 87 steps on Python 3.6 and 56 of 278 on 3.14 (1.75: 16 of 88 and 84 of 306).
+- Why: the answer's read of `runningThreads` comes after the `try` whose handler stops the commands, the shape 1.76
+  fixed in `join_threads()`.
+- Plan (1.77): return the answer from inside the `try` (on a scratch copy of 1.76 that left 3 of 87 and 3 of 278 steps,
+  all before the `try`), with a step test like `join_threads()`'s that forces the stop outcome at each step.
+- Revisit when: 1.77.
+- Noted: 2026-11-30 (a deferral, not asked).
 
 ### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
 - Kind: known limitation

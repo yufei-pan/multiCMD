@@ -174,6 +174,96 @@ def test_kill_all_runs_when_the_interpreter_exits(tmp_path):
 	assert pid_gone(child)
 
 
+FORK_PROBE = textwrap.dedent(r"""
+	import os, sys, threading, time
+	sys.path.insert(0, {root!r})
+	import multiCMD
+	how = sys.argv[1]
+	if how == 'starting':
+		# the parent's start is held after it counts as a start under way ( _starting ), until the child has exited; the exit
+		# hook waits for such starts up to _EXIT_START_WAIT, made long enough to tell from an exit that does not wait
+		multiCMD._EXIT_START_WAIT = 10
+		held, go, real_spawn = threading.Event(), threading.Event(), multiCMD._spawn
+		def spawn(*args, **kwargs):
+			held.set()
+			go.wait(30)
+			return real_spawn(*args, **kwargs)
+		multiCMD._spawn = spawn
+	if how == 'draining':
+		# the parent's command has exited, and a process it started holds its output open: it is being drained ( _draining ),
+		# which kill_all() reaches too
+		task = multiCMD.run_command(['sh', '-c', 'sleep 30 & echo $!'], quiet=True, wait_for_return=False, return_object=True)
+		deadline = time.monotonic() + 10
+		while not (multiCMD._draining and task.stdout) and time.monotonic() < deadline:
+			time.sleep(0.005)
+		background = int(task.stdout[0])
+	else:
+		# the parent's command, which runs for a second and exits 0 unless it is stopped
+		task = multiCMD.run_command(['sleep', '1'], quiet=True, wait_for_return=False, return_object=True)
+		if how == 'starting':
+			held.wait(10)
+		else:
+			while not task.start_time:
+				time.sleep(0.005)
+	start = time.monotonic()
+	pid = os.fork()
+	if pid == 0:
+		if how in ('kill_all', 'draining'):
+			multiCMD.kill_all()
+			os._exit(0)
+		if how == 'own':
+			# a command of the child's own, still running as it exits: that one is stopped
+			own = multiCMD.run_command(['sh', '-c', 'echo $$; exec sleep 30'], quiet=True, wait_for_return=False, return_object=True)
+			while not own.stdout:
+				time.sleep(0.005)
+			print('own', own.stdout[0], flush=True)
+		# a normal exit: the exit hooks run
+		sys.exit(0)
+	_, status = os.waitpid(pid, 0)
+	took = time.monotonic() - start
+	if how == 'starting':
+		go.set()
+	if how == 'draining':
+		# what the parent's command started is still running, as the child's kill_all() left it: it sent its signals
+		# before it ended, so a process it reached is gone ( or a zombie, as nothing here reaps it ) within the wait
+		deadline = time.monotonic() + 0.5
+		while True:
+			try:
+				with open('/proc/%d/stat' % background) as stat:
+					state = stat.read().rsplit(')', 1)[1].split()[0]
+			except OSError:
+				state = 'Z'
+			if state == 'Z' or time.monotonic() > deadline:
+				break
+			time.sleep(0.01)
+		print('background', 'gone' if state == 'Z' else 'running', flush=True)
+		multiCMD.kill_all()
+	multiCMD.join_threads(timeout=10)
+	print('parent', status, round(took, 2), task.returncode, flush=True)
+""")
+
+
+@pytest.mark.parametrize('how', ['exit', 'kill_all', 'own', 'starting', 'draining'])
+def test_a_forked_child_stops_none_of_its_parents_commands(tmp_path, how):
+	# 1.75: the child inherited the registry of running commands, and its exit hook ( or kill_all() ) stopped the parent's
+	# command ( -15 ); a start under way at the fork held the child's exit for the exit hook's wait; its kill_all() stopped
+	# what a command that had exited left running, while it was drained. Its own commands are still stopped at its exit
+	probe = tmp_path / 'probe.py'
+	probe.write_text(FORK_PROBE.format(root=str(PACKAGE_ROOT)))
+	run = subprocess.run([sys.executable, '-W', 'ignore::DeprecationWarning', str(probe), how], stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+	lines = dict(line.split(' ', 1) for line in run.stdout.splitlines())
+	status, took, returncode = lines['parent'].split()
+	assert (status, returncode) == ('0', '0'), run.stdout + run.stderr
+	# ( 1.75 with 'starting': 10 s, the exit hook's wait )
+	assert float(took) < 5, run.stdout
+	if how == 'own':
+		assert pid_gone(int(lines['own']))
+	if how == 'draining':
+		assert lines['background'] == 'running', run.stdout
+	assert run.stderr == ''
+
+
 def test_spawn_restores_default_sigpipe_and_sigxfsz(launcher):
 	# the exec wrapper is a Python interpreter, which ignores SIGPIPE and SIGXFSZ; commands must not inherit that
 	proc, _ = multiCMD._spawn(['grep', 'SigIgn', '/proc/self/status'], subprocess.PIPE, subprocess.DEVNULL)
