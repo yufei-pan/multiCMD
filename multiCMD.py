@@ -3122,13 +3122,10 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 	elif max_threads > 1:
 		_run_pool(tasks, decors, sem, timeout, quiet, False, max_threads, use_pty)
 	else:
-		try:
-			for task, decor in zip(tasks, decors):
-				__run_command(task, sem, timeout, quiet, False, decor=decor, use_pty=use_pty)
-		except BaseException:
-			# an interrupt ( a Ctrl-C, a signal handler's exception ): the commands after it never start
-			_stop_tasks(tasks)
-			raise
+		# an interrupt ( a Ctrl-C, a signal handler's exception ) stops the command it lands in ( see _execute ) and is raised on:
+		# the commands after it never start, and their tasks, never returned, need no mark
+		for task, decor in zip(tasks, decors):
+			__run_command(task, sem, timeout, quiet, False, decor=decor, use_pty=use_pty)
 	if wait_for_return and ((tasks and tasks[0]._unread) or _reader_quit()):
 		# its commands were stopped or skipped, or had finished ( see _Display )
 		raise BrokenPipeError(errno.EPIPE, 'the reader of stdout quit')

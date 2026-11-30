@@ -379,7 +379,8 @@ def test_what_a_programs_handler_raises_into_a_serial_run_stops_the_run(monkeypa
 		if not gone:
 			os.kill(pid, signal.SIGKILL)
 		assert gone
-	assert tasks[0]._finalized and tasks[1].returncode is None and tasks[1].stop
+	# the next one never started
+	assert tasks[0]._finalized and tasks[1].returncode is None and tasks[1].start_time is None and not tasks[1]._finalized
 	assert not multiCMD._live_procs and not multiCMD._draining
 
 
