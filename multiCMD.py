@@ -1134,8 +1134,9 @@ class AsyncExecutor:
 			for task in self.tasks:
 				# ( through the display: a stdout that fails loses the report, it does not raise out of join )
 				if not task._finalized:
-					# skipped only if it never started: start_time, once set, cannot change back, where thread goes back to None
-					# once a command has finished and its thread is joined ( a stopped one that ended after the read above )
+					# skipped only if it has no start time, which is set as the command starts ( just after its process is
+					# registered ) and, once set, cannot change back, where thread goes back to None once a command has
+					# finished and its thread is joined ( a stopped one that ended after the read above )
 					if task.stop and task.thread is None and task.start_time is None:
 						_display.message(f'Command: {task.command} skipped: stopped before it started')
 					else:
@@ -2919,7 +2920,7 @@ def _run_pool(tasks, decors, sem, timeout, quiet, dry_run, max_threads, use_pty=
 def _start_and_join(workers, tasks, quiet):
 	'''
 	Start a pool's workers and wait for them ( internal; _run_pool's one call under its stop handler ): its loops are here, not
-	under that try, where from Python 3.12 a loop's way back can lie outside the handler ( python/cpython#139622 )
+	under that try, where from Python 3.12 a loop's way back can lie outside the handler ( measured here; see also CPython issue 139622 )
 	'''
 	running, error, failed_last = [], None, False
 	for thread in workers:
@@ -3149,10 +3150,11 @@ def join_threads(threads=...,timeout=None):
 	Join threads
 
 	A Ctrl-C ( or whatever a signal handler raises, as a SIGTERM handler's sys.exit() ) while it waits stops the
-	commands of the multiCMD threads it waits for ( they run in process groups of their own, so the terminal's
-	Ctrl-C did not reach them ), the ones still queued skipped, waits up to 5 s in all for them ( a second Ctrl-C
-	ends that wait at once ) and re-raises, as a waiting run_commands() does. A plain Thread never started is a
-	RuntimeError, as for Thread.join(); one run_commands() could not start returns at once.
+	commands of the multiCMD threads ( they run in process groups of their own, so the terminal's Ctrl-C did not
+	reach them ): with no list given, those of the fire-and-forget threads tracked when the interrupt lands; with a
+	list, only those threads'. The ones still queued are skipped, it waits up to 5 s in all for them ( a second
+	Ctrl-C ends that wait at once ) and re-raises, as a waiting run_commands() does. A plain Thread never started
+	is a RuntimeError, as for Thread.join(); one run_commands() could not start returns at once.
 
 	@params:
 		threads: The threads to join ( default: every fire-and-forget thread still running )

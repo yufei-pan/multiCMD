@@ -979,7 +979,8 @@ def _step_place(frame, handlers):
 	if _BYTECODE_STEPS:
 		code = frame.f_code.co_code
 		name = dis.opname[code[frame.f_lasti]]
-		# ( from Python 3.14 a function that ends returns None by a load of the constant, then RETURN_VALUE )
+		# ( a function that ends returns None by a load of the constant, then RETURN_VALUE, on Python 3.11 and 3.14, and by
+		# RETURN_CONST on 3.12 and 3.13 )
 		returning = name in _RETURNS or name == 'LOAD_CONST' and dis.opname[code[frame.f_lasti + 2]] in _RETURNS
 	return under, returning, f'{frame.f_code.co_name}:{frame.f_lineno or 0}'
 
@@ -1083,8 +1084,8 @@ def _waiting_call(case, made):
 				task.stop = True
 			multiCMD.kill_all()
 			_until(lambda: not any(isinstance(thread, multiCMD._Thread) and thread.is_alive() for thread in threading.enumerate()))
-		# its steps from the pool's first one, and once it polls, its poll's own steps for two polls: the steps up to the first
-		# poll and one way back of the loop, at a CI's cost
+		# its steps from the pool's first one, and once it polls, its poll's own steps until the third _join call ( polls=2 ) has
+		# returned: the steps up to the first poll and two ways back of the loop, at a CI's cost
 		return (lambda: run_commands([['sleep', '30']] * 3, max_threads=2, quiet=True), made, clean_up,
 			{'start': multiCMD._run_pool.__code__, 'polls': 2})
 	if case.startswith('join_threads'):
@@ -1134,12 +1135,13 @@ def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_sto
 	# handler of a waiting call to the call's return, the interrupt must come out with every command it waits for asked to stop
 	# and ended. 1.77 printed join()'s report after the handler in wait() ( a Ctrl-C there left the commands running ), stop()
 	# asked its commands one at a time before any handler, and from Python 3.11 its pool let one out of its handler at a step
-	# its exception table leaves out ( the inner try's line as a worker starts; from 3.12 the poll loop's way back, where real
-	# signals land too ); 1.76 read wait()'s answer after its handler. Before that first step the call has done nothing that a
-	# Ctrl-C landing just before it would not ( a caller's list copied and checked ), and from Python 3.11 a return is a Ctrl-C
-	# landing just after it: neither is asserted on, but no step may leave a part of the commands asked to stop and the rest
-	# not, which a Ctrl-C before or after the call never does. Where a step is, not its number, says what is asserted: the steps
-	# of a call vary a little from run to run
+	# its exception table leaves out ( the inner try's line as a worker starts, forced; from 3.12 the poll loop's way back,
+	# where real signals got out too: 38 and 79 of 3,000 on 3.12 and 3.13 in 1.78's design check, 68 and 88 in its final
+	# review, both sending real signals into 1.77's pool ); 1.76 read wait()'s answer after its handler. Before that first step
+	# the call has done nothing that a Ctrl-C landing just before it would not ( a caller's list copied and checked ), and from
+	# Python 3.11 a return is a Ctrl-C landing just after it: neither is asserted on, but no step may leave a part of the
+	# commands asked to stop and the rest not, which a Ctrl-C before or after the call never does. Where a step is, not its
+	# number, says what is asserted: the steps of a call vary a little from run to run
 	handlers = _interrupt_handlers(_WAITING_CALLS)
 	# the tasks a pool's call makes ( _build_tasks makes every call's )
 	made = []
@@ -1206,8 +1208,9 @@ def test_the_stop_handler_of_each_waiting_call_and_of_the_exit_hook_holds_one_ca
 @pytest.mark.skipif(sys.version_info < (3, 11), reason='code objects have an exception table from Python 3.11')
 def test_no_way_back_or_call_under_a_stop_handler_lies_outside_its_exception_table():
 	# an interrupt that a signal raises at an instruction of a try's body that no exception table entry covers escapes the
-	# handler. From Python 3.12 a loop's way back directly under a try can lie there ( python/cpython#139622 ): 1.77's pool kept
-	# its poll loop under its try, and real interrupts escaped it on 3.12 and 3.13. Python runs a signal's handler at a loop's
+	# handler. From Python 3.12 a loop's way back directly under a try can lie there ( our own measurement; see also CPython
+	# issue 139622 ): 1.77's pool kept its poll loop under its try, and real signals got out of it on 3.12 and 3.13 ( 38 and 79
+	# of 3,000 in 1.78's design check, 68 and 88 in its final review ). Python runs a signal's handler at a loop's
 	# way back and at a call: each of them at a line of the body of a try whose handler catches an interrupt is covered.
 	# _dispatch's try is left out: it runs on the dispatcher's thread, where Python raises no interrupt
 	parse = getattr(dis, '_parse_exception_table', None)
