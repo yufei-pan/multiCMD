@@ -1184,13 +1184,14 @@ def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_sto
 	assert under > 20 and at > 20
 
 
-def test_the_stop_handler_of_each_waiting_call_holds_one_call():
-	# the form since 1.78: a waiting call reads its arguments, then the try of its stop handler holds one statement, the return of
-	# one call that does the rest ( the waits, the reads, the answer, the report, the loops ), and the handler raises on. 1.75 to
-	# 1.77 each fixed a read left outside a handler, and 1.77's pool kept its loops under its try, where from Python 3.12 an
-	# interrupt can find a way past the handler: a statement added under such a try brings that back
-	handlers = _interrupt_handlers(_WAITING_CALLS)
-	assert sorted(name for name, _ in handlers) == sorted(_WAITING_CALLS)
+def test_the_stop_handler_of_each_waiting_call_and_of_the_exit_hook_holds_one_call():
+	# the form since 1.78: a waiting call ( and the exit hook ) reads its arguments, then the try of its stop handler holds one
+	# statement, the return of one call that does the rest ( the waits, the reads, the answer, the report, the loops ), and the
+	# handler raises on. 1.75 to 1.77 each fixed a read left outside a handler, and 1.77's pool kept its loops under its try,
+	# where from Python 3.12 an interrupt can find a way past the handler: a statement added under such a try brings that back
+	names = _WAITING_CALLS + ('_kill_running_at_exit',)
+	handlers = _interrupt_handlers(names)
+	assert sorted(name for name, _ in handlers) == sorted(names)
 	for (name, _), tries in handlers.items():
 		assert len(tries) == 1, name
 		(node, _, _), = tries

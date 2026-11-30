@@ -1955,9 +1955,28 @@ def _kill_running_at_exit():
 	_execute ). A start that passed that check just before is counted in _starting from before the check until its
 	command is registered ( or it fails ): the hook waits for those, up to _EXIT_START_WAIT, so that its look at the
 	registry sees their commands, and looks at the registry again after each kill, until nothing new is in it.
+	An interrupt in the hook ( a Ctrl-C pressed again while it waits for a command to end ) sends SIGKILL ( on Windows
+	kill() ) at once to every command still registered, and is raised on.
 	'''
 	global _exiting
 	_exiting = True
+	# the stop handler's try holds one call, as in AsyncExecutor.wait()
+	try:
+		return _kill_registered()
+	except BaseException:
+		# nothing stops the commands after the hook: what is still registered is killed now, with no more waiting
+		for proc, pgid in _live_procs.copy().items():
+			if _IS_POSIX:
+				_send(proc, pgid, signal.SIGKILL)
+			elif proc.poll() is None:
+				try:
+					proc.kill()
+				except OSError:
+					pass
+		raise
+
+def _kill_registered():
+	'''The exit hook's work, with no stop handler of its own ( internal, see _kill_running_at_exit )'''
 	# ( bounded: a start held up there, a write to a full stdout say, must not hold up the exit )
 	deadline = time.monotonic() + _EXIT_START_WAIT
 	while _starting and time.monotonic() < deadline:
