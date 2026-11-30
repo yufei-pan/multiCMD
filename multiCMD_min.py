@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.75'
+version='1.76'
 __version__=version
-COMMIT_DATE='2026-11-29'
+COMMIT_DATE='2026-11-30'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -260,7 +260,7 @@ class AsyncExecutor:
 		if threads is not...:threads=list(threads);_check_started(threads)
 		try:self._wait_until(deadline,threads)
 		except BaseException:_stop_tasks(self.tasks);self._wait_until(time.monotonic()+5);raise
-		return[thread for thread in self.runningThreads if thread.is_alive()]
+		return[thread for thread in self.runningThreads if thread._started.is_set()]
 	def _wait_until(self,deadline,threads=...):
 		joined=set()
 		while True:
@@ -548,6 +548,14 @@ def _kill_running_at_exit():
 		if not commands:return
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
 atexit.register(_kill_running_at_exit)
+def _forget_the_parents_commands():_live_procs.clear();_draining.clear();_starting.clear()
+if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
+elif hasattr(os,'fork')and hasattr(threading,'_after_fork'):
+	_threading_after_fork=threading._after_fork
+	def _after_fork_36():
+		try:_threading_after_fork()
+		finally:_forget_the_parents_commands()
+	threading._after_fork=_after_fork_36
 def _resolve_pty(pty):
 	global _PTY_WARNED
 	if not pty:return False
@@ -893,13 +901,14 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 	elif with_stdErr:return[task.stdout+task.stderr for task in tasks]
 	else:return[task.stdout for task in tasks]
 def join_threads(threads=...,timeout=None):
-	if threads is...:threads=list(__running_threads.copy())
-	else:threads=list(threads)
-	_check_started(threads)
+	if threads is not...:threads=list(threads);_check_started(threads)
 	try:
+		if threads is...:threads=list(__running_threads.copy())
 		for thread in threads:_join(thread,timeout)
-	except BaseException:ours=[thread for thread in threads if isinstance(thread,_Thread)and thread.task is not None];_stop_tasks([thread.task for thread in ours]);_join_all(ours,5);raise
-	_reap_done(__running_threads)
+		_reap_done(__running_threads)
+	except BaseException:
+		if threads is...:threads=list(__running_threads.copy())
+		ours=[thread for thread in threads if isinstance(thread,_Thread)and thread.task is not None];_stop_tasks([thread.task for thread in ours]);_join_all(ours,5);raise
 _EXIT_STATUS_HELP='exit status:\n  0      every command succeeded, or --dry-run\n  N      one command: its own exit code ( killed by signal S: 128+S )\n  N      several commands: how many failed, capped at 101\n  2      usage error\n  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP )\n  141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )'
 def _exit_status(tasks):
 	if len(tasks)==1:

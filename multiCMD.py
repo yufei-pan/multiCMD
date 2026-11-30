@@ -30,9 +30,9 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.75'
+version = '1.76'
 __version__ = version
-COMMIT_DATE = '2026-11-29'
+COMMIT_DATE = '2026-11-30'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
