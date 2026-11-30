@@ -3102,8 +3102,8 @@ def join_threads(threads=...,timeout=None):
 		# the caller's error is told before the wait, whose every exception is taken for an interrupt
 		threads = list(threads)
 		_check_started(threads)
-	# from the copy on, a Ctrl-C stops the commands: the copy and the reap are in the try ( only the test above is before it,
-	# which does nothing a Ctrl-C landing before the call would not have left the same )
+	# from the copy on, a Ctrl-C stops the commands: the copy and the reap are in the try. Only the lines above come before it,
+	# and they change nothing: a Ctrl-C there leaves what one landing before the call would
 	try:
 		if threads is ...:
 			# all of them, the finished ones too ( they join at once ): a reap first would leave the running ones unstopped by a
