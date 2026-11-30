@@ -136,7 +136,9 @@ instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` 
 signs in (NOPASSWD for all, an askpass helper, a sign-in with no question) the commands run as plain `sudo`; where it
 fails, as `sudo -n`, so on sudo 1.8.23, 1.9.5 and 1.9.16 pam_faillock counts at most one failed login per call (one `mcmd`
 run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts each command. Off POSIX there is no
-`sudo -v`: the commands run as plain `sudo`.
+`sudo -v`: the commands run as plain `sudo`. Where `sudo -v` signs in but a command needs a password
+(every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
+([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
 Preview what a range expands to without running anything:
 
