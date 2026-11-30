@@ -224,8 +224,8 @@ FORK_PROBE = textwrap.dedent(r"""
 	if how == 'starting':
 		go.set()
 	if how == 'draining':
-		# what the parent's command started is still running, as the child's kill_all() left it: it sent that SIGTERM and
-		# SIGKILL before it ended, so a process it reached is gone ( or a zombie, as nothing here reaps it ) within the wait
+		# what the parent's command started is still running, as the child's kill_all() left it: it sent its signals
+		# before it ended, so a process it reached is gone ( or a zombie, as nothing here reaps it ) within the wait
 		deadline = time.monotonic() + 0.5
 		while True:
 			try:

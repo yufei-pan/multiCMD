@@ -1031,7 +1031,7 @@ class AsyncExecutor:
 		# that tracks its last commands' threads after the list, starts them and ends would leave the answer with neither.
 		# Only a thread that has not started is left out ( it has tracked nothing yet ). One that never will, as an interrupt cut
 		# its start short before the helper thread that makes it existed ( see _Thread.start ) and a second cut its untracking
-		# short, would otherwise be listed for good; one whose helper exists does start, and is listed from then on
+		# short, would otherwise be listed for good
 		return [thread for thread in self.runningThreads if thread._started.is_set()]
 
 	def _wait_until(self, deadline, threads=...):
