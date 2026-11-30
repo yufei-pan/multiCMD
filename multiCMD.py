@@ -1017,10 +1017,10 @@ class AsyncExecutor:
 		if threads is not ...:
 			threads = list(threads)
 			_check_started(threads)
-		# the stop handler's try holds one call, and that call holds the rest ( the wait, the read of the threads and the
-		# answer ), with no loop or read left under the try itself, where from Python 3.12 an interrupt can find a way past
-		# the handler. Only the lines above ( a caller's list copied and checked ) and the return come outside it: a Ctrl-C
-		# there leaves what one landing just before or just after the call would. join() and stop() have the same form
+		# the stop handler's try holds one call, which does the rest ( the wait, the read of the threads, the answer ): nothing
+		# else is under the try, where from Python 3.12 a loop's way back can lie outside the handler. Only the lines above ( a
+		# caller's list copied and checked ) and the return come outside it: a Ctrl-C there leaves what one landing just before
+		# or just after the call would. join(), stop(), join_threads(), the pool and the exit hook have the same form
 		try:
 			return self._wait(timeout, threads)
 		except BaseException:
@@ -3182,8 +3182,7 @@ def join_threads(threads=...,timeout=None):
 def _join_tracked(threads, timeout):
 	'''join_threads() once its arguments are read, with no stop handler of its own ( internal ): the copy, the joins, the reap'''
 	if threads is ...:
-		# all of them, the finished ones too ( they join at once ): a reap first would leave the running ones unstopped by a
-		# Ctrl-C in its joins
+		# every tracked thread, the finished ones too ( they join at once ); the reap after the joins forgets the finished ones
 		threads = list(__running_threads.copy())
 	for thread in threads:
 		_join(thread, timeout)
