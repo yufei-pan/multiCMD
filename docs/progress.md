@@ -11,7 +11,7 @@ State at 2026-11-30: v1.76 is the latest release (1.71 to 1.76 released the same
 ## Open work
 
 ### multiCMD 1.77 (no written plan: the entry of kind "deferred (1.77)" in docs/limitations.md)
-- **`AsyncExecutor.wait()` reads its answer after its `try`** (1.76's final review; 1.75 the same): a Ctrl-C there raises out of `wait()` with the executor's commands left running (forced: 15 of 87 steps on 3.6, 56 of 278 on 3.14). Plan: return the answer from inside the `try`, with a step test like `join_threads()`'s; if this or its review finds another read outside a handler, or another answer built from two reads, a design check of the shape `wait()`, `_wait_until` and `join_threads()` share (read, join, reap, answer). State: not started. From: 1.76's final review, a deferral, not asked.
+- **`AsyncExecutor.wait()` reads its answer after its `try`** (1.76's final review; 1.75 the same): a Ctrl-C there raises out of `wait()` with the executor's commands left running (forced: 15 of 87 steps on 3.6, 56 of 278 on 3.14). Plan: return the answer from inside the `try`, with a step test like `join_threads()`'s; if this or its review finds another read outside a handler, or another answer built from two reads, a design check of the shape `wait()`, `_wait_until` and `join_threads()` share (read, join, reap, answer). State: building (b177mc, 2026-11-30, on feat/177 from main a67350b). From: 1.76's final review, a deferral, not asked.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
