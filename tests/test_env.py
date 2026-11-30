@@ -298,7 +298,7 @@ def test_child_env_survives_other_threads_changing_os_environ():
 def test_empty_extra_env_is_no_extra_env():
 	assert multiCMD._check_env({}, 'extra_env', allow_none=True) is None
 	assert multiCMD._check_env({}, 'env') == {}
-	tasks, _ = multiCMD._build_tasks([['true']], extra_env={})
+	tasks = multiCMD._build_tasks([['true']], extra_env={})
 	assert tasks[0]._extra_env is None
 	assert multiCMD._child_env(tasks[0]) is None
 
@@ -354,7 +354,7 @@ def test_windows_names_are_case_insensitive_and_may_start_with_equals():
 
 def test_an_environment_is_checked_and_copied_once_per_call():
 	env = multiCMD._check_env({'PATH': os.environ['PATH']}, 'env')
-	tasks, _ = multiCMD._build_tasks([['true'], ['true']], env=env, extra_env={'A': None})
+	tasks = multiCMD._build_tasks([['true'], ['true']], env=env, extra_env={'A': None})
 	assert tasks[0]._env is tasks[1]._env
 	assert tasks[0]._extra_env is tasks[1]._extra_env
 	assert tasks[0]._extra_env['A'] is None
@@ -659,7 +659,7 @@ def test_snapshots_are_dropped_whatever_happens_to_the_task(launcher, tmp_path, 
 	assert dry._env is None and dry._extra_env is None
 	failing = run_command(['/no/such/cmd'], quiet=True, extra_env={'A': '1'}, return_object=True)
 	assert failing._extra_env is None and failing._env is None
-	tasks, _ = multiCMD._build_tasks([['true']], env={'PATH': '/bin'}, extra_env={'A': '1'})
+	tasks = multiCMD._build_tasks([['true']], env={'PATH': '/bin'}, extra_env={'A': '1'})
 	tasks[0].stop = True
 	multiCMD.__dict__['__run_command'](tasks[0], threading.Semaphore(1), quiet=True)
 	assert tasks[0]._env is None and tasks[0]._extra_env is None
@@ -936,7 +936,7 @@ def test_an_interpreter_that_cannot_run_is_an_internal_error(launcher, tmp_path,
 # ---- a snapshot can be copied and pickled
 
 def test_a_task_still_holding_its_snapshot_can_be_copied_and_pickled():
-	tasks, _ = multiCMD._build_tasks([['true']], env={'PATH': '/bin'}, extra_env={'A': None, 'B': '1'})
+	tasks = multiCMD._build_tasks([['true']], env={'PATH': '/bin'}, extra_env={'A': None, 'B': '1'})
 	for clone in (copy.deepcopy(tasks[0]), pickle.loads(pickle.dumps(tasks[0])), copy.copy(tasks[0])):
 		assert clone._env == {'PATH': '/bin'} and clone._extra_env == {'A': None, 'B': '1'}
 		with pytest.raises(TypeError):

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.71'
+version='1.72'
 __version__=version
-COMMIT_DATE='2026-11-25'
+COMMIT_DATE='2026-11-28'
 __running_threads=set()
 __finished_threads=collections.deque()
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
@@ -213,9 +213,8 @@ class AsyncExecutor:
 		if env is...:env=self.env
 		if extra_env is...:extra_env=self.extra_env
 		if pass_fds is...:pass_fds=self.pass_fds
-		taskObjects,use_sudo=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds)
-		if not sem:sem=threading.Semaphore(max_threads if max_threads>=1 else max(len(taskObjects),1))
-		if use_sudo and not dry_run:_validate_sudo()
+		unlimited=not sem and max_threads<1;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
+		if not sem:sem=threading.Semaphore(max(len(taskObjects),1)if unlimited else max_threads)
 		concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap();start_dispatcher=False;dispatcher=None
 		try:
 			with self._lock:
@@ -752,16 +751,17 @@ def _shell_template(template):
 		elif char==quote:quote=None
 		out.append(char);i+=1
 	return''.join(out)
-def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_env=None,pass_fds=()):
+def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_env=None,pass_fds=(),dry_run=False):
 	global USE_SUDO;global SUDO_PATH
 	if use_sudo is...:use_sudo=USE_SUDO
 	if use_sudo and not SUDO_PATH:_write_error('sudo not found in PATH, cannot use sudo. ignoring it...');use_sudo=False
 	variables={};formatedCommands=[]
 	for command in commands:formatedCommands.extend(__format_command(command,expand=parse,shell=shell,variables=variables))
-	if use_sudo:sudo=[SUDO_PATH]if _terminal()is None else[SUDO_PATH,'-n'];formatedCommands=[sudo+command for command in formatedCommands]
-	env=_check_env(env,'env',drop_empty=True);extra_env=_check_env(extra_env,'extra_env',allow_none=True);pass_fds=_check_pass_fds(pass_fds);tasks=[Task(command)for command in formatedCommands];at_exit=_exiting and threading.current_thread()is threading.main_thread();unread=[]
+	env=_check_env(env,'env',drop_empty=True);extra_env=_check_env(extra_env,'extra_env',allow_none=True);pass_fds=_check_pass_fds(pass_fds)
+	if use_sudo:sudo=_sudo(dry_run);formatedCommands=[sudo+command for command in formatedCommands]
+	tasks=[Task(command)for command in formatedCommands];at_exit=_exiting and threading.current_thread()is threading.main_thread();unread=[]
 	for task in tasks:task._env=env;task._extra_env=extra_env;task._pass_fds=pass_fds;task._at_exit=at_exit;task._unread=unread
-	return tasks,bool(use_sudo)
+	return tasks
 def _terminal():
 	if not _IS_POSIX:return
 	try:fd=os.open('/dev/tty',os.O_RDWR|os.O_NOCTTY)
@@ -769,11 +769,14 @@ def _terminal():
 	try:return os.tcgetpgrp(fd)==os.getpgrp()
 	except OSError:return False
 	finally:os.close(fd)
-def _validate_sudo():
+def _sudo(dry_run):
+	if not _IS_POSIX:return[SUDO_PATH]
+	where=_terminal();signed_in=dry_run or _validate_sudo(where);return[SUDO_PATH]if where is None and signed_in else[SUDO_PATH,'-n']
+def _validate_sudo(where):
 	try:
-		if _terminal()is False:subprocess.run([SUDO_PATH,'-n','-v'],stderr=subprocess.DEVNULL)
-		else:subprocess.run([SUDO_PATH,'-v'])
-	except OSError as e:_write_error(f"sudo validation failed: {e}")
+		if where is False:return subprocess.run([SUDO_PATH,'-n','-v'],stderr=subprocess.DEVNULL).returncode==0
+		return subprocess.run([SUDO_PATH,'-v']).returncode==0
+	except OSError as e:_write_error(f"sudo validation failed: {e}");return False
 def __format_command(command,expand=False,shell=False,variables=None):
 	if variables is None:variables={}
 	if isinstance(command,str):
@@ -835,11 +838,10 @@ def _run_pool(tasks,decors,sem,timeout,quiet,dry_run,max_threads,use_pty=False):
 	except BaseException:_stop_tasks(tasks);_join_all(workers,5);raise
 def run_command(command,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):return run_commands(commands=[command],timeout=timeout,max_threads=max_threads,quiet=quiet,dry_run=dry_run,with_stdErr=with_stdErr,return_code_only=return_code_only,return_object=return_object,parse=False,wait_for_return=wait_for_return,sem=sem,use_sudo=use_sudo,raise_error=raise_error,prefix=prefix,color=color,pty=pty,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds)[0]
 def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,parse=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):
-	tasks,use_sudo=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds)
-	if max_threads<1:max_threads=len(tasks)
+	unlimited=max_threads<1;tasks=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
+	if unlimited:max_threads=len(tasks)
 	concurrent=len(tasks)>1 and max_threads!=1;use_color=_resolve_color(color,concurrent);width=len(str(len(tasks)));decors=[_decor(index,width,prefix and concurrent,use_color)for index in range(1,len(tasks)+1)];use_pty=_resolve_pty(pty)
 	if not sem:sem=threading.Semaphore(max_threads)
-	if use_sudo and not dry_run:_validate_sudo()
 	if dry_run:
 		for task in tasks:
 			if not quiet and not task._unread:
@@ -972,7 +974,7 @@ def _flush_stderr():
 class _Parser(argparse.ArgumentParser):
 	def error(self,message):_write_error(self.format_usage()+f"{self.prog}: error: {message}");sys.exit(2)
 def _run_cli():
-	parser=_Parser(description='Run multiple commands in parallel',epilog=_EXIT_STATUS_HELP,formatter_class=argparse.RawDescriptionHelpFormatter);parser.add_argument('commands',metavar='command',type=str,nargs='*',help='commands to run ( with -a: templates, {} is replaced by each input line )');parser.add_argument('-p','--parse',action='store_true',help='Parse ranged input and expand them into multiple commands');parser.add_argument('-t','--timeout',metavar='SECONDS',type=float,default=0,help='kill a command after SECONDS with no output at all ( 0 = never, the default )');parser.add_argument('-m','--max_threads',metavar='max_threads',type=int,default=1,help='maximum number of commands to run at once ( 0 = all )');parser.add_argument('--sudo',action='store_true',help='use sudo for commands ( sudo -v asks first; on a terminal they run as sudo -n )');parser.add_argument('-q','--quiet',action='store_true',help='quiet mode: hide command output ( the summary still shows )');parser.add_argument('-n','--dry-run',action='store_true',help='print each command, quoted, instead of running it');parser.add_argument('--shell',action='store_true',help='run each command through /bin/sh -c ( pipes, ;, > and globs work )');parser.add_argument('-e','--env',metavar='NAME=VALUE',action='append',help='set NAME to VALUE in the environment of every command ( repeatable ); NAME alone removes it');parser.add_argument('-f','--file',metavar='FILE',action='append',help='read commands from FILE, one per line ( - for stdin; blank lines and # comments are skipped )');parser.add_argument('-a','--arg-file',metavar='FILE',action='append',help='run each command template once per line of FILE, with {} replaced by the line ( - for stdin )');summary=parser.add_mutually_exclusive_group();summary.add_argument('--summary',dest='summary',action='store_const',const='all',help='list every command in the end-of-run summary ( default: only failed ones )');summary.add_argument('--no-summary',dest='summary',action='store_const',const='none',help='do not print the end-of-run summary');parser.add_argument('--no-prefix',action='store_true',help='do not prefix output lines with [#] when commands run at once');parser.add_argument('--no-color',action='store_true',help='do not color output lines per command');pty_mode=parser.add_mutually_exclusive_group();pty_mode.add_argument('--pty',dest='pty',action='store_true',help='give commands a pseudo-terminal so they print live ( default when stdout is a terminal )');pty_mode.add_argument('--no-pty',dest='pty',action='store_false',help='give commands plain pipes');parser.set_defaults(summary='failed',pty=None);parser.add_argument('-V','--version',action='version',version=f"%(prog)s {version} @ {COMMIT_DATE} by pan@zopyr.us");args=parser.parse_args()
+	parser=_Parser(description='Run multiple commands in parallel',epilog=_EXIT_STATUS_HELP,formatter_class=argparse.RawDescriptionHelpFormatter);parser.add_argument('commands',metavar='command',type=str,nargs='*',help='commands to run ( with -a: templates, {} is replaced by each input line )');parser.add_argument('-p','--parse',action='store_true',help='Parse ranged input and expand them into multiple commands');parser.add_argument('-t','--timeout',metavar='SECONDS',type=float,default=0,help='kill a command after SECONDS with no output at all ( 0 = never, the default )');parser.add_argument('-m','--max_threads',metavar='max_threads',type=int,default=1,help='maximum number of commands to run at once ( 0 = all )');parser.add_argument('--sudo',action='store_true',help='use sudo for commands ( sudo -v asks first; they run as sudo -n on a terminal, or where sudo -v failed )');parser.add_argument('-q','--quiet',action='store_true',help='quiet mode: hide command output ( the summary still shows )');parser.add_argument('-n','--dry-run',action='store_true',help='print each command, quoted, instead of running it');parser.add_argument('--shell',action='store_true',help='run each command through /bin/sh -c ( pipes, ;, > and globs work )');parser.add_argument('-e','--env',metavar='NAME=VALUE',action='append',help='set NAME to VALUE in the environment of every command ( repeatable ); NAME alone removes it');parser.add_argument('-f','--file',metavar='FILE',action='append',help='read commands from FILE, one per line ( - for stdin; blank lines and # comments are skipped )');parser.add_argument('-a','--arg-file',metavar='FILE',action='append',help='run each command template once per line of FILE, with {} replaced by the line ( - for stdin )');summary=parser.add_mutually_exclusive_group();summary.add_argument('--summary',dest='summary',action='store_const',const='all',help='list every command in the end-of-run summary ( default: only failed ones )');summary.add_argument('--no-summary',dest='summary',action='store_const',const='none',help='do not print the end-of-run summary');parser.add_argument('--no-prefix',action='store_true',help='do not prefix output lines with [#] when commands run at once');parser.add_argument('--no-color',action='store_true',help='do not color output lines per command');pty_mode=parser.add_mutually_exclusive_group();pty_mode.add_argument('--pty',dest='pty',action='store_true',help='give commands a pseudo-terminal so they print live ( default when stdout is a terminal )');pty_mode.add_argument('--no-pty',dest='pty',action='store_false',help='give commands plain pipes');parser.set_defaults(summary='failed',pty=None);parser.add_argument('-V','--version',action='version',version=f"%(prog)s {version} @ {COMMIT_DATE} by pan@zopyr.us");args=parser.parse_args()
 	if not args.commands and not args.file:parser.error('no commands given')
 	if args.arg_file and not args.commands:parser.error('-a/--arg-file needs at least one command template')
 	if'-'in(args.file or[])and'-'in(args.arg_file or[]):parser.error('-f - and -a - cannot both read stdin')

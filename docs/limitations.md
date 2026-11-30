@@ -377,13 +377,24 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-11-23, chief's decision (C207), not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
 
-### With no terminal, a password sudo counts each refused command as a failed login
-- Kind: deferred (1.72)
-- What the operator sees: a run with `use_sudo` (or `mcmd --sudo`) and no terminal (cron, `ssh` without `-t`, mssh), for a user whose sudo wants a password and remembers nothing: `sudo -v` and every command fail at once ("a terminal is required to read the password", on sudo 1.8.23 "no tty present and no askpass program specified"), and where pam_faillock is on, each counts as a failed login: one call of three commands locks the account at `deny=3` (measured on sudo 1.9.16 and 1.8.23: 3 and 4 records). The same in 1.70 and 1.71.
-- Why: found measuring 1.71, which keeps plain sudo with no terminal: `sudo -n` there would refuse a sudo that signs in with no question (an ssh agent, Kerberos) or asks an askpass helper.
-- Plan (1.72): with no terminal let `sudo -v`'s exit decide: when it fails, run the commands as `sudo -n` (one counted failure per call, and a NOPASSWD rule still runs); when it succeeds, plain sudo as now. Measure with an askpass helper, NOPASSWD for some commands only (`sudo -v` wants a password there by default), and `timestamp_timeout=0`. On sudo 1.9.9 `sudo -n` is counted too: measure there.
-- Revisit when: 1.72.
-- Noted: 2026-11-25, the 1.71 build (a deferral, not asked).
+### AsyncExecutor(max_threads=0) starts nothing, and a per-call max_threads is ignored while the executor's semaphore is used
+- Kind: deferred (1.73)
+- What the operator sees: `AsyncExecutor(max_threads=0)` makes a semaphore of 0, so no command ever starts: `run_command()`
+  returns a Task whose `returncode` stays None, `join()` never returns, and nothing is reported (the module-level
+  `run_commands(max_threads=0)` and `mcmd -m 0` mean "all at once", and a call with `sem=None` takes 0 the same way). A
+  negative value raises `ValueError` from `threading.Semaphore`. Separately, `run_commands(..., max_threads=N)` on an executor
+  uses the executor's own semaphore and ignores N: `AsyncExecutor(max_threads=1).run_commands([sleep 1] * 3, max_threads=0)`
+  takes 3.0 s, and `AsyncExecutor(max_threads=3).run_commands([sleep 1] * 3, max_threads=1)` takes 1.0 s; with `sem=None` the
+  call's value is used. The same in 1.70 and 1.71 (run in Docker). No cas tool builds an executor with 0 or passes a
+  per-call `max_threads` to one. 1.72's docstring and code comment now say what the code does.
+- Why: found by the 1.72 re-read. Both are old and unrelated to sudo; changing what 0 means in the constructor, or what a
+  per-call value means next to the executor's semaphore, is an API change, and 1.72 is a sudo release.
+- Plan (1.73): in `AsyncExecutor.__init__` make the semaphore `threading.Semaphore(max_threads) if max_threads >= 1 else None`,
+  so 0 (and a negative value) means all at once, as `run_commands()` takes it, with a test on `AsyncExecutor(max_threads=0)`
+  that three commands waiting for each other all finish, and a lessons entry for the changed meaning. Then decide whether a
+  per-call `max_threads` should size a semaphore of its own for that call when the executor has one.
+- Revisit when: 1.73.
+- Noted: 2026-11-28, the 1.72 re-read (a deferral, not asked).
 
 ### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
 - Kind: known limitation
@@ -405,14 +416,16 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### On sudo 1.9.9, a password sudo's refused commands count as failed logins
 - Kind: known limitation
 - What the operator sees: sudo 1.9.9 (Ubuntu 22.04) runs PAM for `sudo -n` (1.9.10 made that an option, off by
-  default). With `--sudo` / `use_sudo` on a terminal there, each command sudo would ask a password for fails
-  after about 2 s, and where pam_faillock is on it counts as a failed login: `mcmd --sudo a b c &` with nothing
-  remembered leaves 3 records and locks the account at `deny=3` (1.70: the hang, 1 record). A sudo that signs in
-  with no question is not refused there.
-- Why: it is what `sudo -n` does on that version; plain sudo is the hang, and `sudo -S` is counted on every
-  version.
+  default). With `--sudo` / `use_sudo` there, each command a password sudo refuses counts as a failed login
+  where pam_faillock is on: on a terminal it fails after about 2 s (`mcmd --sudo a b c &` with nothing
+  remembered leaves 3 records and locks the account at `deny=3`; 1.70: the hang, 1 record), and with no terminal
+  one a command, as in 1.70 and 1.71 (3 for 3), where other sudo versions count one a run since 1.72. A sudo
+  that signs in with no question is not refused there.
+- Why: it is what `sudo -n` does on that version; plain sudo is the hang on a terminal, and `sudo -S` is counted
+  on every version.
 - Revisit when: someone hits it.
-- Approved: chief's decision, 2026-11-30 (C312), not the user's words: a known limitation.
+- Approved: chief's decision, 2026-11-30 (C312), not the user's words: one known limitation for sudo 1.9.9, on a
+  terminal or not.
 
 ### A sudo of your own inside a command stops, or under `mcmd` repeats its prompt, until a Ctrl-C
 - Kind: known limitation
@@ -423,3 +436,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   fix would be a workaround for one program.
 - Revisit when: an operator needs a command's own sudo to work under multiCMD.
 - Approved: chief's decision, 2026-11-30 (C314), not the user's words: a known limitation.
+
+### Where `sudo -v` needs no password but a command does, each refused command counts as a failed login
+- Kind: known limitation
+- What the operator sees: with no terminal (cron, ssh, mssh), a user whose sudo rules are all NOPASSWD running
+  `--sudo` with a command outside them, or a setup with `verifypw=any` or `never` beside a NOPASSWD rule: `sudo
+  -v` signs in, so the commands run as plain sudo, and each one sudo refuses counts one failed login with
+  pam_faillock, as in 1.70 and 1.71 (on sudo 1.8.23 and 1.9.5 a later command that runs clears the count).
+- Why: only the command itself can show that it wants a password, and `sudo -n` for every command would refuse a
+  sudo that signs in with no question, which works there.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C313), not the user's words: a known limitation.

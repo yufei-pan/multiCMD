@@ -80,7 +80,7 @@ def test_ctrl_c_in_a_pool_waits_for_a_command_slow_to_die(monkeypatch):
 	real = multiCMD._build_tasks
 	def build(*args, **kwargs):
 		built = real(*args, **kwargs)
-		tasks.extend(built[0])
+		tasks.extend(built)
 		return built
 	monkeypatch.setattr(multiCMD, '_build_tasks', build)
 	start = time.monotonic()
@@ -104,7 +104,7 @@ def test_a_finished_pool_task_does_not_report_its_worker(monkeypatch):
 	real_build = multiCMD._build_tasks
 	def build(*args, **kwargs):
 		built = real_build(*args, **kwargs)
-		first.append(built[0][0])
+		first.append(built[0])
 		return built
 	monkeypatch.setattr(multiCMD, '__run_command', run)
 	monkeypatch.setattr(multiCMD, '_build_tasks', build)
@@ -155,7 +155,7 @@ def _record_tasks(monkeypatch):
 	real = multiCMD._build_tasks
 	def build(*args, **kwargs):
 		built = real(*args, **kwargs)
-		tasks.extend(built[0])
+		tasks.extend(built)
 		return built
 	monkeypatch.setattr(multiCMD, '_build_tasks', build)
 	return tasks

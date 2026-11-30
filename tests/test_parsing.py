@@ -10,7 +10,7 @@ def test_string_commands_follow_shell_quoting():
 
 
 def test_simple_strings_split_as_before():
-	tasks, _ = multiCMD._build_tasks(['lsblk -b -n -p -o NAME,SIZE -P', 'ping -c 1 host1'])
+	tasks = multiCMD._build_tasks(['lsblk -b -n -p -o NAME,SIZE -P', 'ping -c 1 host1'])
 	assert [task.command for task in tasks] == [
 		['lsblk', '-b', '-n', '-p', '-o', 'NAME,SIZE', '-P'],
 		['ping', '-c', '1', 'host1'],
@@ -36,8 +36,8 @@ def test_shell_mode_with_sudo_wraps_the_shell(monkeypatch):
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
 	# ( no terminal: with one the prefix is sudo -n, see test_sudo.py )
 	monkeypatch.setattr(multiCMD, '_terminal', lambda: None)
-	tasks, used = multiCMD._build_tasks(['echo hi'], use_sudo=True, shell=True)
-	assert used is True
+	monkeypatch.setattr(multiCMD, '_validate_sudo', lambda where: True)
+	tasks = multiCMD._build_tasks(['echo hi'], use_sudo=True, shell=True)
 	assert tasks[0].command == ['/usr/bin/sudo', '/bin/sh', '-c', 'echo hi']
 
 

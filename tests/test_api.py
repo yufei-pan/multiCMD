@@ -18,11 +18,16 @@ def test_dry_run_skips_sudo_validation(monkeypatch, capsys):
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
 	# ( no terminal: with one the prefix is sudo -n, see test_sudo.py )
 	monkeypatch.setattr(multiCMD, '_terminal', lambda: None)
-	def fail():
+	def fail(where):
 		raise AssertionError('sudo -v must not run in a dry run')
 	monkeypatch.setattr(multiCMD, '_validate_sudo', fail)
+	# ( with no terminal it shows what runs where sudo -v signs in )
 	run_commands([['id']], dry_run=True, use_sudo=True)
 	assert capsys.readouterr().out == '/usr/bin/sudo id\n'
+	multiCMD.USE_SUDO = True
+	executor = multiCMD.AsyncExecutor(dry_run=True)
+	assert [task.command for task in executor.run_commands([['id']])] == [['/usr/bin/sudo', 'id']]
+	assert executor.wait(10) == []
 
 
 def test_dry_run_tasks_are_not_failures():

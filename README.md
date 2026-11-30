@@ -64,8 +64,8 @@ options:
                         = never, the default )
   -m, --max_threads max_threads
                         maximum number of commands to run at once ( 0 = all )
-  --sudo                use sudo for commands ( sudo -v asks first; on a
-                        terminal they run as sudo -n )
+  --sudo                use sudo for commands ( sudo -v asks first; they run
+                        as sudo -n on a terminal, or where sudo -v failed )
   -q, --quiet           quiet mode: hide command output ( the summary still
                         shows )
   -n, --dry-run         print each command, quoted, instead of running it
@@ -132,7 +132,13 @@ mcmd --sudo "systemctl restart myservice"
 `sudo -v` asks for the password first, on the terminal, when `mcmd` runs in its foreground. Each command then runs as
 `sudo -n` wherever there is a terminal, so one that sudo would still ask a password for (`timestamp_timeout=0`, a
 remembered password that ran out mid-run, a run in the background) fails at once with `sudo: a password is required`
-instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) it runs as plain `sudo`.
+instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) `sudo -v` decides: where it
+signs in (NOPASSWD for all, an askpass helper, a sign-in with no question) the commands run as plain `sudo`; where it
+fails, as `sudo -n`, so on sudo 1.8.23, 1.9.5 and 1.9.16 pam_faillock counts at most one failed login per call (one `mcmd`
+run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts each command. Off POSIX there is no
+`sudo -v`: the commands run as plain `sudo`. Where `sudo -v` signs in but a command needs a password
+(every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
+([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
 Preview what a range expands to without running anything:
 
@@ -398,9 +404,10 @@ multiCMD.run_command(["systemctl", "restart", "nginx"])
 multiCMD.run_command(["id"], use_sudo=True)
 ```
 
-If `sudo` is not on `PATH`, or you are already root, the request is ignored with
-a warning instead of failing. On a terminal the commands run as `sudo -n`, after a `sudo -v` that asks for the password
-in the terminal's foreground (as for `mcmd --sudo` above).
+If `sudo` is not on `PATH`, the request is ignored with a warning instead of failing. As root, `set_sudo(True)` (and so
+`mcmd --sudo`) is ignored silently, but `use_sudo=True` on a call still runs `sudo`. On a terminal the commands run as
+`sudo -n`, after a `sudo -v` that asks for the password in the terminal's foreground; with no terminal `sudo -v` decides
+between plain `sudo` and `sudo -n` (as for `mcmd --sudo` above).
 
 ## Timeout semantics
 
@@ -543,6 +550,25 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 ```
 
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
+`scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
+prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.72 from 1.71
+
+- Nothing needs doing. Runs on a terminal, and runs whose `sudo -v` signs in (NOPASSWD for all, an askpass helper, a
+  sign-in with no question), are unchanged.
+- Fix: with no terminal (cron, `ssh` without `-t`, mssh), where `sudo -v` fails (a password sudo with nothing remembered),
+  each command runs as `sudo -n`, so pam_faillock counts one failed login per call, `sudo -v`'s. 1.71 counted each command
+  too: a call of three commands locked the account at `deny=3` (4 records on sudo 1.8.23, 3 on 1.9.5 and 1.9.16). A
+  NOPASSWD rule for some commands still runs them. On sudo 1.9.9 (Ubuntu 22.04), which runs PAM for `sudo -n`, each still
+  counts.
+- Changed: there `Task.command` and the summary show `sudo -n`, and a refused command says `sudo: a password is required`
+  (1.71: `a terminal is required to read the password ...`; on sudo 1.8.23 `no tty present and no askpass program
+  specified`). `--dry-run` with no terminal shows plain `sudo`: `sudo -v` does not run in a dry run.
+- Changed, Windows (off POSIX): no `sudo -v` runs; the commands stay plain `sudo` (1.70 and 1.71 ran a `sudo -v` there and
+  ignored its exit).
+- Known, planned for 1.73 ([docs/limitations.md](docs/limitations.md)): `AsyncExecutor(max_threads=0)` starts no command,
+  and a per-call `max_threads` is ignored while the executor's own semaphore is used (as in 1.70 and 1.71).
 
 ## Upgrading to 1.71 from 1.70
 

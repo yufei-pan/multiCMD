@@ -49,48 +49,141 @@ def test_use_sudo_none_path_does_not_crash():
 
 
 # 1.71: on a terminal a command's sudo runs as sudo -n ( it is never in the terminal's foreground ), and sudo -v asks only
-# in the foreground; with no terminal both run as before. None / True / False: _terminal()'s answers
+# in the foreground. 1.72: with no terminal sudo -v decides: plain sudo where it signed in, sudo -n where it failed ( so
+# on sudo 1.8.23, 1.9.5 and 1.9.16 pam_faillock counts one failed login per call, not one per command; 1.9.9 runs PAM for
+# sudo -n too, and counts each ). None / True / False: _terminal()'s answers
 
-@pytest.mark.parametrize('where, prefix', [(None, ['/usr/bin/sudo']), (True, ['/usr/bin/sudo', '-n']),
-	(False, ['/usr/bin/sudo', '-n'])])
-def test_sudo_prefix_is_sudo_n_wherever_there_is_a_terminal(monkeypatch, where, prefix):
+@pytest.mark.parametrize('where, signed_in, prefix', [(None, True, ['/usr/bin/sudo']), (None, False, ['/usr/bin/sudo', '-n']),
+	(True, True, ['/usr/bin/sudo', '-n']), (True, False, ['/usr/bin/sudo', '-n']),
+	(False, True, ['/usr/bin/sudo', '-n']), (False, False, ['/usr/bin/sudo', '-n'])])
+def test_sudo_prefix_is_sudo_n_on_a_terminal_or_once_sudo_v_failed(monkeypatch, where, signed_in, prefix):
+	asked = []
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
 	monkeypatch.setattr(multiCMD, '_terminal', lambda: where)
-	tasks, used = multiCMD._build_tasks([['id', '-u'], 'echo hi'], use_sudo=True)
-	assert used is True
+	monkeypatch.setattr(multiCMD, '_validate_sudo', lambda where: asked.append(where) or signed_in)
+	tasks = multiCMD._build_tasks([['id', '-u'], 'echo hi'], use_sudo=True)
 	assert [task.command for task in tasks] == [prefix + ['id', '-u'], prefix + ['echo', 'hi']]
+	# sudo -v ran once, told where it runs
+	assert asked == [where]
 	# shell mode wraps the shell, and set_sudo's global takes the same prefix
-	tasks, _ = multiCMD._build_tasks(['echo hi'], use_sudo=True, shell=True)
+	tasks = multiCMD._build_tasks(['echo hi'], use_sudo=True, shell=True)
 	assert tasks[0].command == prefix + ['/bin/sh', '-c', 'echo hi']
 	multiCMD.USE_SUDO = True
-	tasks, _ = multiCMD._build_tasks(['id'])
+	tasks = multiCMD._build_tasks(['id'])
 	assert tasks[0].command == prefix + ['id']
+	assert asked == [where] * 3
+
+
+def test_one_answer_of_the_terminal_decides_both_sudo_v_and_the_prefix(monkeypatch):
+	# the terminal is asked once per call: were sudo -v told "none" ( so it may sign in for plain sudo ) and the prefix
+	# decided on a second answer, the two could disagree
+	answers = [None, True]
+	asked = []
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	monkeypatch.setattr(multiCMD, '_terminal', lambda: answers.pop(0))
+	monkeypatch.setattr(multiCMD, '_validate_sudo', lambda where: asked.append(where) or True)
+	tasks = multiCMD._build_tasks([['id']], use_sudo=True)
+	assert (asked, tasks[0].command, answers) == ([None], ['/usr/bin/sudo', 'id'], [True])
+
+
+def test_sudo_v_runs_once_the_arguments_are_checked(monkeypatch):
+	# a call refused for its command, env, extra_env, pass_fds or max_threads runs nothing, sudo -v included ( on a terminal
+	# it would ask for a password first )
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	monkeypatch.setattr(multiCMD, '_terminal', lambda: None)
+	def fail(where):
+		raise AssertionError('sudo -v ran for a call that is refused')
+	monkeypatch.setattr(multiCMD, '_validate_sudo', fail)
+	with pytest.raises(ValueError):
+		multiCMD.run_commands([['id']], use_sudo=True, extra_env={'': '1'})
+	with pytest.raises(ValueError):
+		multiCMD.run_commands([['id']], use_sudo=True, env={'A=B': '1'}, quiet=True)
+	multiCMD.USE_SUDO = True
+	with pytest.raises(ValueError, match='cannot parse command'):
+		multiCMD.run_commands(["echo 'oops"], use_sudo=True, quiet=True)
+	with pytest.raises(ValueError):
+		multiCMD.AsyncExecutor().run_commands([['id']], pass_fds=(-1,))
+	# a max_threads that cannot be compared with a number ( None, a string ) raises before it too, as in 1.71 ( the
+	# executor reads it only to make a semaphore, so only for a call that brings none: sem=None )
+	for max_threads in (None, '2'):
+		with pytest.raises(TypeError):
+			multiCMD.run_commands([['id']], use_sudo=True, max_threads=max_threads, quiet=True)
+		with pytest.raises(TypeError):
+			multiCMD.AsyncExecutor().run_commands([['id']], max_threads=max_threads, sem=None, quiet=True)
+
+
+@pytest.mark.parametrize('signed_in', [True, False])
+def test_off_posix_sudo_stays_plain_and_runs_no_sudo_v(monkeypatch, signed_in):
+	# Windows' own sudo takes neither -v nor -n ( 1.70 and 1.71 ran plain sudo there ): no sudo -v, whatever it would answer
+	monkeypatch.setattr(multiCMD, '_IS_POSIX', False)
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', 'C:/sudo.exe')
+	asked = []
+	monkeypatch.setattr(multiCMD, '_validate_sudo', lambda where: asked.append(where) or signed_in)
+	assert multiCMD._build_tasks([['id']], use_sudo=True)[0].command == ['C:/sudo.exe', 'id']
+	assert multiCMD._build_tasks([['id']], use_sudo=True, dry_run=True)[0].command == ['C:/sudo.exe', 'id']
+	assert asked == []
 
 
 def test_no_sudo_asks_nothing_of_the_terminal(monkeypatch):
 	def fail():
 		raise AssertionError('the terminal is looked at only for sudo')
 	monkeypatch.setattr(multiCMD, '_terminal', fail)
-	tasks, used = multiCMD._build_tasks(['id'])
-	assert used is False and tasks[0].command == ['id']
+	tasks = multiCMD._build_tasks(['id'])
+	assert tasks[0].command == ['id']
 
 
 # the background one writes its refusal nowhere ( stderr to /dev/null ): to the terminal, under `stty tostop`, it stops the
-# process group; the others keep sudo's own stderr, which is what an operator reads of a failed sign-in
+# process group; the others keep sudo's own stderr, which is what an operator reads of a failed sign-in. It answers
+# whether sudo -v signed in, by its exit
 @pytest.mark.parametrize('where, argv, kwargs', [(None, ['/usr/bin/sudo', '-v'], {}), (True, ['/usr/bin/sudo', '-v'], {}),
 	(False, ['/usr/bin/sudo', '-n', '-v'], {'stderr': subprocess.DEVNULL})])
-def test_sudo_v_asks_only_in_the_terminals_foreground(monkeypatch, where, argv, kwargs):
+@pytest.mark.parametrize('returncode, signed_in', [(0, True), (1, False)])
+def test_sudo_v_asks_only_in_the_terminals_foreground(monkeypatch, where, argv, kwargs, returncode, signed_in):
 	calls = []
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
-	monkeypatch.setattr(multiCMD, '_terminal', lambda: where)
-	monkeypatch.setattr(multiCMD.subprocess, 'run', lambda *args, **kwargs: calls.append((args, kwargs)))
-	multiCMD._validate_sudo()
+	def run(*args, **kwargs):
+		calls.append((args, kwargs))
+		return subprocess.CompletedProcess(args[0], returncode)
+	monkeypatch.setattr(multiCMD.subprocess, 'run', run)
+	assert multiCMD._validate_sudo(where) is signed_in
 	assert calls == [((argv,), kwargs)]
 
 
-def test_dry_run_shows_sudo_n_on_a_terminal(monkeypatch, capsys):
+def test_sudo_v_that_cannot_start_has_not_signed_in(monkeypatch, capsys):
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/no/such/sudo')
+	assert multiCMD._validate_sudo(None) is False
+	assert 'sudo validation failed' in capsys.readouterr().err
+
+
+# with no terminal ( cron, ssh without -t ), through the library, with a stand-in sudo that logs its arguments: where its
+# sudo -v fails, each command runs as sudo -n; where it signs in, as plain sudo
+_NO_TERMINAL_PROBE = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+multiCMD.SUDO_PATH = sys.argv[2]
+tasks = multiCMD.run_commands([['id', '-u'], ['true']], quiet=True, use_sudo=True, return_object=True)
+print(multiCMD._terminal(), [task.returncode for task in tasks])
+'''
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='a controlling terminal is POSIX only')
+@pytest.mark.parametrize('validates, expected', [(0, ['-v', 'id -u', 'true']), (1, ['-v', '-n id -u', '-n true'])])
+def test_with_no_terminal_sudo_v_decides_the_prefix(tmp_path, validates, expected):
+	log = tmp_path / 'sudo.log'
+	sudo = tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\necho "$*" >> %s\n[ "$1" = -v ] && exit %d\nexit 0\n' % (log, validates))
+	sudo.chmod(0o755)
+	proc = subprocess.run([sys.executable, '-c', _NO_TERMINAL_PROBE, str(PACKAGE_ROOT), str(sudo)], stdin=subprocess.DEVNULL,
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, universal_newlines=True, timeout=60)
+	assert (proc.stdout, proc.stderr) == ('None [0, 0]\n', '')
+	assert log.read_text().splitlines() == expected
+
+
+@pytest.mark.parametrize('where', [True, False], ids=['foreground', 'background'])
+def test_dry_run_shows_sudo_n_on_a_terminal(monkeypatch, capsys, where):
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
-	monkeypatch.setattr(multiCMD, '_terminal', lambda: True)
+	monkeypatch.setattr(multiCMD, '_terminal', lambda: where)
 	multiCMD.run_commands([['id']], dry_run=True, use_sudo=True)
 	assert capsys.readouterr().out == '/usr/bin/sudo -n id\n'
 
