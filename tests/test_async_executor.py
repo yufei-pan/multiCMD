@@ -1,4 +1,5 @@
 import _thread
+import inspect
 import os
 import signal
 import subprocess
@@ -818,10 +819,11 @@ def test_interrupted_reap_leaves_no_dead_thread_behind():
 _BYTECODE_STEPS = sys.version_info >= (3, 11)
 
 
-def _interrupted_at_step(call, at):
+def _interrupted_at_step(call, at, where=None):
 	'''
 	call() with a KeyboardInterrupt raised before the at-th step ( a line; from Python 3.11 a bytecode too ) that multiCMD.py runs
-	under it on this thread: a Ctrl-C at that step, forced
+	under it on this thread: a Ctrl-C at that step, forced. where ( a list ), if given, gets the ( function name, line ) it was
+	raised at
 	@returns:
 		bool: Whether it was raised ( False: the call has fewer steps )
 	'''
@@ -830,6 +832,8 @@ def _interrupted_at_step(call, at):
 		if event in ('line', 'opcode'):
 			count[0] += 1
 			if count[0] == at:
+				if where is not None:
+					where.append((frame.f_code.co_name, frame.f_lineno))
 				raise KeyboardInterrupt
 		return local
 	def trace(frame, event, arg):
@@ -934,16 +938,19 @@ class _ThreadsThatCountTheirReads(dict):
 		return dict.copy(self)
 
 
-def test_a_ctrl_c_at_any_step_of_join_threads_from_its_first_read_of_the_threads_to_its_last_stops_the_running_commands(monkeypatch):
+def test_a_ctrl_c_at_any_step_of_join_threads_from_its_try_or_its_first_read_to_its_last_read_stops_the_running_commands(monkeypatch):
 	# one run per step of join_threads( timeout=0 ), with a finished command and a running one. 1.75 took its copy of the
 	# threads before its try, and reaped after it: a Ctrl-C at a step from the copy to the try, or in the reap's joins, left the
-	# running command running ( a reap first, which reads them too, would leave it running from its read on ). Before the
-	# first read and after the last one join_threads has done nothing, or everything, that a Ctrl-C landing before or after
-	# the call would not have left the same: those steps are counted, not stopped ( the default's test of threads before the
-	# try; on 3.11 the return after it ). Reads, not steps, say where it landed: the steps of a call vary a little in a long run
+	# running command running ( a reap first, which reads them too, would leave it running from its read on ). One that lands
+	# in the try before the copy is made stops them too. Before the try and the first read, and after the last read,
+	# join_threads has done nothing, or everything, that a Ctrl-C landing before or after the call would not have left the
+	# same: those steps are not asserted on ( the default's test of threads; on 3.11 the return after the try ). Reads and
+	# lines, not step numbers, say where it landed: the steps of a call vary a little from run to run in a long session
+	lines, start = inspect.getsourcelines(multiCMD.join_threads)
+	in_try = start + [line.strip() for line in lines].index('try:') + 1
 	def run(at):
-		'''join_threads( timeout=0 ) interrupted at step at: ( whether it was, the reads it took, whether the running command
-		was stopped )'''
+		'''join_threads( timeout=0 ) interrupted at step at: ( whether it was, where, the reads it took, whether the running
+		command was stopped )'''
 		tracked = _ThreadsThatCountTheirReads()
 		monkeypatch.setitem(vars(multiCMD), '__running_threads', tracked)
 		finished, running = run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
@@ -952,22 +959,24 @@ def test_a_ctrl_c_at_any_step_of_join_threads_from_its_first_read_of_the_threads
 			_started(running)
 			# ( not the read run_commands took )
 			tracked.reads = 0
-			interrupted = _interrupted_at_step(lambda: multiCMD.join_threads(timeout=0), at)
-			return interrupted, tracked.reads, running.stop and running.returncode is not None
+			where = []
+			interrupted = _interrupted_at_step(lambda: multiCMD.join_threads(timeout=0), at, where)
+			return interrupted, where, tracked.reads, running.stop and running.returncode is not None
 		finally:
 			running.stop = True
 			multiCMD.join_threads(timeout=10)
 	# the reads of a call no Ctrl-C cuts short
-	interrupted, reads, _ = run(10 ** 9)
+	interrupted, _, reads, _ = run(10 ** 9)
 	assert not interrupted and reads
 	at = 0
 	while True:
 		at += 1
-		interrupted, taken, stopped = run(at)
+		interrupted, where, taken, stopped = run(at)
 		if not interrupted:
 			break
-		if 0 < taken < reads:
-			assert stopped, at
+		(function, line), = where
+		if taken < reads and (taken or function != 'join_threads' or line >= in_try):
+			assert stopped, (at, where, taken)
 	# ( the reads, two joins and the reap: a count that shrinks means the trace no longer reaches them )
 	assert at > 20
 
