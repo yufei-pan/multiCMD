@@ -189,17 +189,26 @@ FORK_PROBE = textwrap.dedent(r"""
 			go.wait(30)
 			return real_spawn(*args, **kwargs)
 		multiCMD._spawn = spawn
-	# the parent's command, which ends 0 a second from now unless it is stopped
-	task = multiCMD.run_command(['sleep', '1'], quiet=True, wait_for_return=False, return_object=True)
-	if how == 'starting':
-		held.wait(10)
-	else:
-		while not task.start_time:
+	if how == 'draining':
+		# the parent's command has exited, and a process it started holds its output open: it is being drained ( _draining ),
+		# which kill_all() reaches too
+		task = multiCMD.run_command(['sh', '-c', 'sleep 30 & echo $!'], quiet=True, wait_for_return=False, return_object=True)
+		deadline = time.monotonic() + 10
+		while not (multiCMD._draining and task.stdout) and time.monotonic() < deadline:
 			time.sleep(0.005)
+		background = int(task.stdout[0])
+	else:
+		# the parent's command, which runs for a second and exits 0 unless it is stopped
+		task = multiCMD.run_command(['sleep', '1'], quiet=True, wait_for_return=False, return_object=True)
+		if how == 'starting':
+			held.wait(10)
+		else:
+			while not task.start_time:
+				time.sleep(0.005)
 	start = time.monotonic()
 	pid = os.fork()
 	if pid == 0:
-		if how == 'kill_all':
+		if how in ('kill_all', 'draining'):
 			multiCMD.kill_all()
 			os._exit(0)
 		if how == 'own':
@@ -214,16 +223,31 @@ FORK_PROBE = textwrap.dedent(r"""
 	took = time.monotonic() - start
 	if how == 'starting':
 		go.set()
+	if how == 'draining':
+		# what the parent's command started is still running, as the child's kill_all() left it: it sent that SIGTERM and
+		# SIGKILL before it ended, so a process it reached is gone ( or a zombie, as nothing here reaps it ) within the wait
+		deadline = time.monotonic() + 0.5
+		while True:
+			try:
+				with open('/proc/%d/stat' % background) as stat:
+					state = stat.read().rsplit(')', 1)[1].split()[0]
+			except OSError:
+				state = 'Z'
+			if state == 'Z' or time.monotonic() > deadline:
+				break
+			time.sleep(0.01)
+		print('background', 'gone' if state == 'Z' else 'running', flush=True)
+		multiCMD.kill_all()
 	multiCMD.join_threads(timeout=10)
 	print('parent', status, round(took, 2), task.returncode, flush=True)
 """)
 
 
-@pytest.mark.parametrize('how', ['exit', 'kill_all', 'own', 'starting'])
+@pytest.mark.parametrize('how', ['exit', 'kill_all', 'own', 'starting', 'draining'])
 def test_a_forked_child_stops_none_of_its_parents_commands(tmp_path, how):
 	# 1.75: the child inherited the registry of running commands, and its exit hook ( or kill_all() ) stopped the parent's
-	# command ( -15 ); a start under way at the fork held the child's exit for the exit hook's wait. Its own commands are
-	# still stopped at its exit
+	# command ( -15 ); a start under way at the fork held the child's exit for the exit hook's wait; its kill_all() stopped
+	# what a command that had exited left running, while it was drained. Its own commands are still stopped at its exit
 	probe = tmp_path / 'probe.py'
 	probe.write_text(FORK_PROBE.format(root=str(PACKAGE_ROOT)))
 	run = subprocess.run([sys.executable, '-W', 'ignore::DeprecationWarning', str(probe), how], stdout=subprocess.PIPE,
@@ -235,6 +259,8 @@ def test_a_forked_child_stops_none_of_its_parents_commands(tmp_path, how):
 	assert float(took) < 5, run.stdout
 	if how == 'own':
 		assert pid_gone(int(lines['own']))
+	if how == 'draining':
+		assert lines['background'] == 'running', run.stdout
 	assert run.stderr == ''
 
 
