@@ -3140,25 +3140,29 @@ def join_threads(threads=...,timeout=None):
 		# the caller's error is told before the wait, whose every exception is taken for an interrupt
 		threads = list(threads)
 		_check_started(threads)
-	# from the try on, a Ctrl-C stops the commands: with no list given, the copy of the running threads and the reap are in it.
-	# Only the lines above come before it ( a caller's list is copied and checked there ), and they change nothing: a Ctrl-C
-	# there leaves what one landing before the call would
+	# the stop handler's try holds one call, which holds the rest ( the copy of the running threads, the joins, the reap ), as in
+	# AsyncExecutor.wait(). Only the lines above and the return come outside it: a Ctrl-C there leaves what one landing just
+	# before or just after the call would
 	try:
-		if threads is ...:
-			# all of them, the finished ones too ( they join at once ): a reap first would leave the running ones unstopped by a
-			# Ctrl-C in its joins
-			threads = list(__running_threads.copy())
-		for thread in threads:
-			_join(thread, timeout)
-		_reap_done(__running_threads)
+		return _join_tracked(threads, timeout)
 	except BaseException:
 		if threads is ...:
-			# ( it landed before the copy was made )
+			# the threads tracked now ( the body's copy is its own )
 			threads = list(__running_threads.copy())
 		ours = [thread for thread in threads if isinstance(thread, _Thread) and thread.task is not None]
 		_stop_tasks([thread.task for thread in ours])
 		_join_all(ours, 5)
 		raise
+
+def _join_tracked(threads, timeout):
+	'''join_threads() once its arguments are read, with no stop handler of its own ( internal ): the copy, the joins, the reap'''
+	if threads is ...:
+		# all of them, the finished ones too ( they join at once ): a reap first would leave the running ones unstopped by a
+		# Ctrl-C in its joins
+		threads = list(__running_threads.copy())
+	for thread in threads:
+		_join(thread, timeout)
+	_reap_done(__running_threads)
 
 _EXIT_STATUS_HELP = '''exit status:
   0      every command succeeded, or --dry-run

@@ -1,7 +1,6 @@
 import _thread
 import ast
 import dis
-import inspect
 import io
 import os
 import signal
@@ -945,7 +944,12 @@ def _step_place(frame, handlers):
 			line = walk.f_lineno or 0
 			under = any(first <= line <= last for _, first, last in handlers.get((code.co_name, code.co_firstlineno), ()))
 		walk = walk.f_back
-	returning = _BYTECODE_STEPS and dis.opname[frame.f_code.co_code[frame.f_lasti]] in _RETURNS
+	returning = False
+	if _BYTECODE_STEPS:
+		code = frame.f_code.co_code
+		name = dis.opname[code[frame.f_lasti]]
+		# ( from Python 3.14 a function that ends returns None by a load of the constant, then RETURN_VALUE )
+		returning = name in _RETURNS or name == 'LOAD_CONST' and dis.opname[code[frame.f_lasti + 2]] in _RETURNS
 	return under, returning, f'{frame.f_code.co_name}:{frame.f_lineno or 0}'
 
 
@@ -1022,60 +1026,6 @@ def test_a_ctrl_c_at_any_step_of_join_threads_leaves_every_finished_thread_to_th
 	assert at > 20
 
 
-class _ThreadsThatCountTheirReads(dict):
-	'''The fire-and-forget threads ( the module's dict ), that count the copies taken of them in reads'''
-	def __init__(self):
-		dict.__init__(self)
-		self.reads = 0
-
-	def copy(self):
-		self.reads += 1
-		return dict.copy(self)
-
-
-def test_a_ctrl_c_at_any_step_of_join_threads_from_its_try_or_its_first_read_to_its_last_read_stops_the_running_commands(monkeypatch):
-	# one run per step of join_threads( timeout=0 ), with a finished command and a running one. 1.75 took its copy of the
-	# threads before its try, and reaped after it: a Ctrl-C at a step from the copy to the try, or in the reap's joins, left the
-	# running command running ( a reap first, which reads them too, would leave it running from its read on ). One that lands
-	# in the try before the copy is made stops them too. Before the try and the first read, and after the last read,
-	# join_threads has done nothing, or everything, that a Ctrl-C landing before or after the call would not have left the
-	# same: those steps are not asserted on ( the default's test of threads; on 3.11 the return after the try ). Reads and
-	# lines, not step numbers, say where it landed: the steps of a call vary a little from run to run in a long session
-	lines, start = inspect.getsourcelines(multiCMD.join_threads)
-	in_try = start + [line.strip() for line in lines].index('try:') + 1
-	def run(at):
-		'''join_threads( timeout=0 ) interrupted at step at: ( whether it was, where, the reads it took, whether the running
-		command was stopped )'''
-		tracked = _ThreadsThatCountTheirReads()
-		monkeypatch.setitem(vars(multiCMD), '__running_threads', tracked)
-		finished, running = run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
-		try:
-			_until(finished.thread.done.is_set)
-			_started(running)
-			# ( not the read run_commands took )
-			tracked.reads = 0
-			where = []
-			interrupted = _interrupted_at_step(lambda: multiCMD.join_threads(timeout=0), at, where)
-			return interrupted, where, tracked.reads, running.stop and running.returncode is not None
-		finally:
-			running.stop = True
-			multiCMD.join_threads(timeout=10)
-	# the reads of a call no Ctrl-C cuts short
-	interrupted, _, reads, _ = run(10 ** 9)
-	assert not interrupted and reads
-	at = 0
-	while True:
-		at += 1
-		interrupted, where, taken, stopped = run(at)
-		if not interrupted:
-			break
-		(function, line), = where
-		if taken < reads and (taken or function != 'join_threads' or line >= in_try):
-			assert stopped, (at, where, taken)
-	# ( the reads, two joins and the reap: a count that shrinks means the trace no longer reaches them )
-	assert at > 20
-
-
 def _quietly(call):
 	'''call() with sys.stdout a throwaway buffer ( join()'s report goes there )'''
 	def quiet():
@@ -1093,6 +1043,21 @@ def _waiting_call(case):
 	For a case of the step test, with its commands started: ( the call, the tasks it waits for that run, how to clean up ). An
 	executor's or the fire-and-forget threads' running command beside one that finished, or two running ones for stop()
 	'''
+	if case.startswith('join_threads'):
+		finished, running = run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
+		def clean_up():
+			running.stop = True
+			multiCMD.join_threads(timeout=10)
+		try:
+			_until(lambda: finished.thread.done.is_set())
+			_started(running)
+		except BaseException:
+			clean_up()
+			raise
+		thread = running.thread
+		if case == 'join_threads()':
+			return lambda: multiCMD.join_threads(timeout=0), [running], clean_up
+		return lambda: multiCMD.join_threads([thread], timeout=0), [running], clean_up
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	second = {'join()': ['false'], 'stop()': ['sleep', '30']}.get(case, ['true'])
 	# the running command first: the dispatcher reaps before each start, so the one that finishes, started last, is still
@@ -1119,12 +1084,13 @@ def _waiting_call(case):
 	return call, running, lambda: ex.stop(timeout=10)
 
 
-@pytest.mark.parametrize('case', ['wait()', 'wait(threads=)', 'join()', 'stop()'])
+@pytest.mark.parametrize('case', ['wait()', 'wait(threads=)', 'join()', 'stop()', 'join_threads()', 'join_threads(threads)'])
 def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_stop_handler_on(monkeypatch, case):
 	# one run per step of the call ( timeout=0 ), with a KeyboardInterrupt forced at that step. From the first step under the stop
 	# handler of a waiting call to the call's return, the interrupt must come out with every command it waits for asked to stop
 	# and ended. 1.77 printed join()'s report after the handler in wait() ( a Ctrl-C there left the commands running ) and
-	# stop() asked its commands one at a time before any handler; 1.76 read wait()'s answer after its handler. Before that first
+	# stop() asked its commands one at a time before any handler; 1.76 read wait()'s answer after its handler, and 1.75
+	# join_threads()'s reap after its own. Before that first
 	# step the call has done nothing that a Ctrl-C landing just before it would not ( a caller's list copied and checked ), and
 	# from Python 3.11 a return is a Ctrl-C landing just after it: neither is asserted on, but no step may leave a part of the
 	# commands asked to stop and the rest not, which a Ctrl-C before or after the call never does. Where a step is, not its
