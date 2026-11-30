@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -1038,11 +1039,24 @@ def _quietly(call):
 	return quiet
 
 
-def _waiting_call(case):
+def _waiting_call(case, made):
 	'''
-	For a case of the step test, with its commands started: ( the call, the tasks it waits for that run, how to clean up ). An
-	executor's or the fire-and-forget threads' running command beside one that finished, or two running ones for stop()
+	For a case of the step test, with its commands started: ( the call, the tasks it waits for that run, how to clean up, the
+	step helper's options ). An executor's or the fire-and-forget threads' running command beside one that finished, two
+	running ones for stop(), or a pool's three commands, two at a time, made by the call into made ( see the test )
 	'''
+	if case == 'pool':
+		del made[:]
+		def clean_up():
+			# ( a pool left running by an interrupt that got past its handler: its workers end once their commands do )
+			for task in made:
+				task.stop = True
+			multiCMD.kill_all()
+			_until(lambda: not any(isinstance(thread, multiCMD._Thread) and thread.is_alive() for thread in threading.enumerate()))
+		# its steps from the pool's first one, and once it polls, its poll's own steps for two polls: the steps up to the first
+		# poll and one way back of the loop, at a CI's cost
+		return (lambda: run_commands([['sleep', '30']] * 3, max_threads=2, quiet=True), made, clean_up,
+			{'start': multiCMD._run_pool.__code__, 'polls': 2})
 	if case.startswith('join_threads'):
 		finished, running = run_commands([['true'], ['sleep', '30']], wait_for_return=False, return_object=True, quiet=True)
 		def clean_up():
@@ -1056,8 +1070,8 @@ def _waiting_call(case):
 			raise
 		thread = running.thread
 		if case == 'join_threads()':
-			return lambda: multiCMD.join_threads(timeout=0), [running], clean_up
-		return lambda: multiCMD.join_threads([thread], timeout=0), [running], clean_up
+			return lambda: multiCMD.join_threads(timeout=0), [running], clean_up, {}
+		return lambda: multiCMD.join_threads([thread], timeout=0), [running], clean_up, {}
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	second = {'join()': ['false'], 'stop()': ['sleep', '30']}.get(case, ['true'])
 	# the running command first: the dispatcher reaps before each start, so the one that finishes, started last, is still
@@ -1081,32 +1095,39 @@ def _waiting_call(case):
 		'join()': _quietly(lambda: ex.join(timeout=0)),
 		'stop()': lambda: ex.stop(timeout=0),
 	}[case]
-	return call, running, lambda: ex.stop(timeout=10)
+	return call, running, lambda: ex.stop(timeout=10), {}
 
 
-@pytest.mark.parametrize('case', ['wait()', 'wait(threads=)', 'join()', 'stop()', 'join_threads()', 'join_threads(threads)'])
+@pytest.mark.parametrize('case', ['wait()', 'wait(threads=)', 'join()', 'stop()', 'join_threads()', 'join_threads(threads)', 'pool'])
 def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_stop_handler_on(monkeypatch, case):
 	# one run per step of the call ( timeout=0 ), with a KeyboardInterrupt forced at that step. From the first step under the stop
 	# handler of a waiting call to the call's return, the interrupt must come out with every command it waits for asked to stop
-	# and ended. 1.77 printed join()'s report after the handler in wait() ( a Ctrl-C there left the commands running ) and
-	# stop() asked its commands one at a time before any handler; 1.76 read wait()'s answer after its handler, and 1.75
-	# join_threads()'s reap after its own. Before that first
-	# step the call has done nothing that a Ctrl-C landing just before it would not ( a caller's list copied and checked ), and
-	# from Python 3.11 a return is a Ctrl-C landing just after it: neither is asserted on, but no step may leave a part of the
-	# commands asked to stop and the rest not, which a Ctrl-C before or after the call never does. Where a step is, not its
-	# number, says what is asserted: the steps of a call vary a little from run to run
+	# and ended. 1.77 printed join()'s report after the handler in wait() ( a Ctrl-C there left the commands running ), stop()
+	# asked its commands one at a time before any handler, and from Python 3.11 its pool let one out of its handler at a step
+	# its exception table leaves out ( the inner try's line as a worker starts; from 3.12 the poll loop's way back, where real
+	# signals land too ); 1.76 read wait()'s answer after its handler. Before that first step the call has done nothing that a
+	# Ctrl-C landing just before it would not ( a caller's list copied and checked ), and from Python 3.11 a return is a Ctrl-C
+	# landing just after it: neither is asserted on, but no step may leave a part of the commands asked to stop and the rest
+	# not, which a Ctrl-C before or after the call never does. Where a step is, not its number, says what is asserted: the steps
+	# of a call vary a little from run to run
 	handlers = _interrupt_handlers(_WAITING_CALLS)
+	# the tasks a pool's call makes ( _build_tasks makes every call's )
+	made = []
+	if case == 'pool':
+		real_build = multiCMD._build_tasks
+		monkeypatch.setattr(multiCMD, '_build_tasks', lambda *args, **kwargs: (lambda tasks: (made.extend(tasks), tasks)[1])(
+			real_build(*args, **kwargs)))
 	def run(at):
 		'''The call interrupted at step at: ( whether it was, ( under, returning, where ), whether a step under a handler came
 		before it, whether all the commands were asked to stop and ended, whether only some were asked )'''
-		call, running, clean_up = _waiting_call(case)
+		call, running, clean_up, options = _waiting_call(case, made)
 		entered = []
 		def each(frame):
 			if not entered and _step_place(frame, handlers)[0]:
 				entered.append(True)
 		try:
 			where = []
-			interrupted = _interrupted_at_step(call, at, where, lambda frame: _step_place(frame, handlers), each)
+			interrupted = _interrupted_at_step(call, at, where, lambda frame: _step_place(frame, handlers), each, **options)
 			asked = [task.stop for task in running]
 			stopped = all(asked) and all(task._finalized or task.start_time is None for task in running)
 			return interrupted, where, bool(entered), stopped, any(asked) and not all(asked)
@@ -1121,6 +1142,8 @@ def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_sto
 			monkeypatch.setattr(multiCMD._display, 'lock', threading.Lock())
 		interrupted, where, entered, stopped, partly = run(at)
 		if not interrupted:
+			# ( the pool waits for good: its steps end with its polls, never with the call )
+			assert (interrupted is None) == (case == 'pool'), (case, at)
 			break
 		(on, returning, place), = where
 		assert not partly, (case, at, place)
@@ -1129,6 +1152,64 @@ def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_sto
 			under += 1
 	# ( a count that shrinks means the trace no longer reaches the call's waits )
 	assert under > 20 and at > 20
+
+
+def test_the_stop_handler_of_each_waiting_call_holds_one_call():
+	# the form since 1.78: a waiting call reads its arguments, then the try of its stop handler holds one statement, the return of
+	# one call that does the rest ( the waits, the reads, the answer, the report, the loops ), and the handler raises on. 1.75 to
+	# 1.77 each fixed a read left outside a handler, and 1.77's pool kept its loops under its try, where from Python 3.12 an
+	# interrupt can find a way past the handler: a statement added under such a try brings that back
+	handlers = _interrupt_handlers(_WAITING_CALLS)
+	assert sorted(name for name, _ in handlers) == sorted(_WAITING_CALLS)
+	for (name, _), tries in handlers.items():
+		assert len(tries) == 1, name
+		(node, _, _), = tries
+		assert len(node.body) == 1 and not node.orelse and not node.finalbody and len(node.handlers) == 1, name
+		statement = node.body[0]
+		assert isinstance(statement, ast.Return) and isinstance(statement.value, ast.Call), name
+		assert not statement.value.keywords and all(isinstance(arg, ast.Name) for arg in statement.value.args), name
+		last = node.handlers[0].body[-1]
+		assert isinstance(last, ast.Raise) and last.exc is None, name
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason='code objects have an exception table from Python 3.11')
+def test_no_way_back_or_call_under_a_stop_handler_lies_outside_its_exception_table():
+	# an interrupt that a signal raises at an instruction of a try's body that no exception table entry covers escapes the
+	# handler. From Python 3.12 a loop's way back directly under a try can lie there ( python/cpython#139622 ): 1.77's pool kept
+	# its poll loop under its try, and real interrupts escaped it on 3.12 and 3.13. Python runs a signal's handler at a loop's
+	# way back and at a call: each of them at a line of the body of a try whose handler catches an interrupt is covered.
+	# _dispatch's try is left out: it runs on the dispatcher's thread, where Python raises no interrupt
+	parse = getattr(dis, '_parse_exception_table', None)
+	if parse is None:
+		# ( a private name, that a Python past 3.14 may not have )
+		assert sys.version_info >= (3, 15), 'dis._parse_exception_table is in Python 3.11 to 3.14'
+		pytest.skip("this Python has no dis._parse_exception_table, which reads a code object's exception table")
+	with open(multiCMD.__file__, 'rb') as f:
+		todo = [compile(f.read(), multiCMD.__file__, 'exec', dont_inherit=True)]
+	codes = {}
+	while todo:
+		code = todo.pop()
+		codes[(code.co_name, code.co_firstlineno)] = code
+		todo.extend(const for const in code.co_consts if isinstance(const, types.CodeType))
+	holes, checked = [], 0
+	for (name, first_line), tries in _interrupt_handlers().items():
+		if name == '_dispatch':
+			continue
+		code = codes[(name, first_line)]
+		entries = parse(code)
+		for node, first, _ in tries:
+			checked += 1
+			for instruction in dis.get_instructions(code):
+				line, op = instruction.positions.lineno, instruction.opname
+				if line is None or not first <= line <= node.body[-1].end_lineno:
+					continue
+				if not ('BACKWARD' in op and 'NO_INTERRUPT' not in op or op.startswith('CALL')):
+					continue
+				if not any(entry.start <= instruction.offset < entry.end for entry in entries):
+					holes.append(f'{name}, the try at line {node.lineno}: {op} at line {line}')
+	# ( the tries were found: the waiting calls', the starts', the exit hook's )
+	assert checked > 10
+	assert not holes, holes
 
 
 class _TrackedThreadsThatLetTheDispatcherFinish(dict):

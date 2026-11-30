@@ -2885,44 +2885,51 @@ def _run_pool(tasks, decors, sem, timeout, quiet, dry_run, max_threads, use_pty=
 			finally:
 				# the worker goes on to other tasks: this one is not alive with it, and keeps no Thread object
 				task.thread = None
-	wanted = min(max_threads, len(tasks))
-	workers = [_Thread(worker) for _ in range(wanted)]
+	workers = [_Thread(worker) for _ in range(min(max_threads, len(tasks)))]
+	# the stop handler's try holds one call, which holds the starts and the waits, as in AsyncExecutor.wait()
 	try:
-		running, error, failed_last = [], None, False
-		for thread in workers:
-			try:
-				thread.start()
-			except Exception as e:
-				if thread._started.is_set():
-					# it runs: what a signal handler raised while the main thread waited for its start ( see _Thread.start )
-					# is an interrupt, not a thread that cannot start
-					raise
-				# one failed start may be passing ( EAGAIN ): the next worker is tried; two in a row end the starts, as
-				# the next would most likely fail the same way
-				error = e
-				if failed_last:
-					break
-				failed_last = True
-			else:
-				running.append(thread)
-				failed_last = False
-		if not running:
-			for task in tasks:
-				_fail_task(task, f'cannot start a thread to run it: {error}', error, quiet)
-			return
-		if error is not None and not quiet:
-			# commands that must run at the same time may then wait on each other for good: say so
-			_write_error(f'multiCMD: started {len(running)} of {wanted} threads: {error}')
-		for thread in running:
-			while not _join(thread, 0.1):
-				# mcmd: the main thread asks the pipe poll here ( a reader that quit while the commands print nothing ); each
-				# worker stops its own command and skips its starts on what the poll or a write found ( _stops )
-				_reader_quit()
+		return _start_and_join(workers, tasks, quiet)
 	except BaseException:
 		# a Ctrl-C ( or anything else ) while the workers start or run: the commands not started yet never will
 		_stop_tasks(tasks)
 		_join_all(workers, 5)
 		raise
+
+def _start_and_join(workers, tasks, quiet):
+	'''
+	Start a pool's workers and wait for them ( internal; _run_pool's one call under its stop handler ): its loops are here, not
+	under that try, where from Python 3.12 a loop's way back can lie outside the handler ( python/cpython#139622 )
+	'''
+	running, error, failed_last = [], None, False
+	for thread in workers:
+		try:
+			thread.start()
+		except Exception as e:
+			if thread._started.is_set():
+				# it runs: what a signal handler raised while the main thread waited for its start ( see _Thread.start )
+				# is an interrupt, not a thread that cannot start
+				raise
+			# one failed start may be passing ( EAGAIN ): the next worker is tried; two in a row end the starts, as
+			# the next would most likely fail the same way
+			error = e
+			if failed_last:
+				break
+			failed_last = True
+		else:
+			running.append(thread)
+			failed_last = False
+	if not running:
+		for task in tasks:
+			_fail_task(task, f'cannot start a thread to run it: {error}', error, quiet)
+		return
+	if error is not None and not quiet:
+		# commands that must run at the same time may then wait on each other for good: say so
+		_write_error(f'multiCMD: started {len(running)} of {len(workers)} threads: {error}')
+	for thread in running:
+		while not _join(thread, 0.1):
+			# mcmd: the main thread asks the pipe poll here ( a reader that quit while the commands print nothing ); each
+			# worker stops its own command and skips its starts on what the poll or a write found ( _stops )
+			_reader_quit()
 
 def run_command(command, timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,
 				return_code_only=False,return_object=False,wait_for_return=True, sem = None, 
@@ -3076,7 +3083,7 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 					thread.start()
 				except Exception as e:
 					if thread._started.is_set():
-						# it runs: an interrupt, not a thread that cannot start ( see _run_pool )
+						# it runs: an interrupt, not a thread that cannot start ( see _start_and_join )
 						raise
 					# that command fails, the others run; its task keeps the thread ( task.thread.join() returns at once )
 					__running_threads.pop(thread, None)
