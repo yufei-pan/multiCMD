@@ -481,6 +481,10 @@ about 6,000 aimed Ctrl-Cs with 1.60, 3 with 1.61): the same message, and the nex
 Ctrl-C that arrives as a command starts waits for the exec wrapper's `Popen`, normally about 1 ms (2-5 ms at p99); if the
 exec of the Python binary itself hangs (a venv on an NFS mount that stopped answering), it does nothing until the mount
 answers.
+For programs that use `AsyncExecutor` (no cas tool does): a `wait()` on another thread can return before a command
+another thread's `run_commands()` is still starting; a signal handler that calls the executor while its own thread is inside
+it waits for good; a call's commands can wait behind an earlier call's command whose own semaphore is busy; and an executor
+busy at a `fork()` runs nothing in the child.
 These and the other known limits are in [docs/limitations.md](docs/limitations.md).
 
 ## When stdout fails
@@ -571,7 +575,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 - Nothing needs doing unless a program passes the module-level `run_command(s)` a `max_threads` that is a float above 1
   that is not whole (`1.5`, `2.5`) or `nan`, which now raises `TypeError` in every mode, or passes 0, 1 or 2 in `pass_fds`,
-  or calls `wait()` or reads `runningThreads` after a `cleanup(timeout)` that timed out and relied on it returning at once.
+  or, after a `cleanup(timeout)` that timed out, calls `wait()` and relied on it returning at once, or reads
+  `runningThreads` and relied on it being empty.
 - Fix: the module-level `run_command(s)` reads `max_threads` as `AsyncExecutor` does, before anything runs (`sudo -v`
   included), whatever the number of commands and with `wait_for_return=False` too: `1.5`, `2.5`, `nan`, `None` or a
   string raise `TypeError`, `2.0` counts as 2, and below 1 or `inf` run all at once. 1.73 raised `TypeError` for a float

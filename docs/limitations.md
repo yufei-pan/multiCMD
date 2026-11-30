@@ -503,12 +503,14 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a program's handler needs it.
 - Approved: chief's decision, 2026-11-30 (C316), not the user's words: option (a), a known limitation.
 
-### Calls with their own semaphores wait behind a command whose semaphore is busy
+### A call's commands wait while an earlier call's next command waits for its busy semaphore
 - Kind: known limitation
-- What the operator sees: with two `run_commands()` calls on one `AsyncExecutor`, each with its own `sem`, the
-  second call's commands wait while the first call's next command waits for its busy semaphore (a probe: 1.01 s
-  where they could start at once; 1.72 and 1.73 the same). Calls without `sem=` and calls limited by
-  `max_threads` are not held.
+- What the operator sees: on one `AsyncExecutor`, a call's commands wait while an earlier call's next command
+  waits for its own busy semaphore, even when theirs is free: two calls each given a `sem` (a probe: 1.01 s
+  where they could start at once); a call without `sem=` behind one given a `sem` (an executor of 4, call A with
+  `sem=Semaphore(1)` running two `sleep 1`: call B starts at 1.00 s with three executor permits free); a `sem`
+  or `sem=None` call behind one waiting for the executor's semaphore. 1.72 and 1.73 the same. Calls that all use
+  the executor's semaphore wait only for it, and a call held at its own `max_threads` holds back no other call.
 - Why: the one dispatcher waits on a command's permit; not waiting would mean polling a semaphore released from
   outside the executor, up to 0.1 s more for each start.
 - Revisit when: an operator runs calls with separate semaphores on one executor and needs them side by side.
@@ -517,9 +519,11 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### An executor that was busy when the process forked runs nothing in the child
 - Kind: known limitation
 - What the operator sees: a program that forks while its `AsyncExecutor` has commands running or queued, and
-  then calls `run_commands()` on that executor in the child, gets nothing run: the commands queue, `wait()`
-  returns at once, and their return codes stay None (1.74 the same). An executor idle at the fork works in the
-  child.
+  then calls `run_commands()` on that executor in the child, gets nothing run, and their return codes stay None:
+  where commands were queued at the fork, `wait()` returns at once; where every permit was held by a running
+  command and nothing was queued (the default `max_threads=1`, one command running), the child's dispatcher
+  waits for a permit for good, so `wait()` without a timeout never returns. 1.73 the same. An executor idle at
+  the fork works in the child.
 - Why: the child inherits the dispatcher's flag, the queue, the lock and the permits held by threads that do not
   exist there; a reset needs a fork check at every entry and cannot restore a caller's own semaphore.
 - Revisit when: a program needs an executor across a fork.
