@@ -1029,8 +1029,9 @@ class AsyncExecutor:
 			raise
 		# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a dispatcher
 		# that tracks its last commands' threads after the list, starts them and ends would leave the answer with neither.
-		# Only a thread that never started is left out ( it has tracked nothing; one that never will, a start a second
-		# interrupt cut short, would otherwise be listed for good )
+		# Only a thread that has not started is left out ( it has tracked nothing yet ). One that never will, as an interrupt cut
+		# its start short before the helper thread that makes it existed ( see _Thread.start ) and a second cut its untracking
+		# short, would otherwise be listed for good; one whose helper exists does start, and is listed from then on
 		return [thread for thread in self.runningThreads if thread._started.is_set()]
 
 	def _wait_until(self, deadline, threads=...):
@@ -1934,10 +1935,10 @@ atexit.register(_kill_running_at_exit)
 
 def _forget_the_parents_commands():
 	'''
-	In a child that fork() made, before any of its own code runs ( internal ): the registered commands and the starts under way
-	are its parent's, as the threads that run them stay there. Forgotten, so that neither the child's exit hook nor its
-	kill_all() stops them, and its exit does not wait for a start of its parent's. The child's own commands are registered
-	from then on as anywhere.
+	In a child that fork() made, before any of its own code runs ( internal ): the registered commands, the exited ones whose
+	output is still being read ( _draining ) and the starts under way are its parent's, as the threads that run them stay
+	there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too ) stops them, and
+	its exit does not wait for a start of its parent's. The child's own commands are registered from then on as anywhere.
 	'''
 	_live_procs.clear()
 	_draining.clear()
@@ -3102,8 +3103,9 @@ def join_threads(threads=...,timeout=None):
 		# the caller's error is told before the wait, whose every exception is taken for an interrupt
 		threads = list(threads)
 		_check_started(threads)
-	# from the copy on, a Ctrl-C stops the commands: the copy and the reap are in the try. Only the lines above come before it,
-	# and they change nothing: a Ctrl-C there leaves what one landing before the call would
+	# from the try on, a Ctrl-C stops the commands: with no list given, the copy of the running threads and the reap are in it.
+	# Only the lines above come before it ( a caller's list is copied and checked there ), and they change nothing: a Ctrl-C
+	# there leaves what one landing before the call would
 	try:
 		if threads is ...:
 			# all of them, the finished ones too ( they join at once ): a reap first would leave the running ones unstopped by a

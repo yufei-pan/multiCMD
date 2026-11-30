@@ -577,8 +577,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   Its exit no longer waits up to a second for a command its parent was starting at the fork.
 - Fix, `AsyncExecutor`: `wait(timeout=0)` polled in a loop no longer returns `[]` while the last commands of its call have
   not finished. `wait()` may now list a thread that finished as it returned, as `runningThreads` does.
-- Fix: a Ctrl-C at any step of `join_threads()` from its read of the threads on stops the commands it waits for. In 1.75
-  one at the few steps before its `try`, or in its last reap after a `timeout`, left them running.
+- Fix: a Ctrl-C as `join_threads()` begins (when no list is given), or after its `timeout`, now stops the commands it
+  waits for, as one during the wait does. 1.75 left them running.
 
 ## Upgrading to 1.75 from 1.73
 

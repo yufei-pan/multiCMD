@@ -389,6 +389,19 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
 
+### `AsyncExecutor.wait()` reads its answer after its `try`
+- Kind: deferred (1.77)
+- What the operator sees: a Ctrl-C (or whatever a signal handler raises) that lands in `wait()` as it reads the executor's
+  threads for its answer, once its wait is over, raises out of `wait()` with the executor's commands left running, where
+  one during the wait stops them. Forced at each step of `wait(timeout=0)` with a command running, it left that command
+  running at 15 of 87 steps on Python 3.6 and 56 of 278 on 3.14 (1.75: 16 of 88 and 84 of 306).
+- Why: the answer's read of `runningThreads` comes after the `try` whose handler stops the commands, the shape 1.76
+  fixed in `join_threads()`.
+- Plan (1.77): return the answer from inside the `try` (on a scratch copy of 1.76 that left 3 of 87 and 3 of 278 steps,
+  all before the `try`), with a step test like `join_threads()`'s that forces the stop outcome at each step.
+- Revisit when: 1.77.
+- Noted: 2026-11-30 (a deferral, not asked).
+
 ### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
 - Kind: known limitation
 - What the operator sees: with `--sudo` / `use_sudo` on a terminal, a sudo that authenticates with no question
