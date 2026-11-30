@@ -1018,8 +1018,9 @@ class AsyncExecutor:
 		if threads is not ...:
 			threads = list(threads)
 			_check_started(threads)
-		# from the try on, a Ctrl-C stops the commands: the wait, and the read of the threads the answer is made from. Only the
-		# lines above come before it, and they change nothing: a Ctrl-C there leaves what one landing before the call would
+		# inside the try, a Ctrl-C stops the commands: the wait, and the read of the threads the answer is made from. The
+		# lines above, the try line itself and, from Python 3.11, the return come outside it, and they change nothing: a Ctrl-C
+		# there leaves what one landing before the call would
 		try:
 			self._wait_until(deadline, threads)
 			# one read: the reap judged each thread done or not before its list was taken. Not is_alive() after it: a

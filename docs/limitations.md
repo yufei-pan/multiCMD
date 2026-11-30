@@ -399,7 +399,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: the report reads the tasks after `wait()` has returned, outside the handler that stops the commands: the shape 1.77
   fixed in `wait()`.
 - Plan (1.78): first the design check of the shape `wait()`, `_wait_until`, `join_threads()` and `join()` share (read,
-  join, reap, answer) that 1.76's final review asked for once another read outside a handler was found; then the report
+  join, reap, answer), as this is the second read found outside a handler, `_run_pool` included; then the report
   under the handler that stops the commands, with a step test like `wait()`'s.
 - Revisit when: 1.78.
 - Noted: 2026-11-30 (a deferral, not asked).
