@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.76'
+version='1.77'
 __version__=version
 COMMIT_DATE='2026-11-30'
 __running_threads={}
@@ -258,9 +258,8 @@ class AsyncExecutor:
 	def wait(self,timeout=None,threads=...):
 		deadline=None if timeout is None or timeout<0 else time.monotonic()+timeout
 		if threads is not...:threads=list(threads);_check_started(threads)
-		try:self._wait_until(deadline,threads)
+		try:self._wait_until(deadline,threads);return list(filter(lambda thread:thread._started.is_set(),self.runningThreads))
 		except BaseException:_stop_tasks(self.tasks);self._wait_until(time.monotonic()+5);raise
-		return[thread for thread in self.runningThreads if thread._started.is_set()]
 	def _wait_until(self,deadline,threads=...):
 		joined=set()
 		while True:
