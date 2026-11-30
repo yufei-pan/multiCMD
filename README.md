@@ -569,6 +569,14 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
+## Upgrading to 1.77 from 1.76
+
+- Nothing needs doing.
+- Fix, `AsyncExecutor`: a Ctrl-C as `wait()` reads the threads for its answer, once its wait is over (after its
+  `timeout`, say), now stops the executor's commands, as one during the wait does. 1.76 left them running.
+- Known: a Ctrl-C as `join()` prints its report, once its wait is over, still leaves the commands running (1.76 the same;
+  planned for 1.78, [docs/limitations.md](docs/limitations.md)).
+
 ## Upgrading to 1.76 from 1.75
 
 - Nothing needs doing.
