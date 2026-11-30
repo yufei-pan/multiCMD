@@ -141,6 +141,8 @@ def test_command_that_is_not_executable_is_126(launcher, tmp_path):
 def test_sudo_validation_runs_in_the_foreground(monkeypatch):
 	calls = []
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	# ( in the terminal's foreground: elsewhere see test_sudo.py )
+	monkeypatch.setattr(multiCMD, '_terminal', lambda: True)
 	monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: calls.append((args, kwargs)))
 	multiCMD._validate_sudo()
 	assert calls == [((['/usr/bin/sudo', '-v'],), {})]

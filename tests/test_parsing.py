@@ -34,6 +34,8 @@ def test_shell_mode_quotes_list_commands():
 
 def test_shell_mode_with_sudo_wraps_the_shell(monkeypatch):
 	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	# ( no terminal: with one the prefix is sudo -n, see test_sudo.py )
+	monkeypatch.setattr(multiCMD, '_terminal', lambda: None)
 	tasks, used = multiCMD._build_tasks(['echo hi'], use_sudo=True, shell=True)
 	assert used is True
 	assert tasks[0].command == ['/usr/bin/sudo', '/bin/sh', '-c', 'echo hi']

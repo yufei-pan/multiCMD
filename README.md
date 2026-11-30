@@ -64,7 +64,8 @@ options:
                         = never, the default )
   -m, --max_threads max_threads
                         maximum number of commands to run at once ( 0 = all )
-  --sudo                use sudo for commands
+  --sudo                use sudo for commands ( sudo -v asks first; on a
+                        terminal they run as sudo -n )
   -q, --quiet           quiet mode: hide command output ( the summary still
                         shows )
   -n, --dry-run         print each command, quoted, instead of running it
@@ -127,6 +128,11 @@ Run with `sudo` (falls back gracefully if `sudo` is unavailable or you are alrea
 ```bash
 mcmd --sudo "systemctl restart myservice"
 ```
+
+`sudo -v` asks for the password first, on the terminal, when `mcmd` runs in its foreground. Each command then runs as
+`sudo -n` wherever there is a terminal, so one that sudo would still ask a password for (`timestamp_timeout=0`, a
+remembered password that ran out mid-run, a run in the background) fails at once with `sudo: a password is required`
+instead of waiting at a prompt nobody can answer. With no terminal (cron, `ssh` without `-t`) it runs as plain `sudo`.
 
 Preview what a range expands to without running anything:
 
@@ -393,7 +399,8 @@ multiCMD.run_command(["id"], use_sudo=True)
 ```
 
 If `sudo` is not on `PATH`, or you are already root, the request is ignored with
-a warning instead of failing.
+a warning instead of failing. On a terminal the commands run as `sudo -n`, after a `sudo -v` that asks for the password
+in the terminal's foreground (as for `mcmd --sudo` above).
 
 ## Timeout semantics
 
@@ -410,9 +417,11 @@ default, in the API and on the command line) disables it.
 
 Every command runs in a process group of its own, so a timeout, `stop()` or Ctrl-C reaches the
 whole process tree, not just the first process. On Python 3.11+ this uses `Popen(process_group=0)`;
-older Pythons start the command through a tiny exec wrapper. A command that reads the terminal (a
-password prompt, for example) fails at once instead of hanging: multiCMD blocks SIGTTIN/SIGTTOU for
-it, and `mcmd` also ignores them, which every command inherits through any shell.
+older Pythons start the command through a tiny exec wrapper. A command that reads the terminal fails
+at once instead of hanging: multiCMD blocks SIGTTIN/SIGTTOU for it, and `mcmd` also ignores them,
+which every command inherits through any shell. A `sudo` of your own inside a command is the
+exception: it stops, or under `mcmd` prints its prompt over and over, until a Ctrl-C. Use `--sudo` /
+`use_sudo`, or run `sudo -v` first.
 
 Signals sent to your program's group do not reach the commands, so multiCMD stops them itself. One
 Ctrl-C (or a SIGTERM handler's `sys.exit()`) in a call waiting on the main thread, `join_threads()`
@@ -534,6 +543,25 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 ```
 
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
+
+## Upgrading to 1.71 from 1.70
+
+- Nothing needs doing for a run in the foreground of a terminal whose sudo remembers the password between commands (the
+  default), for NOPASSWD rules, or with no terminal (cron, `ssh` without `-t`): those run as before.
+- Fix: with `--sudo` / `use_sudo` on a terminal each command runs as `sudo -n`, so one that sudo would ask a password for
+  at that moment (`timestamp_timeout=0`, or the remembered password ran out mid-run) fails at once with
+  `sudo: a password is required`. 1.70 waited at sudo's prompt until a Ctrl-C (a password typed there showed on the
+  screen), or under `mcmd` printed the prompt over and over, or failed after a failed login that pam_faillock counted.
+  `Task.command` and `--dry-run` show the `-n`.
+- Fix: `sudo -v` asks for the password only where multiCMD is in its terminal's foreground. In a background job
+  (`mcmd --sudo ... &`), under another `mcmd`, or under a script's `timeout` (without `--foreground`) it runs as `sudo -n -v` and asks nothing, so a run with nothing
+  remembered fails at once. 1.70 hung there (a program using the library as a background job stopped until `fg`), and a
+  password typed at the prompt went to the shell. Run `sudo -v` first, or run in the foreground.
+- Changed: on a terminal, a sudo that signs in with no question (an ssh agent through pam_ssh_agent_auth, Kerberos) and
+  remembers nothing at that moment is refused where 1.70 ran the command: with `timestamp_timeout=0`, once the remembered
+  sign-in ran out mid-run, and in the background or under another `mcmd` when no `sudo -v` ran first. Give the commands
+  NOPASSWD. `Defaults noninteractive_auth` (sudo 1.9.10 and later) lets `sudo -n` sign in with no question, but then
+  pam_faillock counts each refusal of a password sudo as a failed login; sudo 1.9.9 (Ubuntu 22.04) does both by default.
 
 ## Upgrading to 1.70 from 1.69
 
