@@ -109,6 +109,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a program needs a cross-thread join while a batch starts.
 - Approved: 2026-10-23, the user chose "Simplify, keep pool retry (Recommended)".
 
+### An executor's `wait()` on another thread can return before a command still starting
+- Kind: known limitation
+- What the operator sees: with two threads using one `AsyncExecutor`, one calling `run_commands()` while the
+  other is in `wait()`, the `wait()` can return before a command whose thread was tracked but not yet started
+  has finished (a probe: returned at 2.00 s with it running, on 1.73 and 1.75). One thread using the executor,
+  or a `wait()` after the call returns, waits for every command.
+- Why: waiting for threads not started yet is the machinery dropped for `join_threads()` (the entry above); the
+  same trade holds here.
+- Revisit when: a program needs a cross-thread `wait()` while another thread queues.
+- Approved: chief's decision, 2026-11-30 (C318), not the user's words: option (a), a known limitation beside the
+  approved `join_threads()` entry.
+
 ### A first Ctrl-C between the steps of a run, on Python 3.6 - 3.9
 - Kind: known limitation
 - What the operator sees: on Python 3.6 - 3.9, which raise a Ctrl-C at nearly any instruction, a single Ctrl-C
@@ -413,3 +425,102 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   reap-first variant passes the current join step test).
 - Revisit when: 1.76.
 - Noted: 2026-11-29 (a deferral, not asked).
+
+### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
+- Kind: known limitation
+- What the operator sees: with `--sudo` / `use_sudo` on a terminal, a sudo that authenticates with no question
+  and no NOPASSWD rule (an ssh agent through pam_ssh_agent_auth, Kerberos) and remembers nothing at that moment
+  refuses the command, `sudo: a password is required`, exit 1, where 1.70 ran it: with `timestamp_timeout=0`,
+  every command; once the remembered sign-in ran out mid-run, from that command on; outside the terminal's
+  foreground (`mcmd --sudo ... &`, under another `mcmd`, under a script's `timeout` without `--foreground`),
+  when no `sudo -v` ran before in that terminal, from the first command. Runs with no terminal are not affected,
+  nor sudo 1.9.9 (the entry below).
+- Workaround: NOPASSWD for the commands; `sudo -v` first, in the foreground; `timeout --foreground` in a script.
+- Why: telling "would ask" from "would not" takes running sudo without `-n`, and a sudo started where nobody can
+  answer stops for good, floods its prompt or spins (1.70's hang); `sudo -S` from /dev/null signs in with no
+  question, but pam_faillock counts each refusal as a failed login, where `-n` counts none.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C311), not the user's words: option (a), a known limitation, the same
+  trade the user answered for statbtrfs on 2026-11-26 ("Known limitation, release (Recommended)").
+
+### On sudo 1.9.9, a password sudo's refused commands count as failed logins
+- Kind: known limitation
+- What the operator sees: sudo 1.9.9 (Ubuntu 22.04) runs PAM for `sudo -n` (1.9.10 made that an option, off by
+  default). With `--sudo` / `use_sudo` there, each command a password sudo refuses counts as a failed login
+  where pam_faillock is on: on a terminal it fails after about 2 s (`mcmd --sudo a b c &` with nothing
+  remembered leaves 3 records and locks the account at `deny=3`; 1.70: the hang, 1 record), and with no terminal
+  one a command, as in 1.70 and 1.71 (3 for 3), where other sudo versions count one a run since 1.72. A sudo
+  that signs in with no question is not refused there.
+- Why: it is what `sudo -n` does on that version; plain sudo is the hang on a terminal, and `sudo -S` is counted
+  on every version.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C312), not the user's words: one known limitation for sudo 1.9.9, on a
+  terminal or not.
+
+### A sudo of your own inside a command stops, or under `mcmd` repeats its prompt, until a Ctrl-C
+- Kind: known limitation
+- What the operator sees: `mcmd 'sudo id -u'` (the command's own sudo, not `--sudo`) with nothing remembered
+  prints its password prompt over and over until a Ctrl-C; through the library such a sudo stops (state T) until
+  a Ctrl-C. 1.70 the same. Use `--sudo` / `use_sudo`, or run `sudo -v` first.
+- Why: multiCMD cannot know a command will start a sudo, and sudo answers the ignored SIGTTIN by asking again; a
+  fix would be a workaround for one program.
+- Revisit when: an operator needs a command's own sudo to work under multiCMD.
+- Approved: chief's decision, 2026-11-30 (C314), not the user's words: a known limitation.
+
+### Where `sudo -v` needs no password but a command does, each refused command counts as a failed login
+- Kind: known limitation
+- What the operator sees: with no terminal (cron, ssh, mssh), a user whose sudo rules are all NOPASSWD running
+  `--sudo` with a command outside them, or a setup with `verifypw=any` or `never` beside a NOPASSWD rule: `sudo
+  -v` signs in, so the commands run as plain sudo, and each one sudo refuses counts one failed login with
+  pam_faillock, as in 1.70 and 1.71 (on sudo 1.8.23 and 1.9.5 a later command that runs clears the count).
+- Why: only the command itself can show that it wants a password, and `sudo -n` for every command would refuse a
+  sudo that signs in with no question, which works there.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C313), not the user's words: a known limitation.
+
+### A fire-and-forget `run_commands()` given a shared semaphore ignores `max_threads`
+- Kind: known limitation
+- What the operator sees: a module-level `run_commands()` call that returns at once (`wait_for_return=False`)
+  and is given a shared semaphore starts every command at once and lets the semaphore alone limit them: three
+  `sleep 0.5` with `max_threads=1` and `sem=Semaphore(3)` take 0.5 s, where the same call that waits, or one
+  with no `sem`, takes 1.5 s. 1.72 the same. The docstring says so.
+- Why: that call cannot tell the default `max_threads=1` from a chosen 1, so honouring it would make every
+  existing fire-and-forget call that shares a semaphore run one command at a time.
+- Revisit when: a caller needs a per-call limit beside a shared semaphore without waiting (`AsyncExecutor` gives
+  one).
+- Approved: chief's decision, 2026-11-30 (C315), not the user's words: option (a), a known limitation with one
+  docstring clause on `sem`.
+
+### A signal handler that calls an executor while its own thread is inside that executor waits for good
+- Kind: known limitation
+- What the operator sees: a program whose own signal handler calls `cleanup()` or `run_commands()` of an
+  `AsyncExecutor`, when the signal lands while the main thread is queueing commands in that executor or in its
+  `cleanup()`, hangs there: the handler waits for the lock its own thread holds (1.72 and 1.73 the same).
+  multiCMD's own handlers raise and never call the executor.
+- Why: it needs the main thread never to take the lock (an inbox the dispatcher drains), new parts for every
+  queued command; a re-entrant lock does not help, as `cleanup()` would then wait for a dispatcher that waits
+  for the lock.
+- Revisit when: a program's handler needs it.
+- Approved: chief's decision, 2026-11-30 (C316), not the user's words: option (a), a known limitation.
+
+### Calls with their own semaphores wait behind a command whose semaphore is busy
+- Kind: known limitation
+- What the operator sees: with two `run_commands()` calls on one `AsyncExecutor`, each with its own `sem`, the
+  second call's commands wait while the first call's next command waits for its busy semaphore (a probe: 1.01 s
+  where they could start at once; 1.72 and 1.73 the same). Calls without `sem=` and calls limited by
+  `max_threads` are not held.
+- Why: the one dispatcher waits on a command's permit; not waiting would mean polling a semaphore released from
+  outside the executor, up to 0.1 s more for each start.
+- Revisit when: an operator runs calls with separate semaphores on one executor and needs them side by side.
+- Approved: chief's decision, 2026-11-30 (C317), not the user's words: option (a), a known limitation.
+
+### An executor that was busy when the process forked runs nothing in the child
+- Kind: known limitation
+- What the operator sees: a program that forks while its `AsyncExecutor` has commands running or queued, and
+  then calls `run_commands()` on that executor in the child, gets nothing run: the commands queue, `wait()`
+  returns at once, and their return codes stay None (1.74 the same). An executor idle at the fork works in the
+  child.
+- Why: the child inherits the dispatcher's flag, the queue, the lock and the permits held by threads that do not
+  exist there; a reset needs a fork check at every entry and cannot restore a caller's own semaphore.
+- Revisit when: a program needs an executor across a fork.
+- Approved: chief's decision, 2026-11-30 (C319), not the user's words: option (a), a known limitation.

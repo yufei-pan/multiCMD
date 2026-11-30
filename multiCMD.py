@@ -2939,7 +2939,7 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		return_object: Whether to return the Task object
 		parse: Whether to parse ranged input
 		wait_for_return: Whether to wait for the return of the commands
-		sem: The semaphore to use for threading
+		sem: The semaphore to use for threading ( with wait_for_return=False the semaphore alone limits the commands: max_threads is not applied )
 		use_sudo: Whether to use sudo for commands. On a terminal each runs as sudo -n, so one that sudo would ask a password
 			for fails at once ( 'sudo: a password is required' ); sudo -v asks for it first, in the terminal's foreground only.
 			With no terminal each runs as plain sudo where sudo -v signed in, as sudo -n where it failed ( off POSIX: plain sudo, no sudo -v )
