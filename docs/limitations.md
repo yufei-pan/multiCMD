@@ -395,3 +395,55 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   per-call `max_threads` should size a semaphore of its own for that call when the executor has one.
 - Revisit when: 1.73.
 - Noted: 2026-11-28, the 1.72 re-read (a deferral, not asked).
+
+### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
+- Kind: known limitation
+- What the operator sees: with `--sudo` / `use_sudo` on a terminal, a sudo that authenticates with no question
+  and no NOPASSWD rule (an ssh agent through pam_ssh_agent_auth, Kerberos) and remembers nothing at that moment
+  refuses the command, `sudo: a password is required`, exit 1, where 1.70 ran it: with `timestamp_timeout=0`,
+  every command; once the remembered sign-in ran out mid-run, from that command on; outside the terminal's
+  foreground (`mcmd --sudo ... &`, under another `mcmd`, under a script's `timeout` without `--foreground`),
+  when no `sudo -v` ran before in that terminal, from the first command. Runs with no terminal are not affected,
+  nor sudo 1.9.9 (the entry below).
+- Workaround: NOPASSWD for the commands; `sudo -v` first, in the foreground; `timeout --foreground` in a script.
+- Why: telling "would ask" from "would not" takes running sudo without `-n`, and a sudo started where nobody can
+  answer stops for good, floods its prompt or spins (1.70's hang); `sudo -S` from /dev/null signs in with no
+  question, but pam_faillock counts each refusal as a failed login, where `-n` counts none.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C311), not the user's words: option (a), a known limitation, the same
+  trade the user answered for statbtrfs on 2026-11-26 ("Known limitation, release (Recommended)").
+
+### On sudo 1.9.9, a password sudo's refused commands count as failed logins
+- Kind: known limitation
+- What the operator sees: sudo 1.9.9 (Ubuntu 22.04) runs PAM for `sudo -n` (1.9.10 made that an option, off by
+  default). With `--sudo` / `use_sudo` there, each command a password sudo refuses counts as a failed login
+  where pam_faillock is on: on a terminal it fails after about 2 s (`mcmd --sudo a b c &` with nothing
+  remembered leaves 3 records and locks the account at `deny=3`; 1.70: the hang, 1 record), and with no terminal
+  one a command, as in 1.70 and 1.71 (3 for 3), where other sudo versions count one a run since 1.72. A sudo
+  that signs in with no question is not refused there.
+- Why: it is what `sudo -n` does on that version; plain sudo is the hang on a terminal, and `sudo -S` is counted
+  on every version.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C312), not the user's words: one known limitation for sudo 1.9.9, on a
+  terminal or not.
+
+### A sudo of your own inside a command stops, or under `mcmd` repeats its prompt, until a Ctrl-C
+- Kind: known limitation
+- What the operator sees: `mcmd 'sudo id -u'` (the command's own sudo, not `--sudo`) with nothing remembered
+  prints its password prompt over and over until a Ctrl-C; through the library such a sudo stops (state T) until
+  a Ctrl-C. 1.70 the same. Use `--sudo` / `use_sudo`, or run `sudo -v` first.
+- Why: multiCMD cannot know a command will start a sudo, and sudo answers the ignored SIGTTIN by asking again; a
+  fix would be a workaround for one program.
+- Revisit when: an operator needs a command's own sudo to work under multiCMD.
+- Approved: chief's decision, 2026-11-30 (C314), not the user's words: a known limitation.
+
+### Where `sudo -v` needs no password but a command does, each refused command counts as a failed login
+- Kind: known limitation
+- What the operator sees: with no terminal (cron, ssh, mssh), a user whose sudo rules are all NOPASSWD running
+  `--sudo` with a command outside them, or a setup with `verifypw=any` or `never` beside a NOPASSWD rule: `sudo
+  -v` signs in, so the commands run as plain sudo, and each one sudo refuses counts one failed login with
+  pam_faillock, as in 1.70 and 1.71 (on sudo 1.8.23 and 1.9.5 a later command that runs clears the count).
+- Why: only the command itself can show that it wants a password, and `sudo -n` for every command would refuse a
+  sudo that signs in with no question, which works there.
+- Revisit when: someone hits it.
+- Approved: chief's decision, 2026-11-30 (C313), not the user's words: a known limitation.
