@@ -993,7 +993,8 @@ def test_a_ctrl_c_at_any_step_of_wait_from_its_try_to_its_answer_stops_the_runni
 	lines, start = inspect.getsourcelines(AsyncExecutor.wait)
 	lines = [line.strip() for line in lines]
 	in_try = start + lines.index('try:') + 1
-	answer = start + [line.startswith('return [') for line in lines].index(True)
+	# ( the line that reads the threads for the answer, as the code puts it: the wait's own reads are in _wait_until )
+	answer = start + ['self.runningThreads' in line and not line.startswith('#') for line in lines].index(True)
 	def step(frame):
 		'''( the line wait() was at, whether wait() itself was about to return ) for the step at frame'''
 		returning = _BYTECODE_STEPS and frame.f_code is code and dis.opname[code.co_code[frame.f_lasti]] == 'RETURN_VALUE'
