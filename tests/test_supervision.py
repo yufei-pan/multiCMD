@@ -484,6 +484,58 @@ def test_a_command_started_as_the_exit_hook_begins_is_still_stopped(tmp_path):
 	assert len(started) == 3 and left == [], (started, left, proc.stderr)
 
 
+_IGNORES_SIGTERM_AT_EXIT = r'''
+import atexit, os, signal, sys, time
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+pidfile = sys.argv[2]
+# registered after multiCMD's exit hook, so it runs just before it ( last registered, first run )
+atexit.register(lambda: open(pidfile + '.exiting', 'w').close())
+# a command that ignores SIGTERM ( and what it starts inherits that ): only SIGKILL stops it
+multiCMD.run_commands([['sh', '-c', 'trap "" TERM; echo $$ > "$1"; sleep 30 & wait', 'sh', pidfile]], wait_for_return=False,
+	quiet=True)
+deadline = time.monotonic() + 10
+while not (os.path.exists(pidfile) and open(pidfile).read().strip()) and time.monotonic() < deadline:
+	time.sleep(0.01)
+'''
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX signals')
+def test_a_ctrl_c_while_the_exit_hook_waits_kills_what_is_still_registered(tmp_path):
+	# the program ends with a command still running; the exit hook sends SIGTERM and waits up to 1 s before SIGKILL, and a
+	# Ctrl-C pressed again then ( the program has not ended ) is raised inside the hook. 1.77 never sent the SIGKILL: a command
+	# that ignores SIGTERM ran on after the program was gone. Now the hook kills what is still registered at once and raises on
+	pidfile = tmp_path / 'pid'
+	child = subprocess.Popen([sys.executable, '-c', _IGNORES_SIGTERM_AT_EXIT, str(PACKAGE_ROOT), str(pidfile)],
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+	pid = None
+	try:
+		deadline = time.monotonic() + 20
+		while not os.path.exists(str(pidfile) + '.exiting'):
+			assert time.monotonic() < deadline and child.poll() is None, child.communicate()
+			time.sleep(0.005)
+		# 0.3 s into the hook's 1 s wait
+		time.sleep(0.3)
+		child.send_signal(signal.SIGINT)
+		_, err = child.communicate(timeout=30)
+		pid = int(pidfile.read_text())
+		# ( it landed in the hook, which raised it on )
+		assert 'KeyboardInterrupt' in err, err
+		# before ( v1.77 ): it ran on
+		assert pid_gone(pid, wait=2), err
+	finally:
+		if child.poll() is None:
+			child.kill()
+			child.communicate()
+		if pid is not None:
+			try:
+				# ( the command and what it started: its own process group )
+				os.killpg(pid, signal.SIGKILL)
+			except OSError:
+				pass
+
+
 @linux_only
 def test_a_sigterm_handlers_exit_while_a_serial_run_drains_output_stops_what_holds_it(tmp_path, request):
 	# the command exited, and what it started in the background

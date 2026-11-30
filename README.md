@@ -443,11 +443,12 @@ exception: it stops, or under `mcmd` prints its prompt over and over, until a Ct
 
 Signals sent to your program's group do not reach the commands, so multiCMD stops them itself. One
 Ctrl-C (or a SIGTERM handler's `sys.exit()`) in a call waiting on the main thread, `join_threads()`
-and `AsyncExecutor.wait()` included, stops every command, skips the queued ones and
-re-raises, giving them up to 5 s to exit; a second Ctrl-C ends that wait at once. `mcmd` stops its
+and `AsyncExecutor`'s `wait()`, `join()` and `stop()` included, stops its commands (`join_threads()` with no list:
+those of the fire-and-forget threads tracked when the Ctrl-C lands; with a list, only those threads'), skips the
+queued ones and re-raises, giving them up to 5 s to exit; a second Ctrl-C ends that wait at once. `mcmd` stops its
 commands on SIGTERM / SIGHUP (unless started with them ignored, as under `nohup`), and when its stdout
 has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
-the commands still running are killed, and a command queued on one of multiCMD's threads fails (-1,
+the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued on one of multiCMD's threads fails (-1,
 "not started: the interpreter is exiting") instead of outliving the program; one run from an `atexit`
 handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
@@ -568,6 +569,19 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.78 from 1.77
+
+- Nothing needs doing.
+- Fix, `AsyncExecutor`: a Ctrl-C as `join()` prints its report, once its wait is over, now stops the executor's commands,
+  as one during the wait does (1.77 left them running), and so does a Ctrl-C as `stop()` asks them to stop (1.77 could
+  leave some not asked). Each waiting call now does all its work under the handler that stops the commands.
+- Fix: a Ctrl-C at one point of a pool run's wait (`max_threads` above 1, waiting) no longer gets past the handler that
+  stops the commands (1.77, on Python 3.12 and 3.13: a few instructions every 0.1 s, where the commands were left running).
+- Fix: `join()`'s report no longer calls a stopped command that finished as the report read it "skipped: stopped before
+  it started"; it says "still running", as it was at the first read.
+- Fix: a Ctrl-C while the exit hook waits for a command to end now kills the commands still running at once. 1.77 sent no
+  SIGKILL after a Ctrl-C in that wait (1 s), so a command that ignores SIGTERM ran on after the program was gone.
 
 ## Upgrading to 1.77 from 1.76
 
@@ -999,9 +1013,10 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   (127), `Command cannot be executed` (126) and the error of a command multiCMD could not run (-1),
   which 1.54 printed even when quiet, partly on stdout. The reasons are still in `task.stderr`. Warnings
   about the run's setup (sudo not found or not usable, no pty) still print.
-- A Ctrl-C in `join_threads()` stops the commands it waits for, skips the ones still queued, waits up
-  to 5 s for them and re-raises; 1.54 re-raised and left them running. A Ctrl-C that interrupts
-  `AsyncExecutor.run_command(s)` skips that call's commands.
+- A Ctrl-C in `join_threads()` stops the commands of the fire-and-forget threads tracked when it lands (with a
+  list, only those threads'), skips the ones still queued, waits up to 5 s for them and re-raises; 1.54
+  re-raised and left them running. A Ctrl-C that interrupts `AsyncExecutor.run_command(s)` skips that call's
+  commands.
 - A SIGTERM handler's `sys.exit()`, or whatever your own signal handler raises while a call waits for
   its commands, stops them and records them as stopped before it is raised on, as a Ctrl-C does; 1.54
   did that only for `KeyboardInterrupt`.

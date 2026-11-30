@@ -125,9 +125,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: on Python 3.6 - 3.9, which raise a Ctrl-C at nearly any instruction, a single Ctrl-C
   landing at one of a few points between the steps of a run can leave its command registered but not
-  signalled: it keeps running until `kill_all()` or the program's exit stops it. From 3.10 to 3.12, no such point is
-  known; from 3.13, one in `_run_pool`'s poll loop, a few instructions every 0.1 s (in 1.78's check). The same in
-  1.55, whose README named it.
+  signalled: it keeps running until `kill_all()` or the program's exit stops it. From 3.10 on, no such point is
+  known. The same in 1.55, whose README named it.
 - Why: closing it would mean guarding every step against an interrupt at any instruction, which is what the
   machinery removed in 1.56 tried to do; the Pythons involved are past their end of life.
 - Revisit when: someone hits it on 3.6 - 3.9.
@@ -389,21 +388,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a tool draws past its total in practice.
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation; the README's 1.69
   notes already say that only the first frame past the total ends its line.
-
-### `AsyncExecutor.join()` prints its report after its wait
-- Kind: deferred (1.78)
-- What the operator sees: a Ctrl-C (or whatever a signal handler raises) that lands in `join()` as it prints its report of
-  failed, skipped and still running commands, once its wait is over (after its `timeout`, or with `threads=` given),
-  raises out of `join()` with the executor's commands left running, where one during the wait stops them. Forced at each
-  step of `join(timeout=0)` with a command running, 1.77 left it running at 25 steps of the report on Python 3.6 and 47 to
-  55 on 3.14, in two runs (1.76 the same, beside the steps of `wait()`'s answer).
-- Why: the report reads the tasks after `wait()` has returned, outside the handler that stops the commands: the shape 1.77
-  fixed in `wait()`.
-- Plan (1.78): first the design check of the shape `wait()`, `_wait_until`, `join_threads()` and `join()` share (read,
-  join, reap, answer), as this is the second read found outside a handler, `_run_pool` included; then the report
-  under the handler that stops the commands, with a step test like `wait()`'s.
-- Revisit when: 1.78.
-- Noted: 2026-11-30 (a deferral, not asked).
 
 ### On a terminal, a sudo that signs in with no question is refused when it remembers nothing
 - Kind: known limitation
