@@ -258,7 +258,7 @@ class AsyncExecutor:
 	def wait(self,timeout=None,threads=...):
 		deadline=None if timeout is None or timeout<0 else time.monotonic()+timeout
 		if threads is not...:threads=list(threads);_check_started(threads)
-		try:self._wait_until(deadline,threads);return[thread for thread in self.runningThreads if thread._started.is_set()]
+		try:self._wait_until(deadline,threads);return list(filter(lambda thread:thread._started.is_set(),self.runningThreads))
 		except BaseException:_stop_tasks(self.tasks);self._wait_until(time.monotonic()+5);raise
 	def _wait_until(self,deadline,threads=...):
 		joined=set()

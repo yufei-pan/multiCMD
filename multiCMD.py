@@ -1026,8 +1026,10 @@ class AsyncExecutor:
 			# dispatcher that tracks its last commands' threads after the list, starts them and ends would leave the answer
 			# with neither. Only a thread that has not started is left out ( it has tracked nothing yet ). One that never
 			# will, as an interrupt cut its start short before the helper thread that makes it existed ( see _Thread.start )
-			# and a second cut its untracking short, would otherwise be listed for good
-			return [thread for thread in self.runningThreads if thread._started.is_set()]
+			# and a second cut its untracking short, would otherwise be listed for good. A filter() call, not a list
+			# comprehension: from Python 3.12 one is compiled into this frame, and some of its back jumps lie outside the
+			# try's exception table, where an interrupt escapes the handler
+			return list(filter(lambda thread: thread._started.is_set(), self.runningThreads))
 		except BaseException:
 			# the commands run in process groups of their own, so the terminal's Ctrl-C did not reach them
 			# not wait(): a second Ctrl-C must end this wait, not nest another one ( it is raised with the first as its
