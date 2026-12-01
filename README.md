@@ -574,8 +574,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 - Nothing needs doing: the library is unchanged but for its version.
 - Fix, test suite: `test_sudo_validation_does_not_stop_on_a_tostop_terminal` hung on macOS (1.78's suite stopped there). It
-  read its test terminal only after the program under test had ended, and on macOS a program that leads the session of a
-  terminal cannot end while what it wrote there is unread. It now reads the terminal while the program runs.
+  read its test terminal only after the program under test had ended, and on macOS a program that holds a terminal as its
+  controlling terminal cannot end while what it wrote there is unread. It now reads the terminal while the program runs.
 
 ## Upgrading to 1.78 from 1.77
 

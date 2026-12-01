@@ -343,9 +343,10 @@ def test_sudo_validation_does_not_stop_on_a_tostop_terminal(tmp_path, where):
 			stdout=subprocess.PIPE, stderr=slave, start_new_session=True, universal_newlines=True)
 		# The terminal is read while the probe runs, not after it ends: on macOS a session leader that holds a terminal as
 		# its controlling terminal cannot exit ( state "?Es", unkillable ) while what it wrote there is unread in the master,
-		# and in the foreground run that is sudo's refusal; reading frees it at once. The probe's own LIMIT is 10 s, so one
-		# that has not ended in 60 s is hung: it is killed and read until it is gone ( 10 s more, which one that waits on
-		# unread output does not need ), so that a failure fails and does not hang
+		# and in the foreground run that is sudo's refusal; reading frees it at once. The call takes milliseconds ( the
+		# background run's own LIMIT is 10 s; the foreground run has none but this ), so one that has not ended in 60 s is
+		# hung: it is killed and read until it is gone ( 10 s more, which one that waits on unread output does not need ),
+		# so that a failure fails and does not hang
 		end = time.monotonic() + 60
 		while proc.poll() is None and time.monotonic() < end:
 			shown += read_some(0.05)
