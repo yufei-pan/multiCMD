@@ -2,6 +2,7 @@ import os
 import select
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -322,23 +323,49 @@ def test_sudo_validation_does_not_stop_on_a_tostop_terminal(tmp_path, where):
 	sudo.write_text('#!/bin/sh\necho "sudo: a password is required" >&2\nexit 1\n')
 	sudo.chmod(0o755)
 	master, slave = pty.openpty()
+	proc = None
+	shown = b''
+
+	def read_some(seconds):
+		# what the probe wrote to its terminal ( a traceback, sudo's refusal, for a failure's message ); b'' when there is none
+		try:
+			if select.select([master], [], [], seconds)[0]:
+				return os.read(master, 4096)
+		except OSError:
+			pass
+		return b''
+
 	try:
 		attrs = termios.tcgetattr(slave)
 		attrs[3] |= termios.TOSTOP
 		termios.tcsetattr(slave, termios.TCSANOW, attrs)
-		proc = subprocess.run([sys.executable, '-c', _TOSTOP_PROBE, str(PACKAGE_ROOT), where, str(sudo)], stdin=slave,
-			stdout=subprocess.PIPE, stderr=slave, start_new_session=True, universal_newlines=True, timeout=60)
-		# what the probe wrote to its terminal ( a traceback, sudo's refusal ), for a failure's message
-		shown = b''
-		while select.select([master], [], [], 0)[0]:
-			try:
-				data = os.read(master, 4096)
-			except OSError:
-				break
-			if not data:
-				break
+		proc = subprocess.Popen([sys.executable, '-c', _TOSTOP_PROBE, str(PACKAGE_ROOT), where, str(sudo)], stdin=slave,
+			stdout=subprocess.PIPE, stderr=slave, start_new_session=True, universal_newlines=True)
+		# The terminal is read while the probe runs, not after it ends: on macOS a session leader that holds a terminal as
+		# its controlling terminal cannot exit ( state "?Es", unkillable ) while what it wrote there is unread in the master,
+		# and in the foreground run that is sudo's refusal; reading frees it at once. The probe's own LIMIT is 10 s, so one
+		# that has not ended in 60 s is hung: it is killed and read until it is gone ( 10 s more, which one that waits on
+		# unread output does not need ), so that a failure fails and does not hang
+		end = time.monotonic() + 60
+		while proc.poll() is None and time.monotonic() < end:
+			shown += read_some(0.05)
+		hung = proc.poll() is None
+		if hung:
+			proc.kill()
+			end = time.monotonic() + 10
+			while proc.poll() is None and time.monotonic() < end:
+				shown += read_some(0.05)
+		data = read_some(0)
+		while data:
 			shown += data
+			data = read_some(0)
+		assert not hung, ('the probe did not end in 60 s', proc.poll(), shown)
+		out = proc.stdout.read()
 	finally:
+		if proc is not None:
+			if proc.poll() is None:
+				proc.kill()
+			proc.stdout.close()
 		os.close(master)
 		os.close(slave)
-	assert proc.stdout == where + ' 0\n', shown
+	assert out == where + ' 0\n', shown
