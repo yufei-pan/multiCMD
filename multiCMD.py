@@ -30,7 +30,7 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.78'
+version = '1.79'
 __version__ = version
 COMMIT_DATE = '2026-11-30'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
