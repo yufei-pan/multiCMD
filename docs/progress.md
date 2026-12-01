@@ -10,6 +10,9 @@ State at 2026-11-30: v1.78 is the latest release (1.71 to 1.78 released the same
 
 ## Open work
 
+### multiCMD 1.79 (no written plan: one test fix)
+- **The test of sudo's validation on a tostop terminal hangs on macOS** (`tests/test_sudo.py::test_sudo_validation_does_not_stop_on_a_tostop_terminal[foreground]`, new in 1.71; found by the week-50 roll-up gate on the Mac, Python 3.9.6 and 3.11, 2026-11-30). On macOS a session leader that holds a pty as its terminal cannot exit while what it wrote there is unread; the test reads the pty only after the probe ends, so both wait for good (`subprocess.run`'s timeout cannot reap a child that is already exiting). A test bug: the library is the same, and a real terminal reads what is written. State: fixing (f179mc, 2026-11-30, branch feat/179): the test reads the pty while the probe runs; then a review, release, and the gate's runs again for the roll-up pin (1.78 passed everywhere else). From: the roll-up gate, not asked.
+
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
 - **The embedded copies.** hpcp, statblk and statbtrfs paste `multiCMD_min_zlib_a85.py` from a release tag; each tool's own progress file has the row for taking a new version.
