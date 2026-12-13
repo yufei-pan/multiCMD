@@ -512,7 +512,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - What the operator sees: a command that closes its stdout or stderr and runs on (`sh -c 'sleep 62; exec 2>&-; sleep 22'`)
   is watched from then on as a new command is: its wait steps start at 1.79's backoff again and grow back over a minute,
   so its thread wakes about 590 times a second for the first second after the close, 138 at 3 to 6 s, 33 at 16 to 21 s,
-  where it woke about 10 before. Still fewer wakeups than 1.79 at every moment; most commands close their output only as
+  where it woke about 10 before. Never more wakeups than 1.79; most commands close their output only as
   they exit.
 - Why: the wait restarts its backoff after each wake so that an exit which follows the output's end is found at once, and
   the restart also resets the age the steps grow with.

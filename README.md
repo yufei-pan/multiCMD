@@ -581,14 +581,16 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   command in steps that grow with its age: 1.79's steps (at most 1.6 ms) for its first second, then a 600th of its age, at
   most 0.1 s; a stop and the end of the command's output wake it at once. A command that has run a minute wakes its thread
   about 10 times a second (1.79: about 590), for a small share of 1.79's CPU. After one of its output streams ends while it
-  runs on, it is watched as a new command is: its steps start short again and grow back over a minute (still fewer wakeups
-  than 1.79). In a command's first second it wakes as often as in 1.79 and takes more CPU, up to about 1.8 times.
+  runs on, it is watched as a new command is: its steps start short again and grow back over a minute (never more wakeups
+  than 1.79). In a command's first second it wakes as often as in 1.79 and takes more CPU, up to about 1.8 times; on a
+  busy host, up to about 1.3 times for its first few seconds.
 - Faster: the end of a command's output, most often its exit, is looked at once it happens: once a command has run a
   moment, its last output to the call's return took 0.1 to 0.6 ms, where 1.79 took 0.5 to 1.5 ms. A short command returns
-  as fast as in 1.79, a stop (`task.stop = True`, `stop()`) is found at once, where 1.79 found it at its next step (up to
-  1.6 ms later), and an inactivity timeout when it is due.
-- Changed: what wakes nothing is found at the wait's next step, at most a 600th of the command's age and 0.1 s later (1.79:
-  at most 1.6 ms): a command's exit while something it started still holds its output open, a stop that follows stdout's
+  as fast as in 1.79, a stop (`task.stop = True`, `AsyncExecutor.stop()`) is found at once, where 1.79 found it at its next
+  step (up to 1.6 ms later), and an inactivity timeout when it is due (unless the system clock is set back meanwhile, on
+  Python before 3.11 or built on glibc before 2.30: then up to that much later, once).
+- Changed: what wakes nothing is found at the wait's next step, at most 1.6 ms or a 600th of the command's age, whichever
+  is more, and at most 0.1 s later (1.79: at most 1.6 ms): a command's exit while something it started still holds its output open, a stop that follows stdout's
   reader quitting, and `_thread.interrupt_main()`. A real Ctrl-C is as before (checked on Linux).
 - `Task.stop` is now a property that keeps its value in the task's dict: reading and setting it, `vars()`, pickles and
   copies are as in 1.79. `del task.stop` raises `AttributeError` (1.79 deleted it), and a `Task` made without its
