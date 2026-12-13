@@ -1541,8 +1541,9 @@ def _spawn(argv, stdout, stderr, env=None, explicit=False, started=None, pass_fd
 	- any other failure to exec the command ( ENOEXEC, E2BIG, ELOOP of its path, ... ) is _ExecRefused ( 126 );
 	- a failure to start multiCMD's own launcher ( the exec wrapper's interpreter, fork, pipes, /dev/null ) is never
 	  the command's: it stays an internal error whose message and traceback say what went wrong, and so does an
-	  open-file limit met on the way ( _OUT_OF_DESCRIPTORS: the start waits for descriptors, see _start ). Only E2BIG
-	  is the command's even then, as its arguments and environment travel in the wrapper's.
+	  open-file limit met on the way ( _OUT_OF_DESCRIPTORS: the process's, EMFILE, makes the start wait for descriptors, see
+	  _start; the system's, ENFILE, fails it ). Only E2BIG is the command's even then, as its arguments and environment
+	  travel in the wrapper's.
 	The exec wrapper applies the same rule in the command's process ( see _PGROUP_EXEC ). Popen ( Python 3.11+, or a
 	frozen app ) would try every PATH entry and report one error from any of them, and look them up with
 	os.get_exec_path() ( see _search_dirs ), so a bare name is looked up here, one regular file at a time, and Popen
@@ -1601,9 +1602,15 @@ def _handover_pipe():
 	'''
 	r, w = os.pipe()
 	low = []
-	while r <= 2:
-		low.append(r)
-		r = os.dup(r)
+	try:
+		while r <= 2:
+			low.append(r)
+			r = os.dup(r)
+	except BaseException:
+		# ( a dup that meets the open-file limit leaves the pipe's two ends and the ones moved on from open otherwise )
+		for fd in low + [w]:
+			os.close(fd)
+		raise
 	for fd in low:
 		os.close(fd)
 	return r, w
@@ -1986,7 +1993,10 @@ def _cut_by_exit(task):
 
 # commands between their start's check of _cut_by_exit and their registration: Task -> None ( see _kill_running_at_exit )
 _starting = {}
-# how long the exit hook waits for those to be registered, in seconds
+# the starts waiting for descriptors ( _await_descriptors ): Task -> None. Not in _starting meanwhile: that is the one start
+# that looks, and the starts that wait must not hold the others' looks off
+_awaiting = {}
+# how long the exit hook waits for those to be registered, and for the waits to end, in seconds
 _EXIT_START_WAIT = 1.0
 
 def _kill_running_at_exit():
@@ -1999,8 +2009,9 @@ def _kill_running_at_exit():
 	_execute ). A start that passed that check just before is counted in _starting from before the check until its
 	command is registered ( or it fails ): the hook waits for those, up to _EXIT_START_WAIT, so that its look at the
 	registry sees their commands, and looks at the registry again after each kill, until nothing new is in it. A start
-	that waits for descriptors ( _start ) is not counted meanwhile: the hook does not wait for it, and it fails ( 'not
-	started: the interpreter is exiting' ).
+	that waits for descriptors ( _start; in _awaiting, not in _starting ) fails ( 'not started: the interpreter is exiting' )
+	at its next step, and the hook waits for that as well, in the same time: a thread that wakes as the interpreter
+	finalizes ends there, and with every descriptor taken glibc cannot load libgcc_s for it ( 2.41 aborts the process ).
 	An interrupt in the hook ( a Ctrl-C pressed again while it waits for a command to end ) sends SIGKILL ( on Windows
 	kill() ) at once to every command still registered, and is raised on.
 	'''
@@ -2025,7 +2036,7 @@ def _kill_registered():
 	'''The exit hook's work, with no stop handler of its own ( internal, see _kill_running_at_exit )'''
 	# ( bounded: a start held up there, a write to a full stdout say, must not hold up the exit )
 	deadline = time.monotonic() + _EXIT_START_WAIT
-	while _starting and time.monotonic() < deadline:
+	while (_starting or _awaiting) and time.monotonic() < deadline:
 		time.sleep(0.005)
 	killed = set()
 	while True:
@@ -2042,16 +2053,20 @@ def _forget_the_parents_commands():
 	In a child that fork() made, before any of its own code runs ( internal ): the registered commands, the exited ones whose
 	output is still being read ( _draining ), the starts under way and the waits ( _watching ) are its parent's, as the threads
 	that run them stay there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too )
-	stops them, and its exit does not wait for a start of its parent's. So are the commands inside _execute ( _executing ),
-	which no start in the child waits for, and the child gets a gate of its own ( _fd_gate ), as a start of the parent's may
-	hold the parent's. The child's own commands are registered from then on as anywhere.
+	stops them, and its exit does not wait for a start of its parent's. So are the starts waiting for descriptors ( _awaiting )
+	and the commands inside _execute ( _executing ), which no start in the child waits for, and the child gets a gate of its
+	own ( _fd_gate ), as a start of the parent's may hold the parent's. Whether the process has said that commands wait for
+	descriptors ( _FD_WAIT_SAID ) is its own too: the child says it again at its first wait. The child's own commands are
+	registered from then on as anywhere.
 	'''
 	global _fd_gate
 	_live_procs.clear()
 	_draining.clear()
 	_starting.clear()
+	_awaiting.clear()
 	_watching.clear()
 	_executing.clear()
+	_FD_WAIT_SAID.clear()
 	_fd_gate = threading.Lock()
 
 if hasattr(os, 'register_at_fork'):
@@ -2095,13 +2110,16 @@ def _open_pty(reserved=0):
 		( int, int ) | ( None, None ): The master and slave file descriptors, or None when no pty can be opened
 	@raises:
 		OSError: EMFILE when no descriptor is free for it: the start waits for descriptors ( _start ), it does not fall back
-			to pipes
+			to pipes. ENFILE, the system's table full, as it is: the start fails ( -1 ), as one on pipes does
 	'''
 	global _PTY_WARNED
 	try:
 		# not pty.openpty(), which takes an EMFILE for 'out of pty devices'
 		master, slave = os.openpty()
 	except (AttributeError, OSError) as e:
+		if isinstance(e, OSError) and e.errno == errno.ENFILE:
+			# ( no wait can give back what other programs hold; the look below could not tell it from the process's own limit )
+			raise
 		if isinstance(e, OSError) and (e.errno == errno.EMFILE or not _descriptors_free(1)):
 			# ( no descriptor free: glibc 2.17 to 2.31, CentOS 7's and Rocky 8's among them, then tries BSD ptys and reports
 			# their ENOENT; 2.41 reports EMFILE )
@@ -2210,8 +2228,9 @@ def _watch_steps(task, proc, timeout, wake):
 # the commands inside _execute ( see _start ), from just before their start to the end of their output: Task -> None. They
 # hold descriptors, or are about to, and give them back; a start that waits for descriptors is not among them
 _executing = {}
-# held by the one start that looks for free descriptors ( _await_descriptors ), never on the main thread: the other starts
-# that met the open-file limit, and the starts that come while it is held, wait behind it, so one thread looks at a time
+# held by the start, on a thread other than the main one, that looks for free descriptors ( _await_descriptors ): the other
+# such starts that met the open-file limit, and the ones that come while it is held, queue behind it. The main thread never
+# takes it ( a Ctrl-C there could leave it held ) and looks for itself: _starting keeps its look apart from the holder's
 _fd_gate = threading.Lock()
 # the pipes a look opens for one start ( _descriptors_free ): 8 descriptors, for the 7 a start holds at most at once
 # ( Popen's /dev/null, two output pipes and its error pipe; a pty's start 5 ); the exec wrapper ( Python before 3.11 ) adds
@@ -2233,38 +2252,58 @@ def _descriptors_free(pipes=None):
 		for _ in range(pipes):
 			fds.extend(os.pipe())
 		return True
-	except OSError:
+	except OSError as e:
+		if e.errno not in _OUT_OF_DESCRIPTORS:
+			# not a lack of descriptors: what a signal handler of the program's raised ( TimeoutError is an OSError ) goes on
+			raise
 		return False
 	finally:
 		for fd in fds:
 			os.close(fd)
 
-def _await_descriptors(task):
+def _say_wait(quiet):
 	'''
-	Wait for the descriptors of a start that met the open-file limit, or that came while another start waits for them
-	( internal ). One worker thread looks at a time, holding _fd_gate; the main thread takes no lock a Ctrl-C could leave
-	held, and looks for itself. It looks in _watch's steps, and only as the one start under way ( _starting ): no other look
-	and no start already under way holds descriptors meanwhile. A start that begins during the look may take the room it
+	Say on stderr that commands wait for descriptors ( internal ): the first wait of the process says it, unless its call is
+	quiet ( a quiet call's wait leaves it for the next ), and a forked child says it again ( _forget_the_parents_commands )
+	'''
+	# ( a token of this wait's own: the same task can wait again )
+	said = object()
+	if not quiet and _FD_WAIT_SAID.setdefault('by', said) is said:
+		_write_error(f'{"mcmd" if _display.cli else "multiCMD"}: too many open files: commands wait to start until others '
+			'end (raise ulimit -n to run more at once)')
+
+def _await_descriptors(task, quiet):
+	'''
+	Wait for the descriptors of a start that met the open-file limit, or that came while a start on a worker thread waits
+	for them ( internal ). One worker thread looks at a time, holding _fd_gate; the main thread takes no lock a Ctrl-C could
+	leave held, and looks for itself. It looks in _watch's steps, and only as the one start under way ( _starting ): no other
+	look and no start already under way holds descriptors meanwhile. A start that begins during the look may take the room it
 	found ( its own start then fails, and waits again ); the starts that come while the gate is held queue behind it
-	instead ( see _start ).
+	instead ( see _start ). The first wait of the process that really waits ( sleeps a step, or queues for the gate ) says so
+	on stderr, unless quiet ( _say_wait ).
 	@returns:
 		bool | None: True once they are free, False when none can come: no other command of multiCMD's is starting, running
 			or being read ( _starting, _executing ), so nothing would give any back; either way the start is under way from
 			then ( in _starting ). None when the task is to stop ( _stops ) or the interpreter is exiting ( _cut_by_exit )
 	'''
-	# ( the exit hook waits for the starts under way, not for one that waits )
-	_starting.pop(task, None)
-	if _thread.get_ident() == threading.main_thread().ident:
-		return _await_descriptors_steps(task)
-	while not _fd_gate.acquire(True, _WATCH_STEP):
-		if _stops(task) or _cut_by_exit(task):
-			return None
 	try:
-		return _await_descriptors_steps(task)
+		# ( in _awaiting from before it leaves _starting: the exit hook waits for the starts under way, and for these )
+		_awaiting[task] = None
+		_starting.pop(task, None)
+		if _thread.get_ident() == threading.main_thread().ident:
+			return _await_descriptors_steps(task, quiet)
+		while not _fd_gate.acquire(True, _WATCH_STEP):
+			if _stops(task) or _cut_by_exit(task):
+				return None
+			_say_wait(quiet)
+		try:
+			return _await_descriptors_steps(task, quiet)
+		finally:
+			_wake(_fd_gate)
 	finally:
-		_wake(_fd_gate)
+		_awaiting.pop(task, None)
 
-def _await_descriptors_steps(task):
+def _await_descriptors_steps(task, quiet):
 	'''_await_descriptors's loop ( internal ): a function of its own, as _watch_steps is'''
 	began = time.monotonic()
 	backoff = _WATCH_BACKOFF
@@ -2280,6 +2319,7 @@ def _await_descriptors_steps(task):
 			if not _executing:
 				return False
 		_starting.pop(task, None)
+		_say_wait(quiet)
 		time.sleep(_watch_step(time.monotonic() - began, backoff))
 		if backoff < _WATCH_BACKOFF_END:
 			backoff *= 2
@@ -2287,9 +2327,10 @@ def _await_descriptors_steps(task):
 def _start(task, timeout, quiet, decor, use_pty):
 	'''
 	_execute, for a start that may meet the open-file limit ( internal ): a start that fails with EMFILE before its command
-	exists, or that comes while another start waits for descriptors, waits for them ( _await_descriptors ) and is made again
-	then, whole; when none can come it is made once more, and fails as any start does ( -1 ). The first start of the process
-	to wait says so on stderr, unless its call is quiet.
+	exists, or that comes while the start on a worker thread that looks for descriptors holds _fd_gate, waits for them
+	( _await_descriptors ) and is made again then, whole; when none can come it is made once more, and fails as any start
+	does ( -1 ). The system's table full ( ENFILE ) is no such wait: it fails at once. The first start of the process to
+	wait says so on stderr, unless its call is quiet.
 	@returns:
 		bool: False when the task was stopped while it waited: it never started
 	'''
@@ -2297,12 +2338,14 @@ def _start(task, timeout, quiet, decor, use_pty):
 	last = False
 	while True:
 		if wait:
-			# ( a token of this wait's own: the same task can wait again )
-			said = object()
-			if not quiet and _FD_WAIT_SAID.setdefault('by', said) is said:
-				_write_error(f'{"mcmd" if _display.cli else "multiCMD"}: too many open files: commands wait to start until others '
-					'end (raise ulimit -n to run more at once)')
-			free = _await_descriptors(task)
+			try:
+				free = _await_descriptors(task, quiet)
+			except Exception:
+				if _thread.get_ident() == threading.main_thread().ident:
+					# only waits there ( steps and looks ): what is raised into it is what a signal handler of the
+					# program's raised, and is raised on as an interrupt is, the task unfinished ( see __run_command )
+					task._finalized = True
+				raise
 			if _cut_by_exit(task):
 				raise RuntimeError('not started: the interpreter is exiting')
 			if free is None:
@@ -2758,6 +2801,8 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 			# as it was: that is the caller's request ), like a skipped queued command
 			task._env = task._extra_env = None
 			return task.stdout + task.stderr if with_stdErr else task.stdout
+		# whether it was stopped while it waited for descriptors
+		skipped = False
 		try:
 			# a start from here until its command is registered ( see _execute ) is one the exit hook waits for
 			_starting[task] = None
@@ -2777,7 +2822,9 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				# that imports multiCMD a header that fails stops nothing: the command runs, and stops if its output keeps coming
 				return task.stdout + task.stderr if with_stdErr else task.stdout
 			if not _start(task, timeout, quiet, decor, use_pty):
-				# stopped while it waited for descriptors: skipped as at the top, unfinished
+				# stopped while it waited for descriptors: skipped as at the top, unfinished ( not finalized below: an
+				# executor's join() reports it skipped, as it does a queued one )
+				skipped = True
 				return task.stdout + task.stderr if with_stdErr else task.stdout
 		except Exception as e:
 			if task._finalized:
@@ -2793,7 +2840,8 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				_fail_task(task, str(e), e, quiet)
 		finally:
 			_starting.pop(task, None)
-			task._finalized = True
+			if not skipped:
+				task._finalized = True
 			# whatever happened, a long-lived executor keeps its tasks, not the environments they were given
 			task._env = task._extra_env = None
 		if not quiet:

@@ -3,6 +3,7 @@ A start that meets the open-file limit ( 1.81 ): it waits until another command 
 starts then, one waiter looking at a time ( _fd_gate ); with none to come it fails at once ( -1, never 126 ). Each case runs
 real commands in a child Python under a low limit ( resource.setrlimit ), so the test process keeps its own.
 '''
+import errno
 import json
 import os
 import select
@@ -14,6 +15,7 @@ import time
 
 import pytest
 
+import multiCMD
 from conftest import PACKAGE_ROOT, pid_gone
 
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='setrlimit and the descriptors of a start: POSIX only')
@@ -28,7 +30,9 @@ root, limit, args = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
 if sys.version_info < (3, 11):
 	# Popen before 3.11 keeps what its _get_handles opened before the pipe that failed ( 3.11 closes it ): closed here as
-	# 3.11 does, so that what a case finds left open is multiCMD's own
+	# 3.11 does, so that what a case finds left open is multiCMD's own. The leak is Popen's, not multiCMD's: a start that
+	# fails for good leaves at most one more of it than 1.80's did, and a run of many starts far fewer ( 3 to 4 left open
+	# against 13 and 463 in 1,000 )
 	_get_handles = subprocess.Popen._get_handles
 	def _closing_get_handles(self, stdin, stdout, stderr):
 		try:
@@ -52,15 +56,22 @@ if sys.version_info < (3, 11):
 _IMPORT = r'''
 sys.path.insert(0, root)
 import multiCMD
+'''
+
+# ( a case that is about a thread's end with no descriptor free leaves it out )
+_PRELOAD = r'''
 if sys.platform.startswith('linux'):
 	# the first thread to end loads libgcc_s for glibc's pthread_exit ( Python 3.6 here ): a process with no descriptor free
-	# for it then aborts, and one with a descriptor free holds it for a moment after the thread's join returned. Loaded here
+	# for it then aborts ( docs/limitations.md ), and one with a descriptor free holds it for a moment after the thread's join
+	# returned. Loaded here
 	import ctypes
 	try:
 		ctypes.CDLL('libgcc_s.so.1')
 	except OSError:
 		pass
+'''
 
+_HELPERS = r'''
 def open_fds():
 	"""The open descriptors, by fstat: a listing of /proc/self/fd or /dev/fd needs one free"""
 	fds = []
@@ -87,9 +98,9 @@ def hold_all_but(room):
 # the starts that waited for descriptors
 waits = []
 _await_descriptors = multiCMD._await_descriptors
-def _counting_await(task):
+def _counting_await(task, *more):
 	waits.append(task)
-	return _await_descriptors(task)
+	return _await_descriptors(task, *more)
 multiCMD._await_descriptors = _counting_await
 
 def wait_until(condition, wait=60):
@@ -108,10 +119,11 @@ def report(**fields):
 '''
 
 
-def run_child(body, *args, before='', limit=LIMIT, timeout=120):
+def run_child(body, *args, before='', limit=LIMIT, timeout=120, preload=True):
 	'''Run body in a child Python under the open-file limit; its last stdout line ( report() ), its stderr'''
-	proc = subprocess.run([sys.executable, '-c', _HEAD + before + _IMPORT + body, str(PACKAGE_ROOT), str(limit)] +
-		[str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=timeout)
+	proc = subprocess.run([sys.executable, '-c', _HEAD + before + _IMPORT + (_PRELOAD if preload else '') + _HELPERS + body,
+		str(PACKAGE_ROOT), str(limit)] + [str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+		universal_newlines=True, timeout=timeout)
 	assert proc.returncode == 0, proc.stderr
 	return json.loads(proc.stdout.splitlines()[-1]), proc.stderr
 
@@ -136,8 +148,10 @@ elif route == 'fire-and-forget':
 else:
 	executor = multiCMD.AsyncExecutor(max_threads=0, quiet=True)
 	tasks = executor.run_commands(commands)
-# the commands that fit run until go exists, so the others meet the limit for sure
-wait_until(lambda: waits)
+# the commands that fit run until go exists, so the others meet the limit for sure. They go on a second after every command
+# waits or runs, so that a start that gave up instead of waiting ( -1 ) would have done so by then
+wait_until(lambda: len(set(waits) | set(multiCMD._executing.copy())) >= count)
+time.sleep(1)
 os.mkdir(go)
 if route in ('wait', 'pty'):
 	thread.join()
@@ -161,7 +175,7 @@ def test_more_commands_than_fit_all_run(tmp_path, route):
 	assert out['left_open'] == [] and out['closed'] == []
 	if route == 'pty':
 		assert out['ptys'] == [True] * count
-	# quiet: nothing on stderr
+	# quiet: neither the wait line nor the pty warning on stderr
 	assert 'cannot open a pty' not in err and WAITS_SAID not in err
 
 
@@ -199,6 +213,8 @@ def test_mcmd_m_0_runs_more_commands_than_fit_and_says_once_that_they_wait(tmp_p
 	proc = start_cli(['-m', '0'] + [command] * 40)
 	try:
 		said = read_line_saying(proc.stderr, WAITS_SAID)
+		# a second on, as the routes do: a start that gave up instead of waiting would have failed by then
+		time.sleep(1)
 		go.touch()
 		out, err = proc.communicate(timeout=60)
 	finally:
@@ -256,9 +272,9 @@ def test_a_start_that_finds_no_descriptor_and_nothing_to_wait_for_fails_at_once(
 		# 0.01 s measured; a second is a wide allowance for a loaded host, against a wait of any length
 		assert took < 1, case
 		assert unchanged, case
-	codes = {room: code for room, _, code, _, _, _, _ in out['results']}
-	# room for nothing fails; room for a whole start, the wrapper's and a pty's included, runs
-	assert codes[0] == -1 and codes[12] == 0
+	# room for nothing fails; room for a whole start, the wrapper's and a pty's included, runs: a bare name and a path alike
+	assert [code for room, _, code, _, _, _, _ in out['results'] if room == 0] == [-1, -1]
+	assert [code for room, _, code, _, _, _, _ in out['results'] if room == 12] == [0, 0]
 	assert 'cannot open a pty' not in err and WAITS_SAID not in err
 
 
@@ -290,16 +306,115 @@ for wrapper in (False, True):
 		for fd in held:
 			os.close(fd)
 		results.append([wrapper, room, free, after == before])
-report(results=results, pipes=multiCMD._START_PIPES)
+report(results=results)
 '''
 
 
 def test_a_look_for_free_descriptors_closes_what_it_opened_wherever_it_fails():
 	out, _ = run_child(_LOOK)
 	for wrapper, room, free, unchanged in out['results']:
-		# as many as one start opens at once: 4 pipes, and the exec wrapper's hand-over pipe
-		assert free == (room >= 2 * (out['pipes'] + wrapper)), (wrapper, room, free)
+		# A start holds 7 descriptors at most ( Popen's /dev/null, its two output pipes and its error pipe ) and the exec
+		# wrapper's hand-over pipe 2 more: the look wants one descriptor more than that, 8 and 10. Literals, so that a wrong
+		# _START_PIPES fails here and not only as a livelock of the starts under _ROOMS
+		assert free == (room >= (10 if wrapper else 8)), (wrapper, room, free)
 		assert unchanged, (wrapper, room)
+
+
+def test_a_look_for_free_descriptors_lets_a_handler_exception_through(monkeypatch):
+	# TimeoutError, the program's own timeout say, is an OSError: it is not a lack of descriptors
+	def pipe():
+		raise TimeoutError('the program own timeout')
+	monkeypatch.setattr(os, 'pipe', pipe)
+	with pytest.raises(TimeoutError):
+		multiCMD._descriptors_free()
+
+
+@pytest.mark.parametrize('error', [errno.EMFILE, errno.ENFILE])
+def test_a_look_for_free_descriptors_finds_none_in_either_table(monkeypatch, error):
+	def pipe():
+		raise OSError(error, os.strerror(error))
+	monkeypatch.setattr(os, 'pipe', pipe)
+	assert not multiCMD._descriptors_free()
+
+
+_HANDOVER = r'''
+# the exec wrapper's hand-over pipe, where the program has closed 0, 1 and 2: the pipe's ends are numbered from 0, and the
+# read end is moved up past 2 by a dup each, which meets the limit with only those three free
+sys.stdout, sys.stderr = os.fdopen(os.dup(1), 'w'), os.fdopen(os.dup(2), 'w')
+held = hold_all_but(0)
+for fd in (0, 1, 2):
+	os.close(fd)
+before = open_fds()
+try:
+	multiCMD._handover_pipe()
+except OSError as e:
+	error = e.errno
+else:
+	error = None
+report(error=error, left_open=sorted(set(open_fds()) - set(before)))
+'''
+
+
+def test_the_handover_pipe_leaves_nothing_open_when_it_meets_the_limit():
+	out, _ = run_child(_HANDOVER)
+	assert out['error'] == errno.EMFILE
+	# 1.80: its two ends, and the ones it moved on from, stayed open
+	assert out['left_open'] == []
+
+
+_ENFILE = r'''
+import errno
+pty = args[0] == 'pty'
+def the_system_table_is_full(*more, **kwargs):
+	raise OSError(errno.ENFILE, os.strerror(errno.ENFILE))
+os.pipe = os.openpty = the_system_table_is_full
+start = time.monotonic()
+task = multiCMD.run_command(['true'], quiet=False, return_object=True, pty=pty)
+report(code=task.returncode, first=task.stderr[0], waited=len(waits), took=time.monotonic() - start)
+'''
+
+
+@pytest.mark.parametrize('pty', ['pipes', 'pty'])
+def test_a_start_that_meets_the_systems_limit_fails_at_once_without_waiting(pty):
+	# no wait can give back what other programs hold: -1 for the system's table as for the process's with nothing to wait for.
+	# ( On a pty the failed look for room could not tell the two apart, and the start waited; 1.81's build )
+	out, err = run_child(_ENFILE, pty)
+	assert out['code'] == -1 and '[Errno 23]' in out['first']
+	assert out['waited'] == 0
+	# 0.01 s measured; a second is a wide allowance for a loaded host, against a wait of any length
+	assert out['took'] < 1
+	assert WAITS_SAID not in err
+
+
+_FAILS_AT_ONCE = r'''
+go = args[0]
+sys.stderr.write('before\n')
+sys.stderr.flush()
+held = hold_all_but(0)
+# nothing of multiCMD's runs: the start fails at once, -1
+task = multiCMD.run_command(['true'], quiet=False, return_object=True)
+for fd in held:
+	os.close(fd)
+codes = [task.returncode, len(waits)]
+sys.stderr.write('after\n')
+sys.stderr.flush()
+thread = threading.Thread(target=multiCMD.run_commands, args=([blocked_until(go)] * 40,), kwargs={'max_threads': 0,
+	'quiet': False}, daemon=True)
+thread.start()
+wait_until(lambda: len(waits) > 1)
+os.mkdir(go)
+thread.join()
+report(first=codes)
+'''
+
+
+def test_a_start_that_fails_at_once_does_not_say_that_commands_wait(tmp_path):
+	out, err = run_child(_FAILS_AT_ONCE, tmp_path / 'go')
+	assert out['first'] == [-1, 1]
+	said, later = err.split('after\n')
+	# not before a start that waits for nothing ( 1.81's build said it, and the later wait that is real then said nothing )
+	assert WAITS_SAID not in said
+	assert later.count(WAITS_SAID) == 1
 
 
 # ---- a start that meets the limit once, while others start
@@ -325,9 +440,9 @@ report(codes=[task.returncode for task in tasks], met=sorted(met), waited=len(se
 '''
 
 
-def test_a_start_that_meets_the_limit_once_while_others_start_waits_and_runs():
+def test_a_start_that_meets_the_limit_once_waits_and_runs():
 	out, _ = run_child(_ONCE)
-	# 1.80: those ten failed, and starts on other threads meanwhile ( 126 on Python 3.11+, from Popen's /dev/null; -1 before )
+	# 1.80: those ten failed ( -1 )
 	assert out['codes'] == [0] * 20
 	assert out['met'] == list(range(1, 20, 2))
 	assert set(range(1, 20, 2)) <= {int(index) for index in out['waiting']}
@@ -377,10 +492,11 @@ def test_a_start_waits_behind_running_commands_and_the_main_thread_takes_no_gate
 	# 1.80: both -1 at once
 	for code, start in (out['behind'], out['serial']):
 		assert code == 0
-		# started only once a running command's 1.5 s sleep was over ( 0.1 s for the moment between its exec and its
-		# start_time ), and soon after the last one ended ( a step is 2.5 ms at that age; a second is a wide allowance )
-		assert began + 1.4 <= start < ended + 1
-	# ( a start whose look found room waits again when a start on another thread took that room first )
+		# started only once a running command's 1.5 s sleep was over ( its start_time follows its exec by a few ms, and a
+		# loaded host may stretch that: 1 s still separates a wait from none ), and soon after the last one ended ( a step is
+		# 2.5 ms at that age; a second is a wide allowance )
+		assert began + 1.0 <= start < ended + 1
+	# both starts waited ( one that looks again when a start on another thread took its room first waits once more: not pinned )
 	assert out['waited'] >= 2
 	# the main thread looks for itself: a Ctrl-C there could leave a lock held
 	assert out['main'] == 0 and out['others'] >= 1
@@ -429,14 +545,17 @@ def after_the_exit_hook():
 	# registered before multiCMD, so it runs after multiCMD's exit hook
 	multiCMD.join_threads(timeout=10)
 	report(waiting=[[task.returncode, task.start_time, any('the interpreter is exiting' in line for line in task.stderr)]
-		for task in waiting], first=[task.returncode for task in first], ended=time.monotonic() - ending)
+		for task in waiting], first=[task.returncode for task in first], ended=time.monotonic() - ending,
+		ends=[task.end_time - exit_began for task in waiting])
 atexit.register(after_the_exit_hook)
 '''
 
+# The commands ignore SIGTERM, so that the room the waits look for comes only with the hook's SIGKILL, a second on: what
+# ends the waits sooner is the hook's own mark ( _cut_by_exit )
 _EXIT = r'''
 pids = args[0]
-first = multiCMD.run_commands([['sh', '-c', 'echo $$ >> "$1"; exec sleep 30', 'sh', pids]] * 5, max_threads=0, quiet=True,
-	return_object=True, wait_for_return=False)
+first = multiCMD.run_commands([['sh', '-c', 'trap "" TERM; echo $$ >> "$1"; while :; do sleep 0.05; done', 'sh', pids]] * 5,
+	max_threads=0, quiet=True, return_object=True, wait_for_return=False)
 def written():
 	with open(pids) as f:
 		return len(f.read().split())
@@ -445,6 +564,7 @@ held = hold_all_but(1)
 waiting = multiCMD.run_commands([['true']] * 2, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
 wait_until(lambda: len(waits) == 2)
 ending = time.monotonic()
+exit_began = time.time()
 '''
 
 
@@ -454,10 +574,123 @@ def test_the_exit_hook_ends_a_wait_for_descriptors(tmp_path):
 	# never started: they fail with the hook's reason, as a start the hook keeps from running does
 	assert out['waiting'] == [[-1, None, True]] * 2
 	assert None not in out['first']
-	# the hook's kill and the waits' next steps ( 0.1 s ); a few seconds are a wide allowance
+	# at the waits' next step, 0.1 s on ( 0.5 s is a wide allowance ), not when the hook's SIGKILL, a second on, gave room
+	assert all(0 <= ends < 0.5 for ends in out['ends']), out['ends']
+	# the hook's kill, a second and a bit; a few seconds are a wide allowance
 	assert out['ended'] < 5
 	started = [int(pid) for pid in pids.read_text().split()]
 	assert len(started) == 5 and all(pid_gone(pid) for pid in started)
+
+
+# the whole table taken and a start waiting ( for a command that runs on in the background, holding its output: the hook
+# leaves it alone ) when the program ends. libgcc_s is not loaded ahead: a daemon thread that wakes as the interpreter
+# finalizes ends there, and glibc loads libgcc_s for it ( 2.41: pthread_exit ), which takes a descriptor
+_EXIT_WAITING = r'''
+pids = args[0]
+multiCMD.run_commands([['sh', '-c', 'sleep 60 & echo $! > "$1"', 'sh', pids]], quiet=True, wait_for_return=False)
+# ( a stat takes no descriptor )
+wait_until(lambda: os.path.exists(pids) and os.path.getsize(pids) > 0)
+held = hold_all_but(0)
+multiCMD.run_commands([['true']], max_threads=0, quiet=True, wait_for_return=False)
+wait_until(lambda: waits)
+report(waited=len(waits))
+'''
+
+_THREAD_ENDS = r'''
+import os, resource, threading
+resource.setrlimit(resource.RLIMIT_NOFILE, (64, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+held = []
+try:
+	while True:
+		held.append(os.open(os.devnull, os.O_RDONLY))
+except OSError:
+	pass
+thread = threading.Thread(target=lambda: None)
+thread.start()
+thread.join()
+'''
+
+
+def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(tmp_path):
+	if subprocess.run([sys.executable, '-c', _THREAD_ENDS]).returncode != 0:
+		pytest.skip('here a thread that ends with no descriptor free aborts the process, whatever multiCMD does: glibc loads libgcc_s '
+			'then ( docs/limitations.md )')
+	pids = tmp_path / 'pids'
+	try:
+		out, err = run_child(_EXIT_WAITING, pids, preload=False)
+	finally:
+		# what the case left running in the background, by the pid it wrote
+		for pid in pids.read_text().split() if pids.exists() else []:
+			try:
+				os.kill(int(pid), signal.SIGKILL)
+			except ProcessLookupError:
+				pass
+	# 1.81's build, on glibc 2.41: exit status 134, 'libgcc_s.so.1 must be installed for pthread_exit to work'
+	assert out['waited'] == 1
+
+
+# ---- a program's own handler exception
+
+_ALARM = r'''
+import signal
+first = multiCMD.run_commands([['sleep', '2']] * 5, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
+wait_until(lambda: all(task.start_time for task in first))
+held = hold_all_but(1)
+def handler(signum, frame):
+	raise TimeoutError('the program own timeout')
+signal.signal(signal.SIGALRM, handler)
+signal.setitimer(signal.ITIMER_REAL, 0.3)
+begun = time.monotonic()
+raised = result = None
+try:
+	task = multiCMD.run_command(['true'], quiet=True, return_object=True)
+	result = [task.returncode, task.stderr[:1]]
+	# the alarm lands here when the call took it
+	time.sleep(1)
+except TimeoutError as e:
+	raised = [str(e), time.monotonic() - begun]
+signal.setitimer(signal.ITIMER_REAL, 0)
+for task in first:
+	task.stop = True
+multiCMD.join_threads(timeout=10)
+for fd in held:
+	os.close(fd)
+report(result=result, raised=raised)
+'''
+
+
+def test_a_programs_own_handler_exception_during_a_wait_for_descriptors_is_raised():
+	# a serial run on the main thread waits for the room that another command gives back, with 1.7 s to go
+	out, _ = run_child(_ALARM)
+	# 1.81's build recorded it as the start's failure ( -1, with the message ), and the alarm was gone
+	assert out['result'] is None, out
+	message, took = out['raised']
+	assert message == 'the program own timeout'
+	assert 0.3 <= took < 1.5
+
+
+_JOIN = r'''
+import contextlib, io
+go = args[0]
+executor = multiCMD.AsyncExecutor(max_threads=0, quiet=True)
+tasks = executor.run_commands([blocked_until(go)] * 40)
+wait_until(lambda: waits)
+executor.stop()
+text = io.StringIO()
+with contextlib.redirect_stdout(text):
+	executor.join(print_error=True)
+unstarted = [task for task in tasks if task.start_time is None and task.returncode is None]
+report(skipped=text.getvalue().count('skipped: stopped before it started'), unstarted=len(unstarted),
+	waiting=len([task for task in unstarted if task in waits]))
+'''
+
+
+def test_join_reports_a_start_stopped_while_it_waited_as_skipped(tmp_path):
+	out, _ = run_child(_JOIN, tmp_path / 'go')
+	# some had met the limit and waited when the stop came ( 1.81's build said nothing of them, as it does of no other
+	# command that did not run )
+	assert out['waiting'] > 0
+	assert out['skipped'] == out['unstarted'] > 0
 
 
 _TIMEOUT = r'''
@@ -558,6 +791,39 @@ def test_a_forked_child_forgets_the_parents_wait_for_descriptors():
 	assert out['still']
 
 
+_FORK_SAID = r'''
+import warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+def batch(number):
+	go = args[0] + str(number)
+	thread = threading.Thread(target=multiCMD.run_commands, args=([blocked_until(go)] * 40,), kwargs={'max_threads': 0,
+		'quiet': False}, daemon=True)
+	thread.start()
+	wait_until(lambda: waits)
+	os.mkdir(go)
+	thread.join()
+batch(1)
+sys.stderr.write('forking\n')
+sys.stderr.flush()
+pid = os.fork()
+if pid == 0:
+	del waits[:]
+	batch(2)
+	os._exit(0)
+_, status = os.waitpid(pid, 0)
+report(child=status)
+'''
+
+
+@pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
+def test_a_forked_child_says_that_commands_wait_as_a_process_of_its_own(tmp_path):
+	out, err = run_child(_FORK_SAID, tmp_path / 'go')
+	assert out['child'] == 0
+	# 1.81's build said it in the parent only
+	line = 'multiCMD: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)'
+	assert err.splitlines() == [line, 'forking', line]
+
+
 # ---- the line on stderr
 
 _SAID = r'''
@@ -579,7 +845,7 @@ report()
 '''
 
 
-def test_the_first_wait_of_a_call_that_is_not_quiet_says_so_once(tmp_path):
+def test_the_first_wait_in_a_process_that_is_not_quiet_says_so_once(tmp_path):
 	_, err = run_child(_SAID, tmp_path / 'go')
 	assert err.splitlines() == ['batch 1', 'batch 2', 'multiCMD: too many open files: commands wait to start until others '
 		'end (raise ulimit -n to run more at once)', 'batch 3']
@@ -588,21 +854,31 @@ def test_the_first_wait_of_a_call_that_is_not_quiet_says_so_once(tmp_path):
 _TWICE = r'''
 import errno
 spawn = multiCMD._spawn
+descriptors_free = multiCMD._descriptors_free
 met = []
+no_room_until = [0]
 def spawn_meeting_the_limit_twice(argv, *more, **kwargs):
-	# its first two starts meet the limit, as Popen meets it ( a fault put in here ), while another command runs
+	# its first two starts meet the limit, as Popen meets it ( a fault put in here ), while another command runs, and the
+	# look finds no room for 0.1 s after each: the start waits, as it does when the descriptors really are taken
 	if argv[-1] == 'twice' and len(met) < 2:
 		met.append(argv)
+		no_room_until[0] = time.monotonic() + 0.1
 		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 	return spawn(argv, *more, **kwargs)
+def descriptors_free_later(pipes=None):
+	return time.monotonic() >= no_room_until[0] and descriptors_free(pipes)
 multiCMD._spawn = spawn_meeting_the_limit_twice
-tasks = multiCMD.run_commands([['sleep', '0.5'], ['sh', '-c', 'true', 'twice']], max_threads=0, quiet=False, return_object=True)
-report(codes=[task.returncode for task in tasks], waited=len(waits))
+multiCMD._descriptors_free = descriptors_free_later
+first = multiCMD.run_commands([['sleep', '0.5']], quiet=True, return_object=True, wait_for_return=False)
+wait_until(lambda: first[0].start_time)
+tasks = first + multiCMD.run_commands([['sh', '-c', 'true', 'twice']], quiet=False, return_object=True)
+multiCMD.join_threads()
+# ( only this start's waits: a start that comes while another waits queues behind it, and counts as a wait too )
+report(codes=[task.returncode for task in tasks], waited=len([task for task in waits if task.command[-1] == 'twice']))
 '''
 
 
 def test_a_start_that_waits_twice_says_so_once():
-	# ( 1.81's build said it again: it asked whether the line was its own by its task, which waited again )
 	out, err = run_child(_TWICE)
 	assert out['codes'] == [0, 0] and out['waited'] == 2
 	assert err == 'multiCMD: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)\n'
