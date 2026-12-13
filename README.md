@@ -588,7 +588,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   moment, its last output to the call's return took 0.1 to 0.6 ms, where 1.79 took 0.5 to 1.5 ms. A short command returns
   as fast as in 1.79, a stop (`task.stop = True`, `AsyncExecutor.stop()`) is found at once, where 1.79 found it at its next
   step (up to 1.6 ms later), and an inactivity timeout when it is due (unless the system clock is set back meanwhile, on
-  Python before 3.11 or built on glibc before 2.30: then up to that much later, once).
+  Python before 3.11, built on glibc before 2.30, or on macOS before 3.14: then up to that much later, once;
+  [limitations](docs/limitations.md#a-system-clock-set-back-during-a-wait-can-make-an-inactivity-timeout-late)).
 - Changed: what wakes nothing is found at the wait's next step, at most 1.6 ms or a 600th of the command's age, whichever
   is more, and at most 0.1 s later (1.79: at most 1.6 ms): a command's exit while something it started still holds its output open, a stop that follows stdout's
   reader quitting, and `_thread.interrupt_main()`. A real Ctrl-C is as before (checked on Linux).

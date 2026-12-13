@@ -492,6 +492,22 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a program needs an executor across a fork.
 - Approved: chief's decision, 2026-11-30 (C319), not the user's words: option (a), a known limitation.
 
+### A system clock set back during a wait can make an inactivity timeout late
+- Kind: known limitation
+- What the operator sees: from 1.80, a running command's thread waits each step on a timed lock. Where Python's timed lock
+  waits count by the wall clock (every Python 3.6 to 3.10; 3.11 or later built on glibc before 2.30, as on CentOS 7 and
+  Rocky 8; macOS before Python 3.14), a system clock stepped back by X while the thread waits one step makes that step X
+  longer: an inactivity timeout (`timeout=`) fires up to X late, once, and so does the end of a command whose output
+  stayed open after it exited. A stop and a normal end still wake the wait at once. Clocks kept by NTP or chrony are
+  slewed, not stepped, in normal running. 1.79's own waits between steps (`_join`, the waits for a thread) already
+  counted this way; its command wait did not. Read in CPython's source (3.6, 3.11 and 3.14); not run, as a container
+  cannot set the clock.
+- Why: the steps of plain sleep that a clock change does not touch would find a stop and the end of a command older than a
+  second up to a 600th of its age later than 1.79 (at most 0.1 s; a stop on a 65 s command 72 ms instead of 11 ms).
+- Revisit when: an operator reports a late timeout after a clock change, or Python on the sites' systems waits by the
+  monotonic clock.
+- Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
+
 ### Hundreds of commands started at once can run out of descriptors
 - Kind: deferred (1.81)
 - What the operator sees: `run_commands(..., max_threads=0)` or `mcmd -m 0` (and `ping()`, whose default is 0) with a few
