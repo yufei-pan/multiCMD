@@ -99,8 +99,8 @@ def wait_until(condition, wait=60):
 		time.sleep(0.01)
 
 def blocked_until(go):
-	"""A command that runs until the file go exists ( a case's threads are daemons: one that fails ends its child, and the
-	exit hook stops these )"""
+	"""A command that runs until go exists. A case makes go a directory, which takes no descriptor: the commands may hold
+	every one. ( A case's threads are daemons: one that fails ends its child, and the exit hook stops these )"""
 	return ['sh', '-c', 'until [ -e "$1" ]; do sleep 0.05; done', 'sh', go]
 
 def report(**fields):
@@ -138,7 +138,7 @@ else:
 	tasks = executor.run_commands(commands)
 # the commands that fit run until go exists, so the others meet the limit for sure
 wait_until(lambda: waits)
-open(go, 'w').close()
+os.mkdir(go)
 if route in ('wait', 'pty'):
 	thread.join()
 elif route == 'fire-and-forget':
@@ -305,20 +305,16 @@ def test_a_look_for_free_descriptors_closes_what_it_opened_wherever_it_fails():
 # ---- a start that meets the limit once, while others start
 
 _ONCE = r'''
+import errno
 spawn = multiCMD._spawn
 met = []
 def spawn_meeting_the_limit(argv, *more, **kwargs):
-	# every second command's first start meets the limit for real: this thread holds every free descriptor for the moment
-	# of the start, so Popen ( or the hand-over pipe ) fails with the kernel's EMFILE; starts on other threads meanwhile too
+	# every second command's first start meets the limit, as Popen meets it: a fault put in here, as the kernel's EMFILE
+	# cannot be had on cue while the other commands give descriptors back ( holding every free one let some starts through )
 	index = int(argv[-1])
 	if index % 2 and index not in met:
 		met.append(index)
-		held = hold_all_but(0)
-		try:
-			return spawn(argv, *more, **kwargs)
-		finally:
-			for fd in held:
-				os.close(fd)
+		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 	return spawn(argv, *more, **kwargs)
 multiCMD._spawn = spawn_meeting_the_limit
 before = open_fds()
@@ -384,7 +380,8 @@ def test_a_start_waits_behind_running_commands_and_the_main_thread_takes_no_gate
 		# started only once a running command's 1.5 s sleep was over ( 0.1 s for the moment between its exec and its
 		# start_time ), and soon after the last one ended ( a step is 2.5 ms at that age; a second is a wide allowance )
 		assert began + 1.4 <= start < ended + 1
-	assert out['waited'] == 2
+	# ( a start whose look found room waits again when a start on another thread took that room first )
+	assert out['waited'] >= 2
 	# the main thread looks for itself: a Ctrl-C there could leave a lock held
 	assert out['main'] == 0 and out['others'] >= 1
 
@@ -473,7 +470,7 @@ thread = threading.Thread(target=lambda: tasks.extend(multiCMD.run_commands([com
 	return_object=True, timeout=1)), daemon=True)
 thread.start()
 wait_until(lambda: waits)
-open(go, 'w').close()
+os.mkdir(go)
 silent = time.time()
 thread.join()
 report(codes=[task.returncode for task in tasks], waiters=[task.end_time - task.start_time for task in tasks
@@ -573,7 +570,7 @@ def batch(quiet, number):
 		'quiet': quiet}, daemon=True)
 	thread.start()
 	wait_until(lambda: waits)
-	open(go, 'w').close()
+	os.mkdir(go)
 	thread.join()
 batch(True, 1)
 batch(False, 2)
@@ -586,3 +583,26 @@ def test_the_first_wait_of_a_call_that_is_not_quiet_says_so_once(tmp_path):
 	_, err = run_child(_SAID, tmp_path / 'go')
 	assert err.splitlines() == ['batch 1', 'batch 2', 'multiCMD: too many open files: commands wait to start until others '
 		'end (raise ulimit -n to run more at once)', 'batch 3']
+
+
+_TWICE = r'''
+import errno
+spawn = multiCMD._spawn
+met = []
+def spawn_meeting_the_limit_twice(argv, *more, **kwargs):
+	# its first two starts meet the limit, as Popen meets it ( a fault put in here ), while another command runs
+	if argv[-1] == 'twice' and len(met) < 2:
+		met.append(argv)
+		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+	return spawn(argv, *more, **kwargs)
+multiCMD._spawn = spawn_meeting_the_limit_twice
+tasks = multiCMD.run_commands([['sleep', '0.5'], ['sh', '-c', 'true', 'twice']], max_threads=0, quiet=False, return_object=True)
+report(codes=[task.returncode for task in tasks], waited=len(waits))
+'''
+
+
+def test_a_start_that_waits_twice_says_so_once():
+	# ( 1.81's build said it again: it asked whether the line was its own by its task, which waited again )
+	out, err = run_child(_TWICE)
+	assert out['codes'] == [0, 0] and out['waited'] == 2
+	assert err == 'multiCMD: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)\n'

@@ -2242,29 +2242,23 @@ def _descriptors_free(pipes=None):
 def _await_descriptors(task):
 	'''
 	Wait for the descriptors of a start that met the open-file limit, or that came while another start waits for them
-	( internal ). One thread looks at a time, holding _fd_gate; the main thread takes no lock a Ctrl-C could leave held, and
-	looks for itself. It looks in _watch's steps, and only while no other start is under way ( _starting ); it is under way
-	itself before the next one looks, so what it found free stays free for it.
+	( internal ). One worker thread looks at a time, holding _fd_gate; the main thread takes no lock a Ctrl-C could leave
+	held, and looks for itself. It looks in _watch's steps, and only as the one start under way ( _starting ), so no other
+	start or look holds descriptors meanwhile, and what it finds free stays free for it.
 	@returns:
-		bool | None: True once they are free. False when none can come: no other command of multiCMD's is starting, running
-			or being read ( _starting, _executing ), so nothing would give any back. None when the task is to stop ( _stops )
-			or the interpreter is exiting ( _cut_by_exit )
+		bool | None: True once they are free, False when none can come: no other command of multiCMD's is starting, running
+			or being read ( _starting, _executing ), so nothing would give any back; either way the start is under way from
+			then ( in _starting ). None when the task is to stop ( _stops ) or the interpreter is exiting ( _cut_by_exit )
 	'''
 	# ( the exit hook waits for the starts under way, not for one that waits )
 	_starting.pop(task, None)
 	if _thread.get_ident() == threading.main_thread().ident:
-		free = _await_descriptors_steps(task)
-		if free is not None:
-			_starting[task] = None
-		return free
+		return _await_descriptors_steps(task)
 	while not _fd_gate.acquire(True, _WATCH_STEP):
 		if _stops(task) or _cut_by_exit(task):
 			return None
 	try:
-		free = _await_descriptors_steps(task)
-		if free is not None:
-			_starting[task] = None
-		return free
+		return _await_descriptors_steps(task)
 	finally:
 		_wake(_fd_gate)
 
@@ -2275,11 +2269,15 @@ def _await_descriptors_steps(task):
 	while True:
 		if _stops(task) or _cut_by_exit(task):
 			return None
-		if not _starting:
+		# under way before it asks whether it is the only one: of two that would look at once ( the main thread and the
+		# gate's holder ) one sees the other and waits a step, so neither takes the other's look for a lack of descriptors
+		_starting[task] = None
+		if len(_starting) == 1:
 			if _descriptors_free():
 				return True
 			if not _executing:
 				return False
+		_starting.pop(task, None)
 		time.sleep(_watch_step(time.monotonic() - began, backoff))
 		if backoff < _WATCH_BACKOFF_END:
 			backoff *= 2
@@ -2297,7 +2295,9 @@ def _start(task, timeout, quiet, decor, use_pty):
 	last = False
 	while True:
 		if wait:
-			if not quiet and _FD_WAIT_SAID.setdefault('by', task) is task:
+			# ( a token of this wait's own: the same task can wait again )
+			said = object()
+			if not quiet and _FD_WAIT_SAID.setdefault('by', said) is said:
 				_write_error(f'{"mcmd" if _display.cli else "multiCMD"}: too many open files: commands wait to start until others '
 					'end (raise ulimit -n to run more at once)')
 			free = _await_descriptors(task)
