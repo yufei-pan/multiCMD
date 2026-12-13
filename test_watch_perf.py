@@ -8,17 +8,20 @@ command, side by side on this host.
 OLD_DIR and NEW_DIR each hold a multiCMD.py ( e.g. `git show v1.79:multiCMD.py > old/multiCMD.py` ). WHAT is any of
 short, end, stop, timeout, wakeups ( default: all ). short runs first, alone, with both versions loaded in one Python and
 their calls taken in turn; the rest then run together, each version in a Python of its own and both at the same time, so
-both meet the same load. It takes about 90 s, and prints, for each measurement, the median and the 95th percentile ( p95 )
-in ms for each version, and the new median as a share of the old.
+both meet the same load. It takes about 80 s, and prints, for each measurement, the median and the 95th percentile ( p95 )
+in ms for each version, and the new median as a share of the old. It exits with a non-zero status, and a message, when a
+measure fails.
 
-- short: run_command(['true']), one at a time, 6,000 calls taken in turn: the time of each call.
-- end: a command prints `x` as it exits, at an age of 0, 0.3 ( 30 one at a time; 300 at 0 ), 2, 10 or 65 s ( 16 at once ):
-  the time from its last output reaching multiCMD ( task._last_output ) to run_command returning.
-- stop: 16 `sleep 600` at once, each stopped at an age of 0.3, 2, 10 or 65 s: the time from `task.stop = True` to its
-  thread having finished ( the kill's own wait between signals, about 10 ms, is in it ).
-- timeout: `sleep 600` with an inactivity timeout of 0.3, 2, 10 or 65 s, and one that prints every 0.2 s for 20 s and then
-  has 0.5 s ( 16 each, all at once ): its lateness, the time from its last output to run_command returning, less the
-  timeout ( the kill's wait is in it ).
+- short: run_command(['true']), one at a time, 3,000 calls of each version, taken in turn: the time of each call.
+- end: a command prints `x` as it exits, at an age of 0 ( 300, one at a time ), 0.3 ( 30, one at a time ), and 2, 10 and
+  65 s ( 16 of each age, the three ages together ): the time from its last output reaching multiCMD ( task._last_output )
+  to run_command returning.
+- stop: 16 `sleep 600` for each of the ages 0.3, 2, 10 and 65 s, the four ages together ( 64 at once ); each age's 16 are
+  stopped together when they are that old: the time from `task.stop = True` to the command's thread having finished ( the
+  kill's own wait between signals, about 10 ms, is in it ).
+- timeout: 16 each of `sleep 600` with an inactivity timeout of 0.3, 2, 10 and 65 s, and of a command that prints every
+  0.2 s for 20 s and then goes quiet, with a timeout of 0.5 s, all five together ( 80 at once ): its lateness, the time
+  from its last output to run_command returning, less the timeout ( the kill's wait is in it ).
 - wakeups: 1, and 16 at once, `sleep 80` in a Python of their own: the voluntary context switches a second per command,
   of every thread but the main one ( /proc/self/task/*/status: Linux only ), and the CPU ms a second per command
   ( time.process_time() ), at the ages 0.2 - 1, 3 - 6, 20 - 25 and 62 - 72 s ( one value per window ).
@@ -68,7 +71,7 @@ def short(old, new):
 				start = time.monotonic()
 				versions[k].run_command(['true'], quiet=True)
 				took[k].append(time.monotonic() - start)
-	return [{'short: run_command([true]) (6,000 in turn)': t} for t in took]
+	return [{'short: run_command([true]) (3,000 each, in turn)': t} for t in took]
 
 
 def _end_to_return(m, age):
@@ -91,13 +94,15 @@ def end(m):
 def _stops_at(m, age):
 	tasks = m.run_commands([['sleep', '600']] * 16, max_threads=16, quiet=True, wait_for_return=False, return_object=True)
 	time.sleep(age)
-	took = []
+	# all 16 are stopped before any is joined, so each is asked at the age and not after the kill of the one before it
+	asked = []
 	for task in tasks:
-		asked = time.monotonic()
+		asked.append(time.monotonic())
 		task.stop = True
-		task.thread.join()
-		took.append(time.monotonic() - asked)
-	return took
+	def joined(i):
+		tasks[i].thread.join()
+		return time.monotonic() - asked[i]
+	return _at_once(len(tasks), joined)
 
 
 def stop(m):
@@ -172,7 +177,7 @@ def _run(args):
 		universal_newlines=True)
 	out, _ = proc.communicate()
 	if proc.returncode != 0:
-		sys.exit(f'{args} failed ({proc.returncode})')
+		raise RuntimeError(f'{" ".join(args)} failed ({proc.returncode})')
 	return json.loads(out.strip().splitlines()[-1])
 
 
@@ -189,18 +194,30 @@ def main():
 		sys.exit(__doc__)
 	old, new = sys.argv[1:3]
 	what = sys.argv[3:] or ['short', 'end', 'stop', 'timeout', 'wakeups']
+	unknown = [w for w in what if w not in MEASURES and w not in ('short', 'wakeups')]
+	if unknown:
+		sys.exit(f'unknown measure: {" ".join(unknown)}\n\n{__doc__}')
 	pairs = []
 	if 'short' in what:
-		pairs.append(_run(['--pair', old, new]))
+		try:
+			pairs.append(_run(['--pair', old, new]))
+		except Exception as e:
+			sys.exit(f'failed: {e}')
 	rest = [w for w in what if w in MEASURES] + (['wakeups1', 'wakeups16'] if 'wakeups' in what else [])
-	done = {}
+	done, failed = {}, []
 	def work(w, d):
-		done[w, d] = _run(['--worker', d, w])[0]
+		# a thread's sys.exit would only end that thread, so the failure is kept for the main thread to report
+		try:
+			done[w, d] = _run(['--worker', d, w])[0]
+		except Exception as e:
+			failed.append(f'{w} in {d}: {e}')
 	threads = [threading.Thread(target=work, args=(w, d)) for w in rest for d in (old, new)]
 	for thread in threads:
 		thread.start()
 	for thread in threads:
 		thread.join()
+	if failed:
+		sys.exit('failed:\n' + '\n'.join(failed))
 	pairs += [[done[w, old], done[w, new]] for w in rest]
 	print(f'Python {sys.version.split()[0]}; times in ms, median / p95 ( wakeups and CPU: one value per window )')
 	for a, b in pairs:
