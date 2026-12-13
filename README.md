@@ -167,7 +167,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > Each positional argument is one command. It is split into arguments with shell
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
 > With `-m/--max_threads > 1`, at most that many commands run at once, each with two
-> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`) runs them all at once: a few hundred
+> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at once: a few hundred
 > under a limit of 1,024 open files (`ulimit -n`) can leave some unable to start, failing at once with
 > `Too many open files` (see [docs/limitations.md](docs/limitations.md)).
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
@@ -579,14 +579,14 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Nothing needs doing.
 - Changed: a running command's thread wakes far less often once the command has run a while. Its wait looks at the
   command in steps that grow with its age: 1.79's steps (at most 1.6 ms) for its first second, then a 600th of its age, at
-  most 0.1 s; a stop and the end of the command's output wake it at once. While its output is open, a command that has
-  run a minute wakes its thread about 10 times a second (1.79: about 590), for a small share of 1.79's CPU. After one of
-  its output streams ends, the steps start short again, for about a second. In a command's first second it wakes as often
-  as in 1.79 and takes more CPU, up to about 1.8 times.
+  most 0.1 s; a stop and the end of the command's output wake it at once. A command that has run a minute wakes its thread
+  about 10 times a second (1.79: about 590), for a small share of 1.79's CPU. After one of its output streams ends while it
+  runs on, it is watched as a new command is: its steps start short again and grow back over a minute (still fewer wakeups
+  than 1.79). In a command's first second it wakes as often as in 1.79 and takes more CPU, up to about 1.8 times.
 - Faster: the end of a command's output, most often its exit, is looked at once it happens: once a command has run a
-  moment, its last output to the call's return took 0.15 to 0.4 ms, where 1.79 took 0.5 to 1.4 ms. A short command returns
-  as fast as in 1.79, a stop (`task.stop = True`, `stop()`, a Ctrl-C) is found as soon as in 1.79 or sooner, and an
-  inactivity timeout when it is due.
+  moment, its last output to the call's return took 0.1 to 0.6 ms, where 1.79 took 0.5 to 1.5 ms. A short command returns
+  as fast as in 1.79, a stop (`task.stop = True`, `stop()`) is found at once, where 1.79 found it at its next step (up to
+  1.6 ms later), and an inactivity timeout when it is due.
 - Changed: what wakes nothing is found at the wait's next step, at most a 600th of the command's age and 0.1 s later (1.79:
   at most 1.6 ms): a command's exit while something it started still holds its output open, a stop that follows stdout's
   reader quitting, and `_thread.interrupt_main()`. A real Ctrl-C is as before (checked on Linux).

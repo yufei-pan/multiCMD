@@ -227,10 +227,12 @@ def _wait_until(condition, wait=10):
 
 def test_a_short_command_returns_in_milliseconds():
 	# A short command must take what it did in 1.79, not a wait step more: the bound agreed for 1.80 is that a long command
-	# may be found 0.1 s late but a short one may not go from 2 ms to 100 ms, and a first step as long as the cap would
-	# make every `true` take 100 ms. The median of 50 calls of `true` was 0.2 to 0.4 ms on Python 3.11 and 3.14 and 4.9 to
-	# 5.9 ms on 3.6 ( the slowest of 20 rounds, with 16 busy loops beside it; 1.79 took as long when run beside it ). 25 ms
-	# is over four times the slowest median, and a quarter of what the first step would give
+	# may be found 0.1 s late but a short one may not go from 2 ms to 100 ms. This catches a slower start of the call, such
+	# as a first step that sleeps as long as the cap ( every `true` would take 100 ms ); a first step on the lock is woken by
+	# the output's end, and the step-rule tests above pin it. The median of 50 calls of `true` was 0.2 to 0.4 ms on Python
+	# 3.11 and 3.14 and 4.9 to 5.9 ms on 3.6 ( the slowest of 20 rounds, with 16 busy loops beside it; 1.79 took as long
+	# when run beside it ); on 3.6 with a fifth of a CPU it was 16.5 ms ( 1.79: 17.9 ms ). 25 ms is over four times the
+	# slowest median on a CPU of its own, and a quarter of what a sleeping first step would give
 	took = []
 	for _ in range(50):
 		start = time.monotonic()

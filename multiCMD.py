@@ -165,10 +165,10 @@ class Task:
 			started, or a dry run; 127 or 126 when it cannot run, -1 when multiCMD fails to start it, 124 after a timeout )
 		stdout, stderr: Its output lines ( list[str]; one list, stdout, in pty mode )
 		thread: The thread that runs it ( None for a serial run, and until it starts; a pool's or an executor's task has it
-			only while it runs )
+			only while it runs; one of run_commands( wait_for_return=False ) keeps it )
 		stop: Set it to stop the command, or to keep it from starting. Kept in the object's dict, as a plain attribute is
 			( vars(), pickles and copies are as for one ), and a property only so that setting it wakes the command's wait
-			( _watch ); it cannot be deleted, and reads False on a Task that never set it
+			( _watch ); it cannot be deleted, and reads False when the dict has none ( a Task made without __init__ )
 		start_time, end_time: When it started and finished ( time.time(); None until then ), and duration
 	'''
 	def __init__(self, command):
@@ -2107,10 +2107,10 @@ def _open_pty(reserved=0):
 # 819 us ( 1.6 ms in all ), and then 1.6 ms: 1.79's steps, which a short command keeps
 _WATCH_BACKOFF = 1.0e-7
 _WATCH_BACKOFF_END = 0.001
-# A step of _watch is at most this share of the time its command has run, so what wakes nothing ( an exit while something
-# the command started holds its output open, _unread, mcmd's reader quitting ) is found at most that much later: 60 s to
-# 60.1 s, the bound agreed for 1.80 ( 2026-12-09 ). It passes the 1.6 ms backoff at 0.98 s, so a command's first second
-# keeps 1.79's steps
+# A step of _watch is at most this share of the time since the command started or last woke the wait, so what wakes
+# nothing ( an exit while something the command started holds its output open, _unread, mcmd's reader quitting ) is found
+# at most that much later: 60 s to 60.1 s, the bound agreed for 1.80 ( 2026-12-09 ). It passes the 1.6 ms backoff at
+# 0.98 s, so a command's first second keeps 1.79's steps
 _WATCH_SHARE = 600
 # and at most this long, in seconds ( 10 wakeups a second ): the step of _join and _Done.wait, and the 0.1 s of the same bound
 _WATCH_STEP = 0.1
