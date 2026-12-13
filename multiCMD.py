@@ -204,6 +204,21 @@ stop={self.stop!r})"""
 	def __str__(self):
 		return pformat(dict(self))
 
+	# stop: set it to stop the command, or to keep it from starting. Kept in the object's dict under its own name, as a plain
+	# attribute is ( vars(), pickles and copies are 1.79's ); a property so that setting it wakes the command's _watch
+	@property
+	def stop(self):
+		return self.__dict__['stop']
+
+	@stop.setter
+	def stop(self, value):
+		self.__dict__['stop'] = value
+		if value:
+			# its command's _watch looks now, not at its next step
+			lock = _watching.get(self)
+			if lock is not None:
+				_wake(lock)
+
 	def is_alive(self):
 		return self.thread is not None and self.thread.is_alive()
 
@@ -1371,6 +1386,10 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 			stream.close()
 		except Exception:
 			pass
+		# its output ended: the command has most likely exited, and its _watch looks now
+		lock = _watching.get(task)
+		if lock is not None:
+			_wake(lock)
 
 def int_to_color(hash_value, min_brightness=100,max_brightness=220):
 	'''
@@ -2002,6 +2021,7 @@ def _forget_the_parents_commands():
 	_live_procs.clear()
 	_draining.clear()
 	_starting.clear()
+	_watching.clear()
 
 if hasattr(os, 'register_at_fork'):
 	os.register_at_fork(after_in_child=_forget_the_parents_commands)
@@ -2075,17 +2095,46 @@ def _watch(task, proc, timeout):
 	@returns:
 		None | str: None when it exited, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
+	began = time.monotonic()
 	sleep_time = 1.0e-7 # 100 nanoseconds
-	while proc.poll() is None:  # while the process is still running
-		if _stops(task):
-			return 'stop'
-		if timeout > 0 and time.monotonic() - task._last_output > timeout:
-			return 'timeout'
-		time.sleep(sleep_time)
-		# exponential backoff
-		if sleep_time < 0.001:
-			sleep_time *= 2
-	return None
+	# a bare lock held from the start, that a stop and the end of the command's output release ( _wake ): a step is a try
+	# to take it
+	wake = threading.Lock()
+	wake.acquire()
+	try:
+		# ( before the first look at the stop flags: a stop asked from here on releases it )
+		_watching[task] = wake
+		while proc.poll() is None:  # while the process is still running
+			if _stops(task):
+				return 'stop'
+			now = time.monotonic()
+			# the steps of a command's first second are 1.79's; from then on a step is a share of the time it has run
+			step = min(max(sleep_time, (now - began) / _WATCH_SHARE), _WATCH_STEP)
+			if timeout > 0:
+				left = timeout - (now - task._last_output)
+				if left < 0:
+					return 'timeout'
+				# ( the timeout is found when it is due, not a step later )
+				step = min(step, left)
+			if sleep_time < 0.001:
+				# the first steps, as in 1.79 ( exponential backoff ): too short to need a wake
+				time.sleep(step)
+				sleep_time *= 2
+			elif wake.acquire(True, step):
+				# woken ( a stop, or its output ended: it has most likely exited ): from here it is watched as a new command is
+				began, sleep_time = time.monotonic(), 1.0e-7
+		return None
+	finally:
+		_watching.pop(task, None)
+
+# the lock each running command's _watch sleeps on: Task -> lock ( one dict operation each way: no lock of its own )
+_watching = {}
+
+# A step of _watch is at most this share of the time its command has run, so a command's end, a stop and Ctrl-C are found at
+# most that much later: the user's "2ms to 100ms for short commands is not acceptable. but 60s to 60.1s is fine." ( 2026-12-09 )
+_WATCH_SHARE = 600
+# and at most this long, in seconds: the step of _join and _Done.wait, and the 0.1 s of the same words
+_WATCH_STEP = 0.1
 
 def _join(thread, timeout=None):
 	'''
