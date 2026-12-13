@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
+_STARTS_MAY_WAIT=True
 if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	try:import _ctypes;_ctypes.dlopen('libgcc_s.so.1')
-	except Exception:pass
+	except Exception:
+		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+		except(AttributeError,OSError,ValueError):pass
 version='1.81'
 __version__=version
 COMMIT_DATE='2026-12-13'
@@ -649,7 +652,7 @@ def _descriptors_free(pipes=None):
 		for fd in fds:os.close(fd)
 def _say_wait(quiet):
 	said=object()
-	if not quiet and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
+	if not quiet and not _exiting and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
 def _await_descriptors(task,quiet):
 	_starting.pop(task,None)
 	if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task,quiet)
@@ -681,7 +684,7 @@ def _start(task,timeout,quiet,decor,use_pty):
 			last=not free
 		try:_executing[task]=None;_execute(task,timeout,quiet,decor,use_pty);return True
 		except OSError as e:
-			if last or e.errno!=errno.EMFILE or task.start_time is not None:raise
+			if last or e.errno!=errno.EMFILE or task.start_time is not None or not _STARTS_MAY_WAIT:raise
 			wait=True
 		finally:_executing.pop(task,None)
 def _join(thread,timeout=None):
