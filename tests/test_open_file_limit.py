@@ -702,7 +702,13 @@ import contextlib, io
 go = args[0]
 executor = multiCMD.AsyncExecutor(max_threads=0, quiet=True)
 tasks = executor.run_commands([blocked_until(go)] * 40)
-wait_until(lambda: waits)
+# about 25 of the 40 fit: the first start to wait may find room as the others' starts finish, and run ( on a busy host the rest
+# have not begun to start yet ); so the stop comes once 5 of them wait
+wait_until(lambda: len(set(waits)) >= 5)
+# the ones that wait are told first, while every running command still holds its descriptors: no room can come before they
+# are, as it could when the stop reaches the running commands first
+for task in list(waits):
+	task.stop = True
 executor.stop()
 text = io.StringIO()
 with contextlib.redirect_stdout(text):
