@@ -507,3 +507,30 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: an operator reports a late timeout after a clock change, or Python on the sites' systems waits by the
   monotonic clock.
 - Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
+
+### A thread that ends while no descriptor is free can abort the process
+- Kind: deferred (1.82)
+- What the operator sees: where every descriptor of the process is taken (the program's own, or its commands' still
+  running, up to `ulimit -n`) and a thread of multiCMD's ends, glibc has to open `libgcc_s.so.1` for it and cannot: the
+  process aborts (exit status 134, `libgcc_s.so.1 must be installed for pthread_cancel to work`). Seen on Python 3.6 with
+  glibc 2.31, in `run_commands(..., max_threads=0)` while the program held every descriptor: 1.80 and 1.81 the same;
+  glibc 2.41 is fine there. 2.41 loads it when a daemon thread wakes as the interpreter finalizes: 1.81's own case, a start
+  still waiting for descriptors at exit, is fixed in 1.81 (the exit hook waits for waiting starts).
+- Why: glibc loads `libgcc_s.so.1` lazily, by opening it, which a process with no descriptor free cannot do; the
+  descriptors the program holds are not multiCMD's to give back.
+- Plan (1.82): a design check of loading `libgcc_s.so.1` at import (so it is there when a thread ends) against its cost in
+  every script that embeds multiCMD, or a known limitation.
+- Revisit when: 1.82.
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review).
+
+### Starts waiting for descriptors wake every 0.1 s
+- Kind: deferred (1.82)
+- What the operator sees: from 1.81 a start that finds no descriptor free waits for another command to end, and looks
+  again in short steps that grow to 0.1 s (1.80 failed such a start at once), so many waiting starts cost CPU for as long as
+  they wait: 300 `sleep 2` under a limit of 48 open files used 4.09 s of CPU in 32 s, against 2.86 s in 38 s with
+  `max_threads=16`, where no start waits. With about 500 waiting starts: 42 ms of CPU a second.
+- Why: nothing tells a waiting start that a command ended and gave descriptors back, so it looks on a timer.
+- Plan (1.82): wake the waiting starts at a command's end and at a stop, as a command's own wait is woken by the end of its
+  output.
+- Revisit when: 1.82.
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review).
