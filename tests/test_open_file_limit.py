@@ -58,19 +58,6 @@ sys.path.insert(0, root)
 import multiCMD
 '''
 
-# ( a case that is about a thread's end with no descriptor free leaves it out )
-_PRELOAD = r'''
-if sys.platform.startswith('linux'):
-	# Python 3.6 to 3.8 end every thread with pthread_exit, which loads libgcc_s: a process with no descriptor free for it
-	# then aborts ( docs/limitations.md ), and one with a descriptor free holds it for a moment after the thread's join
-	# returned. Loaded here
-	import ctypes
-	try:
-		ctypes.CDLL('libgcc_s.so.1')
-	except OSError:
-		pass
-'''
-
 _HELPERS = r'''
 def open_fds():
 	"""The open descriptors, by fstat: a listing of /proc/self/fd or /dev/fd needs one free"""
@@ -119,14 +106,17 @@ def report(**fields):
 '''
 
 
-def run_child(body, *args, before='', limit=LIMIT, timeout=120, preload=True):
+def run_child(body, *args, before='', limit=LIMIT, timeout=120):
 	'''Run body in a child Python under the open-file limit; its last stdout line ( report() ), its stderr'''
-	proc = subprocess.run([sys.executable, '-c', _HEAD + before + _IMPORT + (_PRELOAD if preload else '') + _HELPERS + body,
+	# ( 120 s: the slowest case takes about 2 s ( the file's 35 tests, 16 s, on a loaded host ): a child that hangs fails its test )
+	proc = subprocess.run([sys.executable, '-c', _HEAD + before + _IMPORT + _HELPERS + body,
 		str(PACKAGE_ROOT), str(limit)] + [str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
 		universal_newlines=True, timeout=timeout)
 	assert proc.returncode == 0, proc.stderr
 	# ( a loud call's display lines can follow the report, from a thread that ends after the program: it is the last JSON line )
-	return json.loads([line for line in proc.stdout.splitlines() if line.startswith('{')][-1]), proc.stderr
+	reports = [line for line in proc.stdout.splitlines() if line.startswith('{')]
+	assert reports, ('the child printed no report', proc.stdout, proc.stderr)
+	return json.loads(reports[-1]), proc.stderr
 
 
 WAITS_SAID = 'too many open files: commands wait to start'
@@ -563,7 +553,7 @@ def written():
 		return len(f.read().split())
 wait_until(lambda: os.path.exists(pids) and written() == 5)
 held = hold_all_but(1)
-waiting = multiCMD.run_commands([['true']] * 2, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
+waiting = multiCMD.run_commands([['true']] * 2, max_threads=0, quiet=(args[1:] != ['loud']), return_object=True, wait_for_return=False)
 wait_until(lambda: len(waits) == 2)
 ending = time.monotonic()
 exit_began = time.time()
@@ -585,37 +575,21 @@ def test_the_exit_hook_ends_a_wait_for_descriptors(tmp_path):
 	assert len(started) == 5 and all(pid_gone(pid) for pid in started)
 
 
-# the whole table taken and a start waiting when the program ends. libgcc_s is not loaded ahead: a daemon thread that is back in
-# Python once the interpreter finalizes ends there, and on Python 3.9 to 3.12 glibc loads libgcc_s for it ( pthread_exit ), which
-# takes a descriptor: the process aborts ( exit status 134, 'libgcc_s.so.1 must be installed for pthread_exit to work' ). So the
-# case can fail on those Pythons only: 3.13 and 3.14 leave such a thread hanging instead, and 3.6 to 3.8 have it loaded ( below ).
-# The quiet case fails without the hook's wait for the waiting start. The loud one fails without the hook's join of its thread: the
-# failure line of a start the hook cut off is written by a stderr that takes 0.3 s, in steps of 0.2 ms, so that the thread is back
-# in Python within a moment of the interpreter's finalizing.
-# A running command has a daemon thread too, which wakes at the exit and aborts the process the same way ( docs/limitations.md ),
-# on a loaded host often enough to fail the case: so there is no command here, only its entry in _executing, which is what
-# makes a start wait for it
+# the whole table taken and a start waiting when the program ends. A daemon thread that is back in Python once the interpreter
+# finalizes ends there on Python 3.9 to 3.12, and glibc loads libgcc_s.so.1 for it ( pthread_exit ), which takes a descriptor:
+# without multiCMD's own load of it at import the process aborts ( exit status 134, 'libgcc_s.so.1 must be installed for
+# pthread_exit to work' ); on 3.6 to 3.8 the first thread's end does the same, with no exit. The heap makes the interpreter's
+# teardown long enough for the waiting thread to wake in it. No command runs here, only its entry in _executing, which is
+# what makes a start wait: the hook has nothing to kill, and returns at once. The foreign start is on a thread that
+# threading did not make ( _thread's own ), which no exit hook could join
 _EXIT_WAITING = r'''
 mode = args[0]
-if mode == 'loud':
-	class SlowErr:
-		def __init__(self, stream):
-			self.stream = stream
-		def write(self, text):
-			if 'Error running command' in text:
-				end = time.monotonic() + 0.3
-				while time.monotonic() < end:
-					time.sleep(0.0002)
-			return self.stream.write(text)
-		def __getattr__(self, name):
-			return getattr(self.stream, name)
-	sys.stderr = SlowErr(sys.stderr)
+heap = [{'k': [i, str(i)]} for i in range(200000)]
 multiCMD._executing[object()] = None
 held = hold_all_but(0)
 if mode == 'foreign':
-	# a thread that threading did not make ( _thread's own ): its Thread object cannot be joined
 	import _thread
-	_thread.start_new_thread(multiCMD.run_command, (['true'],), {'quiet': True})
+	_thread.start_new_thread(multiCMD.run_command, (['true'],), {'quiet': False})
 else:
 	multiCMD.run_commands([['true']], max_threads=0, quiet=(mode == 'quiet'), wait_for_return=False)
 wait_until(lambda: waits)
@@ -625,36 +599,44 @@ report(waited=len(waits))
 
 @pytest.mark.parametrize('mode', ['quiet', 'loud', 'foreign'])
 def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(mode):
-	# ( libgcc_s ahead on Python 3.6 to 3.8, where every thread's end needs it: a program has had threads end long before its
-	# descriptors are all taken. From 3.9 it is not loaded ahead, and the case can fail )
-	out, err = run_child(_EXIT_WAITING, mode, preload=sys.version_info < (3, 9))
+	out, _ = run_child(_EXIT_WAITING, mode)
 	assert out['waited'] == 1
-	# ( a hook that tried to join the foreign thread's Thread object, which cannot be joined, said so on stderr: 'cannot join a dummy
-	# thread' )
-	assert 'dummy thread' not in err
 
 
-def test_the_exit_hook_joins_a_start_that_began_to_wait_after_the_hook_began_and_left_before_its_next_look(monkeypatch):
-	# the hook looks at _awaiting every 5 ms: a start that comes and goes between two looks is recorded as it enters
-	monkeypatch.setattr(multiCMD, '_exiting', True)
-	monkeypatch.setattr(multiCMD, '_exit_waiters', set())
-	ended = []
+_MAPPED = r'''
+import sys
+def mapped():
+	with open('/proc/self/maps') as f:
+		return 'libgcc_s' in f.read()
+before = mapped()
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+print(before, mapped())
+'''
 
-	def start():
-		multiCMD._await_descriptors(multiCMD.Task(['true']), True)
-		# what a start the hook cut off does after it has left _awaiting: it writes its failure line
-		time.sleep(0.3)
-		ended.append(True)
-	thread = multiCMD._Thread(start)
-	thread.start()
-	deadline = time.monotonic() + 30
-	while not multiCMD._exit_waiters or multiCMD._awaiting:
-		assert time.monotonic() < deadline
-		time.sleep(0.001)
-	assert ended == []
-	multiCMD._kill_registered()
-	assert ended == [True]
-	thread.join()
+
+def _glibc():
+	try:
+		return os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+	except (AttributeError, OSError, ValueError):
+		return False
+
+
+@pytest.mark.skipif(not _glibc() or sys.version_info >= (3, 14), reason='glibc with a Python that ends threads by pthread_exit')
+def test_importing_multicmd_loads_libgcc_s_while_a_descriptor_is_free():
+	pytest.importorskip('_ctypes')
+	proc = subprocess.run([sys.executable, '-I', '-c', _MAPPED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE, universal_newlines=True,
+		timeout=60)
+	assert proc.stdout.split() == ['False', 'True']
+
+
+def test_a_start_the_exit_cut_is_recorded_and_not_shown(tmp_path):
+	# a daemon thread that writes to stderr or stdout as the interpreter finalizes is frozen holding the stream's lock, and the
+	# interpreter's last flush aborts ( _enter_buffered_busy ): so nothing is shown of a command once the exit cut it
+	pids = tmp_path / 'pids'
+	out, err = run_child(_EXIT, pids, 'loud', before=_EXIT_BEFORE)
+	assert out['waiting'] == [[-1, None, True]] * 2
+	assert 'the interpreter is exiting' not in err and 'Error running command' not in err
 
 
 # ---- a program's own handler exception
@@ -694,6 +676,8 @@ def test_a_programs_own_handler_exception_during_a_wait_for_descriptors_is_raise
 	assert out['result'] is None, out
 	message, took = out['raised']
 	assert message == 'the program own timeout'
+	# the alarm is set for 0.3 s and the start's steps are at most 0.1 s: raised by 0.4 s or so. 1.5 s is a wide allowance, and
+	# under the 2 s the commands run: a start that went on waiting past the alarm would run once the room came, at about 2 s
 	assert 0.3 <= took < 1.5
 
 
@@ -703,12 +687,14 @@ go = args[0]
 executor = multiCMD.AsyncExecutor(max_threads=0, quiet=True)
 tasks = executor.run_commands([blocked_until(go)] * 40)
 # about 25 of the 40 fit: the first start to wait may find room as the others' starts finish, and run ( on a busy host the rest
-# have not begun to start yet ); so the stop comes once 5 of them wait
+# have not begun to start yet ); so the stop comes once 5 of them wait ( a third of the 15 or so that do not fit )
 wait_until(lambda: len(set(waits)) >= 5)
 # the ones that wait are told first, while every running command still holds its descriptors: no room can come before they
-# are, as it could when the stop reaches the running commands first
+# are, as it could when the stop reaches the running commands first. ( Not a start that waited and then ran: it is a running
+# command, and executor.stop() below stops it with the others )
 for task in list(waits):
-	task.stop = True
+	if task.start_time is None:
+		task.stop = True
 executor.stop()
 text = io.StringIO()
 with contextlib.redirect_stdout(text):
@@ -771,6 +757,7 @@ def test_a_reader_that_quits_ends_the_waits_and_mcmd_by_sigpipe(tmp_path):
 		said = read_line_saying(proc.stderr, WAITS_SAID)
 		closed = time.monotonic()
 		reader.close()
+		# ( 30 s: far more than the 6 s asserted below, and under the commands' own sleep of 30 s, so that a hang fails here )
 		_, err = proc.communicate(timeout=30)
 		took = time.monotonic() - closed
 	finally:
@@ -903,6 +890,8 @@ def descriptors_free_later(pipes=None):
 	return time.monotonic() >= no_room_until[0] and descriptors_free(pipes)
 multiCMD._spawn = spawn_meeting_the_limit_twice
 multiCMD._descriptors_free = descriptors_free_later
+# ( another command that runs for 2 s: the start's two waits take 0.2 s and its steps, so the command still runs when it
+# looks the second time, with the start's own startup on a busy host to spare. With none left, the start fails at once )
 first = multiCMD.run_commands([['sleep', '2']], quiet=True, return_object=True, wait_for_return=False)
 wait_until(lambda: first[0].start_time)
 tasks = first + multiCMD.run_commands([['sh', '-c', 'true', 'twice']], quiet=False, return_object=True)
