@@ -52,10 +52,10 @@ def test_pty_window_size_leaves_room_for_the_prefix(monkeypatch):
 
 
 def test_pty_falls_back_to_pipes_when_none_can_be_opened(monkeypatch, capsys):
-	import pty
+	# ( a failure while descriptors are free: one that comes for lack of them waits instead, tests/test_open_file_limit.py )
 	def no_pty():
 		raise OSError('out of ptys')
-	monkeypatch.setattr(pty, 'openpty', no_pty)
+	monkeypatch.setattr(os, 'openpty', no_pty)
 	monkeypatch.setattr(multiCMD, '_PTY_WARNED', False)
 	assert run_command(TTY_CHECK, quiet=True, pty=True) == ['pipe']
 	assert 'cannot open a pty' in capsys.readouterr().err
