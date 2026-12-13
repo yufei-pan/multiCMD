@@ -30,9 +30,9 @@ import traceback
 from pprint import pformat
 
 #%% global vars
-version = '1.79'
+version = '1.80'
 __version__ = version
-COMMIT_DATE = '2026-11-30'
+COMMIT_DATE = '2026-12-12'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -143,6 +143,8 @@ _live_procs = {}
 # commands that exited while something they started still holds their output open, and a waiting
 # call is still reading it: Popen -> process group id. kill_all() reaches these, the exit hook does not
 _draining = {}
+# commands being waited for ( _watch ): Task -> the lock its wait steps on, which a stop and the end of its output release
+_watching = {}
 # multiCMD takes no lock for these: each update is one dict operation and each snapshot one dict.copy(), atomic
 # with the GIL and under the dict's own lock without it. A `with lock:` on the main thread can be left holding the
 # lock by a Ctrl-C landing at one instruction of the `with` ( Python 3.6 - 3.9 and 3.14 ), which would hang
@@ -155,6 +157,20 @@ _exiting = False
 
 #%% objects
 class Task:
+	'''
+	One command and what came of it
+	@attributes:
+		command: The command ( a list of arguments, or a string in shell mode )
+		returncode: Its exit status ( None until it has finished, and for a command that never ran: stopped before it
+			started, or a dry run; 127 or 126 when it cannot run, -1 when multiCMD fails to start it, 124 after a timeout )
+		stdout, stderr: Its output lines ( list[str]; one list, stdout, in pty mode )
+		thread: The thread that runs it ( None for a serial run, and until it starts; a pool's or an executor's task has it
+			only while it runs; one of run_commands( wait_for_return=False ) keeps it )
+		stop: Set it to stop the command, or to keep it from starting. Kept in the object's dict, as a plain attribute is
+			( vars(), pickles and copies are as for one ), and a property only so that setting it wakes the command's wait
+			( _watch ); it cannot be deleted, and reads False when the dict has none ( a Task made without __init__ )
+		start_time, end_time: When it started and finished ( time.time(); None until then ), and duration
+	'''
 	def __init__(self, command):
 		self.command = command
 		self.returncode = None
@@ -203,6 +219,21 @@ stop={self.stop!r})"""
 
 	def __str__(self):
 		return pformat(dict(self))
+
+	@property
+	def stop(self):
+		'''Whether the command is to stop, or not start ( see the class ); False for a Task that never set it'''
+		return self.__dict__.get('stop', False)
+
+	@stop.setter
+	def stop(self, value):
+		# under its own name in the object's dict, where a plain attribute is ( the store before the wake: _watch reads it )
+		self.__dict__['stop'] = value
+		if value:
+			# its command's _watch looks now, not at its next step
+			lock = _watching.get(self)
+			if lock is not None:
+				_wake(lock)
 
 	def is_alive(self):
 		return self.thread is not None and self.thread.is_alive()
@@ -1276,7 +1307,8 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 	inactivity timeout. Once the task is finalized the reader keeps draining but records nothing.
 	Once multiCMD has found stdout's reader gone, what a stream gives within _LAST_WORDS of its next read is only lost ( a
 	command's last words ), and output after that stops the task's call ( Task._unread ).
-	The reader closes its stream when done. While it runs it is the only writer of target ( see _execute ).
+	The reader closes its stream when done, and then wakes the command's wait ( _watch ), as the end of the output most
+	often means the command has exited. While it runs it is the only writer of target ( see _execute ).
 
 	@params:
 		stream: The binary stream to read ( a pipe, or a pty master )
@@ -1371,6 +1403,10 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 			stream.close()
 		except Exception:
 			pass
+		# the stream ended ( or its read failed ): the command has most likely exited, and its _watch looks now
+		lock = _watching.get(task)
+		if lock is not None:
+			_wake(lock)
 
 def int_to_color(hash_value, min_brightness=100,max_brightness=220):
 	'''
@@ -1995,13 +2031,15 @@ atexit.register(_kill_running_at_exit)
 def _forget_the_parents_commands():
 	'''
 	In a child that fork() made, before any of its own code runs ( internal ): the registered commands, the exited ones whose
-	output is still being read ( _draining ) and the starts under way are its parent's, as the threads that run them stay
-	there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too ) stops them, and
-	its exit does not wait for a start of its parent's. The child's own commands are registered from then on as anywhere.
+	output is still being read ( _draining ), the starts under way and the waits ( _watching ) are its parent's, as the threads
+	that run them stay there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too )
+	stops them, and its exit does not wait for a start of its parent's. The child's own commands are registered from then on
+	as anywhere.
 	'''
 	_live_procs.clear()
 	_draining.clear()
 	_starting.clear()
+	_watching.clear()
 
 if hasattr(os, 'register_at_fork'):
 	os.register_at_fork(after_in_child=_forget_the_parents_commands)
@@ -2065,9 +2103,41 @@ def _open_pty(reserved=0):
 		pass
 	return master, slave
 
+# _watch's first step, in seconds; it doubles while it is under _WATCH_BACKOFF_END, so the first steps are 100 ns, 200 ns ...
+# 819 us ( 1.6 ms in all ), and then 1.6 ms: 1.79's steps, which a short command keeps
+_WATCH_BACKOFF = 1.0e-7
+_WATCH_BACKOFF_END = 0.001
+# A step of _watch is at most this share of the time since the command started or last woke the wait, so what wakes
+# nothing ( an exit while something the command started holds its output open, _unread, mcmd's reader quitting ) is found
+# at most that much later: 60 s to 60.1 s, the bound agreed for 1.80 ( 2026-12-09 ). It passes the 1.6 ms backoff at
+# 0.98 s, so a command's first second keeps 1.79's steps
+_WATCH_SHARE = 600
+# and at most this long, in seconds ( 10 wakeups a second ): the step of _join and _Done.wait, and the 0.1 s of the same bound
+_WATCH_STEP = 0.1
+
+def _watch_step(age, backoff, left=None):
+	'''
+	How long _watch waits before it looks again, in seconds ( internal ): the larger of backoff ( 1.79's step ) and age /
+	_WATCH_SHARE, at most _WATCH_STEP, and never past left
+	@params:
+		age: Seconds since the command started, or since its last wake
+		backoff: The backoff's step ( _WATCH_BACKOFF doubling to 1.6 ms )
+		left: Seconds until the inactivity timeout is due ( None: no timeout )
+	'''
+	step = min(max(backoff, age / _WATCH_SHARE), _WATCH_STEP)
+	return step if left is None else min(step, left)
+
 def _watch(task, proc, timeout):
 	'''
 	Wait for a command to exit ( internal )
+	Between its looks ( at the process, its stop flags and the inactivity timeout ) it waits a step that grows with the
+	command's age ( _watch_step ): 1.79's backoff for its first second, then a 600th of its age, at most 0.1 s, so a
+	command that runs long wakes this thread 10 times a second while its output is open ( the steps start again after each
+	wake, below ). Past the backoff's first steps, a step is a timed try on a bare lock held from the start ( kept in
+	_watching while it runs ), which a stop ( Task.stop ) and the end of each output stream ( _read_stream ) release: those
+	are looked at once they happen. The output ends a moment before the command can be reaped, so after a wake the backoff
+	starts again. What releases nothing ( an exit while something the command started holds its output open, _unread, mcmd's
+	reader quitting, _thread.interrupt_main() ) is found at the next step, and a step never runs past the timeout.
 	@params:
 		task: The Task ( its stop flag and _last_output are watched )
 		proc: The command's process
@@ -2075,16 +2145,40 @@ def _watch(task, proc, timeout):
 	@returns:
 		None | str: None when it exited, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
-	sleep_time = 1.0e-7 # 100 nanoseconds
+	wake = threading.Lock()
+	wake.acquire()
+	try:
+		# ( before the first look at the stop flags: a stop asked for from here on releases it )
+		_watching[task] = wake
+		return _watch_steps(task, proc, timeout, wake)
+	finally:
+		_watching.pop(task, None)
+
+def _watch_steps(task, proc, timeout, wake):
+	'''
+	_watch's loop, waiting on wake ( internal ): a function of its own, as from Python 3.12 a loop directly under a try can
+	let an interrupt out past it ( its way back can lie outside the try's exception table )
+	'''
+	began = time.monotonic()
+	backoff = _WATCH_BACKOFF
 	while proc.poll() is None:  # while the process is still running
 		if _stops(task):
 			return 'stop'
-		if timeout > 0 and time.monotonic() - task._last_output > timeout:
-			return 'timeout'
-		time.sleep(sleep_time)
-		# exponential backoff
-		if sleep_time < 0.001:
-			sleep_time *= 2
+		now = time.monotonic()
+		left = None
+		if timeout > 0:
+			left = timeout - (now - task._last_output)
+			if left < 0:
+				return 'timeout'
+		step = _watch_step(now - began, backoff, left)
+		if backoff < _WATCH_BACKOFF_END:
+			# the first steps ( 1.6 ms in all ): too short to need a wake
+			time.sleep(step)
+			backoff *= 2
+		elif wake.acquire(True, step):
+			# woken ( a stop, or the end of an output stream: the command has most likely exited ): from here it is watched
+			# as a new command is
+			began, backoff = time.monotonic(), _WATCH_BACKOFF
 	return None
 
 def _join(thread, timeout=None):
@@ -2347,7 +2441,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	Sets task.returncode ( 124 after a timeout ), start_time and end_time. A KeyboardInterrupt is re-raised once the
 	command is dead, the task finalized as stopped. So is anything else that is not an Exception ( a SIGTERM handler's
 	SystemExit ), and, once the command runs, whatever a signal handler
-	raises: multiCMD then only waits for it ( _watch, _drain: polls, sleeps and joins, no I/O of their own ). An
+	raises: multiCMD then only waits for it ( _watch, _drain: polls, sleeps, lock waits and joins, no I/O of their own ). An
 	Exception raised while it starts is a failure of multiCMD's: the command is stopped and the caller records it ( -1 ).
 	A second interrupt ends the wait for the stop: the command is sent SIGTERM and stays registered, for kill_all() and
 	the exit hook.

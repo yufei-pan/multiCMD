@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.79'
+version='1.80'
 __version__=version
-COMMIT_DATE='2026-11-30'
+COMMIT_DATE='2026-12-12'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -22,6 +22,7 @@ except ImportError:_signal=None
 _sigmask=getattr(_signal,'pthread_sigmask',None)or getattr(signal,'pthread_sigmask',None)
 _live_procs={}
 _draining={}
+_watching={}
 _PTY_WARNED=False
 _exiting=False
 class Task:
@@ -35,6 +36,14 @@ stderr=
 {pformat(self.stderr)},
 stop={self.stop!r})"""
 	def __str__(self):return pformat(dict(self))
+	@property
+	def stop(self):return self.__dict__.get('stop',False)
+	@stop.setter
+	def stop(self,value):
+		self.__dict__['stop']=value
+		if value:
+			lock=_watching.get(self)
+			if lock is not None:_wake(lock)
 	def is_alive(self):return self.thread is not None and self.thread.is_alive()
 	@property
 	def duration(self):
@@ -376,6 +385,8 @@ def _read_stream(stream,target,task,decor=('','',''),quiet=False):
 	finally:
 		try:stream.close()
 		except Exception:pass
+		lock=_watching.get(task)
+		if lock is not None:_wake(lock)
 def int_to_color(hash_value,min_brightness=100,max_brightness=220):
 	def _brightness(r,g,b):return math.sqrt(.299*r**2+.587*g**2+.114*b**2)
 	r=hash_value>>16&255;g=hash_value>>8&255;b=hash_value&255;brightness=_brightness(r,g,b)
@@ -564,7 +575,7 @@ def _kill_registered():
 		if not commands:return
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
 atexit.register(_kill_running_at_exit)
-def _forget_the_parents_commands():_live_procs.clear();_draining.clear();_starting.clear()
+def _forget_the_parents_commands():_live_procs.clear();_draining.clear();_starting.clear();_watching.clear()
 if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
 elif hasattr(os,'fork')and hasattr(threading,'_after_fork'):
 	_threading_after_fork=threading._after_fork
@@ -587,13 +598,26 @@ def _open_pty(reserved=0):
 	try:import fcntl,struct,termios;attrs=termios.tcgetattr(slave);attrs[1]&=~termios.OPOST;termios.tcsetattr(slave,termios.TCSANOW,attrs);columns,rows=get_terminal_size()[:2];fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',rows,max(columns-reserved,20),0,0))
 	except Exception:pass
 	return master,slave
+_WATCH_BACKOFF=1e-07
+_WATCH_BACKOFF_END=.001
+_WATCH_SHARE=600
+_WATCH_STEP=.1
+def _watch_step(age,backoff,left=None):step=min(max(backoff,age/_WATCH_SHARE),_WATCH_STEP);return step if left is None else min(step,left)
 def _watch(task,proc,timeout):
-	sleep_time=1e-07
+	wake=threading.Lock();wake.acquire()
+	try:_watching[task]=wake;return _watch_steps(task,proc,timeout,wake)
+	finally:_watching.pop(task,None)
+def _watch_steps(task,proc,timeout,wake):
+	began=time.monotonic();backoff=_WATCH_BACKOFF
 	while proc.poll()is None:
 		if _stops(task):return'stop'
-		if timeout>0 and time.monotonic()-task._last_output>timeout:return'timeout'
-		time.sleep(sleep_time)
-		if sleep_time<.001:sleep_time*=2
+		now=time.monotonic();left=None
+		if timeout>0:
+			left=timeout-(now-task._last_output)
+			if left<0:return'timeout'
+		step=_watch_step(now-began,backoff,left)
+		if backoff<_WATCH_BACKOFF_END:time.sleep(step);backoff*=2
+		elif wake.acquire(True,step):began,backoff=time.monotonic(),_WATCH_BACKOFF
 def _join(thread,timeout=None):
 	deadline=None if timeout is None else time.monotonic()+timeout
 	while True:

@@ -167,8 +167,10 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > Each positional argument is one command. It is split into arguments with shell
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
 > With `-m/--max_threads > 1`, at most that many commands run at once, each with two
-> threads draining its output. `stdin` is connected to `/dev/null` — multiCMD does
-> not feed input to commands.
+> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at once: a few hundred
+> under a limit of 1,024 open files (`ulimit -n`) can leave some unable to start, failing at once with
+> `Too many open files` (see [docs/limitations.md](docs/limitations.md)).
+> `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
 
@@ -566,9 +568,33 @@ pytest                 # full suite under tests/
 pytest -m "not slow"   # skip intentional sleep-heavy cases
 ```
 
-`test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
+`test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest. So is
+`test_watch_perf.py`, which compares how two versions of `multiCMD.py` wait for a running command
+(`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.80 from 1.79
+
+- Nothing needs doing.
+- Changed: a running command's thread wakes far less often once the command has run a while. Its wait looks at the
+  command in steps that grow with its age: 1.79's steps (at most 1.6 ms) for its first second, then a 600th of its age, at
+  most 0.1 s; a stop and the end of the command's output wake it at once. A command that has run a minute wakes its thread
+  about 10 times a second (1.79: about 590), for a small share of 1.79's CPU. After one of its output streams ends while it
+  runs on, it is watched as a new command is: its steps start short again and grow back over a minute (never more wakeups
+  than 1.79). In a command's first second it wakes as often as in 1.79 and takes more CPU, up to about 1.8 times; on a
+  busy host, up to about 1.3 times for its first few seconds.
+- Faster: the end of a command's output, most often its exit, is looked at once it happens: once a command has run a
+  moment, its last output to the call's return took 0.1 to 0.6 ms, where 1.79 took 0.5 to 1.5 ms. A short command returns
+  as fast as in 1.79, a stop (`task.stop = True`, `AsyncExecutor.stop()`) is found at once, where 1.79 found it at its next
+  step (up to 1.6 ms later), and an inactivity timeout when it is due (unless the system clock is set back meanwhile, on
+  Python before 3.11 or built on glibc before 2.30: then up to that much later, once).
+- Changed: what wakes nothing is found at the wait's next step, at most 1.6 ms or a 600th of the command's age, whichever
+  is more, and at most 0.1 s later (1.79: at most 1.6 ms): a command's exit while something it started still holds its output open, a stop that follows stdout's
+  reader quitting, and `_thread.interrupt_main()`. A real Ctrl-C is as before (checked on Linux).
+- `Task.stop` is now a property that keeps its value in the task's dict: reading and setting it, `vars()`, pickles and
+  copies are as in 1.79. `del task.stop` raises `AttributeError` (1.79 deleted it), and a `Task` made without its
+  `__init__` reads `stop` as `False` (1.79: `AttributeError`).
 
 ## Upgrading to 1.79 from 1.78
 
