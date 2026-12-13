@@ -561,6 +561,7 @@ def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.
 def _cut_by_exit(task):return _exiting and not task._at_exit and threading.current_thread()is not threading.main_thread()
 _starting={}
 _awaiting={}
+_exit_waiters=set()
 _EXIT_START_WAIT=1.
 def _kill_running_at_exit():
 	global _exiting;_exiting=True
@@ -573,15 +574,15 @@ def _kill_running_at_exit():
 				except OSError:pass
 		raise
 def _kill_registered():
-	deadline=time.monotonic()+_EXIT_START_WAIT
+	deadline=time.monotonic()+_EXIT_START_WAIT;waiters=set(_awaiting.copy().values())
 	while(_starting or _awaiting)and time.monotonic()<deadline:time.sleep(.005)
-	killed=set()
+	waiters.update(_exit_waiters.copy());_join_all([thread for thread in waiters if thread is not threading.main_thread()and thread is not threading.current_thread()and not isinstance(thread,threading._DummyThread)],max(0,deadline-time.monotonic()));killed=set()
 	while True:
 		commands=[(proc,pgid)for(proc,pgid)in _live_procs.copy().items()if proc not in killed]
 		if not commands:return
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
 atexit.register(_kill_running_at_exit)
-def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_awaiting.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock()
+def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_awaiting.clear();_exit_waiters.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock()
 if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
 elif hasattr(os,'fork')and hasattr(threading,'_after_fork'):
 	_threading_after_fork=threading._after_fork
@@ -648,7 +649,9 @@ def _say_wait(quiet):
 	if not quiet and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
 def _await_descriptors(task,quiet):
 	try:
-		_awaiting[task]=None;_starting.pop(task,None)
+		thread=threading.current_thread();_awaiting[task]=thread
+		if _exiting:_exit_waiters.add(thread)
+		_starting.pop(task,None)
 		if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task,quiet)
 		while not _fd_gate.acquire(True,_WATCH_STEP):
 			if _stops(task)or _cut_by_exit(task):return
