@@ -161,11 +161,14 @@ class Task:
 	One command and what came of it
 	@attributes:
 		command: The command ( a list of arguments, or a string in shell mode )
-		returncode: Its exit status ( None until it has finished, or when it never started; 124 after a timeout )
+		returncode: Its exit status ( None until it has finished, and for a command that never ran: stopped before it
+			started, or a dry run; 127 or 126 when it cannot run, -1 when multiCMD fails to start it, 124 after a timeout )
 		stdout, stderr: Its output lines ( list[str]; one list, stdout, in pty mode )
-		thread: The thread that runs it ( None for a serial run, and until it starts )
+		thread: The thread that runs it ( None for a serial run, and until it starts; a pool's or an executor's task has it
+			only while it runs )
 		stop: Set it to stop the command, or to keep it from starting. Kept in the object's dict, as a plain attribute is
-			( vars(), pickles and copies are 1.79's ), and a property only so that setting it wakes the command's wait ( _watch )
+			( vars(), pickles and copies are as for one ), and a property only so that setting it wakes the command's wait
+			( _watch ); it cannot be deleted, and reads False on a Task that never set it
 		start_time, end_time: When it started and finished ( time.time(); None until then ), and duration
 	'''
 	def __init__(self, command):
@@ -2129,12 +2132,12 @@ def _watch(task, proc, timeout):
 	Wait for a command to exit ( internal )
 	Between its looks ( at the process, its stop flags and the inactivity timeout ) it waits a step that grows with the
 	command's age ( _watch_step ): 1.79's backoff for its first second, then a 600th of its age, at most 0.1 s, so a
-	command that runs long wakes this thread 10 times a second. Past the backoff's first steps, a step is a timed try on a
-	bare lock held from the start ( kept in _watching while it runs ), which a stop ( Task.stop ) and the end of each output
-	stream ( _read_stream ) release: those are looked at once they happen. The output ends a moment before the command can
-	be reaped, so after a wake the backoff starts again. What releases nothing ( an exit while something the command
-	started holds its output open, _unread, mcmd's reader quitting, _thread.interrupt_main() ) is found at the next step,
-	and a step never runs past the timeout.
+	command that runs long wakes this thread 10 times a second while its output is open ( the steps start again after each
+	wake, below ). Past the backoff's first steps, a step is a timed try on a bare lock held from the start ( kept in
+	_watching while it runs ), which a stop ( Task.stop ) and the end of each output stream ( _read_stream ) release: those
+	are looked at once they happen. The output ends a moment before the command can be reaped, so after a wake the backoff
+	starts again. What releases nothing ( an exit while something the command started holds its output open, _unread, mcmd's
+	reader quitting, _thread.interrupt_main() ) is found at the next step, and a step never runs past the timeout.
 	@params:
 		task: The Task ( its stop flag and _last_output are watched )
 		proc: The command's process
