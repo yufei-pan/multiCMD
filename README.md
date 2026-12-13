@@ -63,7 +63,8 @@ options:
                         kill a command after SECONDS with no output at all ( 0
                         = never, the default )
   -m, --max_threads max_threads
-                        maximum number of commands to run at once ( 0 = all )
+                        maximum number of commands to run at once ( 0 = all,
+                        as far as ulimit -n lets them )
   --sudo                use sudo for commands ( sudo -v asks first; they run
                         as sudo -n on a terminal, or where sudo -v failed )
   -q, --quiet           quiet mode: hide command output ( the summary still
@@ -168,10 +169,11 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
 > With `-m/--max_threads > 1`, at most that many commands run at once, each with two
 > threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at
-> once, as far as the open-file limit (`ulimit -n`) lets them: a running command holds two descriptors, so about 500 run
-> at once under a limit of 1,024, and the rest start as others end (stderr says so once, unless `-q`). Raise
-> `ulimit -n` to run more at once. A start fails (`Too many open files`) only when no other command is left to give
-> descriptors back.
+> once, as far as the open-file limit (`ulimit -n`) lets them: on pipes a running command holds two descriptors, so
+> about 500 run at once under a limit of 1,024 (about 1,000 on a pty, which holds one), and the rest start as others end
+> (stderr says so once, unless `-q`). A start that waits has no time limit of its own: it waits as long as other commands
+> of multiCMD's run (a stop, Ctrl-C or the exit ends it). Raise `ulimit -n` to run more at once. A start fails
+> (`Too many open files`) only when no other command is left to give descriptors back.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -389,7 +391,7 @@ returns the threads still running; like `runningThreads`, it may list one that f
 starts each queued command only after taking a permit from the semaphore, so with a
 limit the executor holds at most one thread per permit plus the dispatcher, however many
 commands are queued. An executor given no semaphore, with `max_threads=0` (or less, or
-`inf`), has no limit, as for `run_commands`. A `max_threads` given to one call limits that
+`inf`), has no limit of its own, as for `run_commands`. A `max_threads` given to one call limits that
 call within the semaphore it uses (the executor's, or a `sem` given to the call; with
 `sem=None`, the call's own `max_threads`, or the executor's `max_threads` when it gives
 none), never past it, and holds back no command of another call. A call's commands start
@@ -581,8 +583,10 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Nothing needs doing.
 - Fix: more commands started at once than the open-file limit (`ulimit -n`) allows (`-m 0`, `max_threads=0`, `ping()`,
   an executor with no limit) no longer fail with `Too many open files`: a start that finds no descriptor free waits until
-  another command ends, and stderr says so once (unless quiet). About 500 run at once under a limit of 1,024. A start
-  still fails at once when no other command of multiCMD's is left to give descriptors back.
+  another command ends, and stderr says so once (unless quiet). About 500 run at once on pipes under a limit of 1,024
+  (about 1,000 on a pty). A waiting start has no time limit of its own: it waits as long as other commands of multiCMD's
+  run (a stop, Ctrl-C or the exit ends it). A start still fails at once when no other command of multiCMD's is left to
+  give descriptors back.
 - Fix: on Python 3.11+, a start that found no descriptor for `/dev/null` reported the command as not executable (126);
   it now waits, or fails with -1. A pty start waits too, where 1.80 fell back to pipes (`cannot open a pty`).
 - Changed: once one of a command's output streams ends while it runs on, its wait takes short steps for about a second,
