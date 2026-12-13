@@ -637,31 +637,27 @@ def _descriptors_free(pipes=None):
 		for fd in fds:os.close(fd)
 def _await_descriptors(task):
 	_starting.pop(task,None)
-	if _thread.get_ident()==threading.main_thread().ident:
-		free=_await_descriptors_steps(task)
-		if free is not None:_starting[task]=None
-		return free
+	if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task)
 	while not _fd_gate.acquire(True,_WATCH_STEP):
 		if _stops(task)or _cut_by_exit(task):return
-	try:
-		free=_await_descriptors_steps(task)
-		if free is not None:_starting[task]=None
-		return free
+	try:return _await_descriptors_steps(task)
 	finally:_wake(_fd_gate)
 def _await_descriptors_steps(task):
 	began=time.monotonic();backoff=_WATCH_BACKOFF
 	while True:
 		if _stops(task)or _cut_by_exit(task):return
-		if not _starting:
+		_starting[task]=None
+		if len(_starting)==1:
 			if _descriptors_free():return True
 			if not _executing:return False
-		time.sleep(_watch_step(time.monotonic()-began,backoff))
+		_starting.pop(task,None);time.sleep(_watch_step(time.monotonic()-began,backoff))
 		if backoff<_WATCH_BACKOFF_END:backoff*=2
 def _start(task,timeout,quiet,decor,use_pty):
 	wait=_fd_gate.locked();last=False
 	while True:
 		if wait:
-			if not quiet and _FD_WAIT_SAID.setdefault('by',task)is task:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
+			said=object()
+			if not quiet and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
 			free=_await_descriptors(task)
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
 			if free is None:return False
