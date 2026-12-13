@@ -677,6 +677,23 @@ class _Display:
 		with self.lock:
 			self.redrawable = False
 
+	def end_line(self):
+		'''
+		End the last line if it is still open, so the output ends with a newline ( internal ): the exit hook's, after it stopped
+		commands whose closing lines are not written once the exit has begun ( see __run_command )
+		Waits for the lock for up to _EXIT_START_WAIT: a reader stuck in a write to a full stdout holds it, and must not hold up the
+		exit. A line a reader writes after this is open again: the hook does not wait for readers ( see _kill_running_at_exit )
+		'''
+		if not self.lock.acquire(True, _EXIT_START_WAIT):
+			return
+		try:
+			if not self.at_line_start:
+				self.redrawable = False
+				self.at_line_start = True
+				self._write('\n')
+		finally:
+			self.lock.release()
+
 _display = _Display()
 
 def _no_reader(error):
@@ -2023,7 +2040,7 @@ def _cut_by_exit(task):
 
 # commands between their start's check of _cut_by_exit and their registration: Task -> None ( see _kill_running_at_exit )
 _starting = {}
-# how long the exit hook waits for those to be registered, in seconds
+# how long the exit hook waits for those to be registered, in seconds, and for the display's lock when it ends the last line
 _EXIT_START_WAIT = 1.0
 
 def _kill_running_at_exit():
@@ -2041,6 +2058,8 @@ def _kill_running_at_exit():
 	under way the hook waits for no thread, as in 1.80: not for the threads of the commands it kills, nor for those of waiting
 	starts. One that is back in Python as the interpreter finalizes ends or hangs there, which is safe with libgcc_s.so.1
 	loaded ( at import, see the top ); where that could not be loaded no start waits ( _STARTS_MAY_WAIT ).
+	After the kills the hook ends the display's last line if it is open ( _Display.end_line ): the closing lines of a command
+	that ends once the exit has begun are not written ( see __run_command ), and its last output line would stay open.
 	An interrupt in the hook ( a Ctrl-C pressed again while it waits for a command to end ) sends SIGKILL ( on Windows
 	kill() ) at once to every command still registered, and is raised on.
 	'''
@@ -2071,9 +2090,12 @@ def _kill_registered():
 	while True:
 		commands = [(proc, pgid) for proc, pgid in _live_procs.copy().items() if proc not in killed]
 		if not commands:
-			return
+			break
 		killed.update(proc for proc, _ in commands)
 		_kill_commands(commands, signal.SIGTERM)
+	if killed:
+		# what a killed command last printed has no closing line now ( see __run_command ): this ends it, as 1.80's closing line did
+		_display.end_line()
 
 atexit.register(_kill_running_at_exit)
 
@@ -2125,7 +2147,7 @@ def _resolve_pty(pty):
 		_write_error('multiCMD: pty mode needs a POSIX system, using pipes')
 	return False
 
-def _open_pty(reserved=0):
+def _open_pty(reserved=0, task=None):
 	'''
 	Open a pseudo-terminal for a command's output ( internal )
 	Output post-processing is off, so bytes arrive exactly as written ( no '\n' to '\r\n' ), and
@@ -2133,6 +2155,7 @@ def _open_pty(reserved=0):
 	The pty is only the command's output, never its controlling terminal.
 	@params:
 		reserved: Columns to take off the terminal width
+		task: The Task the pty is for: the warning that none could be opened is not written once the exit has cut it ( None: it is )
 	@returns:
 		( int, int ) | ( None, None ): The master and slave file descriptors, or None when no pty can be opened
 	@raises:
@@ -2151,7 +2174,8 @@ def _open_pty(reserved=0):
 			# ( no descriptor free: glibc 2.17 to 2.31, CentOS 7's and Rocky 8's among them, then tries BSD ptys and reports
 			# their ENOENT; 2.41 reports EMFILE )
 			raise OSError(errno.EMFILE, os.strerror(errno.EMFILE)) from None
-		if not _PTY_WARNED:
+		# ( nothing for a command the exit cut, as for its failure line: see __run_command; the warning is still to be said )
+		if not _PTY_WARNED and not (task is not None and _cut_by_exit(task)):
 			_PTY_WARNED = True
 			_write_error(f'multiCMD: cannot open a pty ({e}), using pipes')
 		return None, None
@@ -2684,7 +2708,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	interrupted = None
 	try:
 		if use_pty:
-			master, slave = _open_pty(len(decor[0]))
+			master, slave = _open_pty(len(decor[0]), task)
 		if master is not None:
 			try:
 				proc, pgid = _spawn(task.command, slave, slave, _child_env(task, pager=True), explicit, started, task._pass_fds)
@@ -2859,14 +2883,15 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				# what a signal handler raised into the run: _execute recorded the command as stopped ( see there ),
 				# and it is raised on, as a KeyboardInterrupt is
 				raise
+			# ( recorded, not shown, once the exit has begun: see below )
+			hidden = quiet or _cut_by_exit(task)
 			if isinstance(e, FileNotFoundError):
-				_cannot_run(task, 127, 'Command path not found', e, quiet)
+				_cannot_run(task, 127, 'Command path not found', e, hidden)
 			elif isinstance(e, (PermissionError, _ExecRefused)):
 				# _ExecRefused: the system refused to execute it ( ENOEXEC, E2BIG, ... ): 126 whichever way it was started, as a shell reports it
-				_cannot_run(task, 126, 'Command cannot be executed', e, quiet)
+				_cannot_run(task, 126, 'Command cannot be executed', e, hidden)
 			else:
-				# ( recorded, not shown, once the exit has begun: see below )
-				_fail_task(task, str(e), e, quiet or _cut_by_exit(task))
+				_fail_task(task, str(e), e, hidden)
 		finally:
 			_starting.pop(task, None)
 			if not skipped:
