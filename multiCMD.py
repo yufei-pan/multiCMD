@@ -2010,9 +2010,11 @@ def _cut_by_exit(task):
 	'''
 	Whether the exit hook keeps task's command from running ( internal ): it has begun, the command was asked for
 	before it, and this thread is not the main one
-	Daemon threads still run while the exit hook and the atexit handlers after it do ( fire-and-forget, executor and
-	pool threads whose caller gave up waiting ), and are frozen once they are done: a command they start then outlives
-	the program. The main thread is the one exiting: a command it runs from an atexit handler, a weakref.finalize
+	Daemon threads still run while the exit hook and the atexit handlers after it do ( multiCMD's own fire-and-forget, executor
+	and pool threads whose caller gave up waiting, and a program's own daemon threads that call it ), and are frozen once they
+	are done: a command they start then outlives the program. A thread that is not a daemon is joined before the hook runs
+	( by threading, before any atexit handler ): its call finishes first, or holds the exit as any call that has not returned
+	does, and a Ctrl-C ends it. The main thread is the one exiting: a command it runs from an atexit handler, a weakref.finalize
 	callback or a __del__ that runs after the hook ( registered before multiCMD was imported ) runs as it always has,
 	and so do the commands of a call it makes then, whichever thread starts them ( it is waiting for them, unless it
 	did not ask to: what it leaves running then is not stopped at exit, as before 1.55 ).
@@ -2035,9 +2037,10 @@ def _kill_running_at_exit():
 	command is registered ( or it fails ): the hook waits for those, up to _EXIT_START_WAIT, so that its look at the
 	registry sees their commands, and looks at the registry again after each kill, until nothing new is in it. A start
 	that waits for descriptors ( _start ) is not counted meanwhile: the hook does not wait for it, and it fails ( 'not
-	started: the interpreter is exiting' ) at its next step, if the interpreter lets its thread get that far. The hook waits
-	for no thread: one that is back in Python as the interpreter finalizes ends or hangs there, which is safe with
-	libgcc_s.so.1 loaded ( at import, see the top ).
+	started: the interpreter is exiting' ) at its next step, if the interpreter lets its thread get that far. Beyond the starts
+	under way the hook waits for no thread, as in 1.80: not for the threads of the commands it kills, nor for those of waiting
+	starts. One that is back in Python as the interpreter finalizes ends or hangs there, which is safe with libgcc_s.so.1
+	loaded ( at import, see the top ); where that could not be loaded no start waits ( _STARTS_MAY_WAIT ).
 	An interrupt in the hook ( a Ctrl-C pressed again while it waits for a command to end ) sends SIGKILL ( on Windows
 	kill() ) at once to every command still registered, and is raised on.
 	'''
@@ -2862,7 +2865,7 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				# _ExecRefused: the system refused to execute it ( ENOEXEC, E2BIG, ... ): 126 whichever way it was started, as a shell reports it
 				_cannot_run(task, 126, 'Command cannot be executed', e, quiet)
 			else:
-				# ( recorded, not shown, once the exit cuts it: see below )
+				# ( recorded, not shown, once the exit has begun: see below )
 				_fail_task(task, str(e), e, quiet or _cut_by_exit(task))
 		finally:
 			_starting.pop(task, None)
@@ -2870,8 +2873,10 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				task._finalized = True
 			# whatever happened, a long-lived executor keeps its tasks, not the environments they were given
 			task._env = task._extra_env = None
-		# nothing more is shown of a command the exit cut or stopped: a daemon thread writing to stdout or stderr as the
-		# interpreter finalizes is frozen holding the stream's lock, and the interpreter's own last flush then aborts the process
+		# no failure line and no 'Process exited' line for a command that ends once the exit has begun ( the one it cut or
+		# killed ): a daemon thread inside a write to stdout or stderr as the interpreter finalizes is frozen holding the
+		# stream's lock, and the interpreter's own last flush then aborts the process. What the command had printed already
+		# shows, and its task records the same as ever
 		if not quiet and not _cut_by_exit(task):
 			_display.message('-' * 100, decor)
 			_display.message(f'Process exited with return code {task.returncode}', decor)
@@ -3345,7 +3350,8 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		max_threads: The maximum number of commands to run at once ( int; 0 or less, or inf: all of them, as far as the open-file
 			limit lets them ). One that is not a whole number ( 1.5, None, a string ) is a TypeError, before anything runs, as for
 			AsyncExecutor ( 2.0 counts as 2 ). A start that finds no descriptor free waits until another command of multiCMD's
-			gives some back, and fails ( -1 ) only when none is starting, running or being read
+			gives some back, and fails ( -1 ) only when none is starting, running or being read ( or at once, as in 1.80, where
+				libgcc_s.so.1 could not be loaded when multiCMD was imported: see the top of the module )
 		quiet: Whether to suppress output
 		dry_run: Whether to simulate running the commands
 		with_stdErr: Whether to append the standard error output to the standard output

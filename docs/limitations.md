@@ -512,14 +512,19 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: deferred (1.82)
 - What the operator sees: a program that exits while commands it started are still running and printing (a call that is
   not quiet and that nothing waits for: `wait_for_return=False`, a daemon thread's call) can abort at its very end: exit
-  status 134, `Fatal Python error: _enter_buffered_busy: could not acquire lock for <stdout>` (or `<stderr>`) `... possibly
-  due to daemon threads`. Measured with 100 commands that each print a line every 10 ms: about 1 exit in 7 (24 of 165 on
-  Python 3.9, 3.11 and 3.14; 1.80: 27 of 165), and with 3 such commands none in 80. Any Python; 1.80 the same.
-- Why: the exit hook kills the commands but waits for none of their threads, and a thread that is inside a write to stdout
-  or stderr as the interpreter finalizes is frozen holding the stream's lock, so the interpreter's last flush of that stream
-  aborts the process. 1.81 shows nothing more of a command that the exit cut or killed (no failure line, no "Process
-  exited" line), but the output a running command was printing, and the one line that says commands wait for descriptors,
-  are still written by threads that run on.
+  status 134, `Fatal Python error: _enter_buffered_busy: could not acquire lock for <_io.BufferedWriter
+  name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` (or `name='<stderr>'`). Measured on Python 3.9,
+  3.11 and 3.14 with 100 commands that each print a line every 10 ms: 17 exits in 90 from a daemon thread's call, and 17 in
+  90 from `wait_for_return=False` (1.80: 22 and 29 in 90); with 3 such commands none in 90 of either (1.80 the same). The
+  abort was also seen on Python 3.6 and 3.12. And a command the exit killed leaves its last output line without its newline
+  (20 of 20 exits on each of those three Pythons; 1.80's `Process exited` line ended it): a terminal's prompt lands on that
+  line, and a shell's `while read` loop over the output skips it.
+- Why: the exit hook kills the commands but waits neither for their threads nor for those of waiting starts, and a thread
+  that is inside a write to stdout or stderr as the interpreter finalizes is frozen holding the stream's lock, so the
+  interpreter's last flush of that stream aborts the process. 1.81 prints no failure line and no "Process exited" line for a
+  command that ends once the exit began (1.80 printed them when its thread got that far), but the output a running command
+  was printing is still written by threads that run on, and so is the one line that says commands wait for descriptors
+  when a waiting start was already writing it as the exit began (a start writes none once it has).
 - Plan (1.82): its own design check: a bounded wait for the killed commands' threads, or a known limitation (which needs
   the user's OK).
 - Revisit when: 1.82.
