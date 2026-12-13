@@ -444,7 +444,11 @@ def _spawn(argv,stdout,stderr,env=None,explicit=False,started=None,pass_fds=()):
 	raise _ExecRefused(failure.errno,failure.strerror,command)
 def _handover_pipe():
 	r,w=os.pipe();low=[]
-	while r<=2:low.append(r);r=os.dup(r)
+	try:
+		while r<=2:low.append(r);r=os.dup(r)
+	except BaseException:
+		for fd in low+[w]:os.close(fd)
+		raise
 	for fd in low:os.close(fd)
 	return r,w
 def _popen(argv,started=None,grouped=False,handover=None,go=b'1',**kwargs):
@@ -556,6 +560,7 @@ def _kill_commands(commands,first_signal,quiet=False):
 def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.copy().items());_kill_commands(commands,signal.SIGTERM if sig is None else sig)
 def _cut_by_exit(task):return _exiting and not task._at_exit and threading.current_thread()is not threading.main_thread()
 _starting={}
+_awaiting={}
 _EXIT_START_WAIT=1.
 def _kill_running_at_exit():
 	global _exiting;_exiting=True
@@ -569,14 +574,14 @@ def _kill_running_at_exit():
 		raise
 def _kill_registered():
 	deadline=time.monotonic()+_EXIT_START_WAIT
-	while _starting and time.monotonic()<deadline:time.sleep(.005)
+	while(_starting or _awaiting)and time.monotonic()<deadline:time.sleep(.005)
 	killed=set()
 	while True:
 		commands=[(proc,pgid)for(proc,pgid)in _live_procs.copy().items()if proc not in killed]
 		if not commands:return
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
 atexit.register(_kill_running_at_exit)
-def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_watching.clear();_executing.clear();_fd_gate=threading.Lock()
+def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_awaiting.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock()
 if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
 elif hasattr(os,'fork')and hasattr(threading,'_after_fork'):
 	_threading_after_fork=threading._after_fork
@@ -594,6 +599,7 @@ def _open_pty(reserved=0):
 	global _PTY_WARNED
 	try:master,slave=os.openpty()
 	except(AttributeError,OSError)as e:
+		if isinstance(e,OSError)and e.errno==errno.ENFILE:raise
 		if isinstance(e,OSError)and(e.errno==errno.EMFILE or not _descriptors_free(1)):raise OSError(errno.EMFILE,os.strerror(errno.EMFILE))from None
 		if not _PTY_WARNED:_PTY_WARNED=True;_write_error(f"multiCMD: cannot open a pty ({e}), using pipes")
 		return None,None
@@ -632,17 +638,25 @@ def _descriptors_free(pipes=None):
 	try:
 		for _ in range(pipes):fds.extend(os.pipe())
 		return True
-	except OSError:return False
+	except OSError as e:
+		if e.errno not in _OUT_OF_DESCRIPTORS:raise
+		return False
 	finally:
 		for fd in fds:os.close(fd)
-def _await_descriptors(task):
-	_starting.pop(task,None)
-	if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task)
-	while not _fd_gate.acquire(True,_WATCH_STEP):
-		if _stops(task)or _cut_by_exit(task):return
-	try:return _await_descriptors_steps(task)
-	finally:_wake(_fd_gate)
-def _await_descriptors_steps(task):
+def _say_wait(quiet):
+	said=object()
+	if not quiet and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
+def _await_descriptors(task,quiet):
+	try:
+		_awaiting[task]=None;_starting.pop(task,None)
+		if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task,quiet)
+		while not _fd_gate.acquire(True,_WATCH_STEP):
+			if _stops(task)or _cut_by_exit(task):return
+			_say_wait(quiet)
+		try:return _await_descriptors_steps(task,quiet)
+		finally:_wake(_fd_gate)
+	finally:_awaiting.pop(task,None)
+def _await_descriptors_steps(task,quiet):
 	began=time.monotonic();backoff=_WATCH_BACKOFF
 	while True:
 		if _stops(task)or _cut_by_exit(task):return
@@ -650,15 +664,16 @@ def _await_descriptors_steps(task):
 		if len(_starting)==1:
 			if _descriptors_free():return True
 			if not _executing:return False
-		_starting.pop(task,None);time.sleep(_watch_step(time.monotonic()-began,backoff))
+		_starting.pop(task,None);_say_wait(quiet);time.sleep(_watch_step(time.monotonic()-began,backoff))
 		if backoff<_WATCH_BACKOFF_END:backoff*=2
 def _start(task,timeout,quiet,decor,use_pty):
 	wait=_fd_gate.locked();last=False
 	while True:
 		if wait:
-			said=object()
-			if not quiet and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
-			free=_await_descriptors(task)
+			try:free=_await_descriptors(task,quiet)
+			except Exception:
+				if _thread.get_ident()==threading.main_thread().ident:task._finalized=True
+				raise
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
 			if free is None:return False
 			last=not free
@@ -815,6 +830,7 @@ def _execute(task,timeout,quiet,decor,use_pty=False):
 def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=False,decor=('','',''),use_pty=False):
 	with sem:
 		if _stops(task):task._env=task._extra_env=None;return task.stdout+task.stderr if with_stdErr else task.stdout
+		skipped=False
 		try:
 			_starting[task]=None
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
@@ -823,13 +839,16 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 				return task.stdout+task.stderr if with_stdErr else task.stdout
 			if not quiet:_display.message('Running command: '+_quote_command(task.command),decor);_display.message('-'*100,decor)
 			if _reader_quit():return task.stdout+task.stderr if with_stdErr else task.stdout
-			if not _start(task,timeout,quiet,decor,use_pty):return task.stdout+task.stderr if with_stdErr else task.stdout
+			if not _start(task,timeout,quiet,decor,use_pty):skipped=True;return task.stdout+task.stderr if with_stdErr else task.stdout
 		except Exception as e:
 			if task._finalized:raise
 			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,quiet)
 			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,quiet)
 			else:_fail_task(task,str(e),e,quiet)
-		finally:_starting.pop(task,None);task._finalized=True;task._env=task._extra_env=None
+		finally:
+			_starting.pop(task,None)
+			if not skipped:task._finalized=True
+			task._env=task._extra_env=None
 		if not quiet:_display.message('-'*100,decor);_display.message(f"Process exited with return code {task.returncode}",decor)
 		if with_stdErr:return task.stdout+task.stderr
 		else:return task.stdout
