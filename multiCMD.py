@@ -2243,8 +2243,10 @@ def _await_descriptors(task):
 	'''
 	Wait for the descriptors of a start that met the open-file limit, or that came while another start waits for them
 	( internal ). One worker thread looks at a time, holding _fd_gate; the main thread takes no lock a Ctrl-C could leave
-	held, and looks for itself. It looks in _watch's steps, and only as the one start under way ( _starting ), so no other
-	start or look holds descriptors meanwhile, and what it finds free stays free for it.
+	held, and looks for itself. It looks in _watch's steps, and only as the one start under way ( _starting ): no other look
+	and no start already under way holds descriptors meanwhile. A start that begins during the look may take the room it
+	found ( its own start then fails, and waits again ); the starts that come while the gate is held queue behind it
+	instead ( see _start ).
 	@returns:
 		bool | None: True once they are free, False when none can come: no other command of multiCMD's is starting, running
 			or being read ( _starting, _executing ), so nothing would give any back; either way the start is under way from
