@@ -508,26 +508,22 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   monotonic clock.
 - Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
 
-### A thread that ends while no descriptor is free can abort the process
+### Commands printing when the program exits can still abort it
 - Kind: deferred (1.82)
-- What the operator sees: where every descriptor of the process is taken (the program's own, or its commands' still
-  running, up to `ulimit -n`), a thread of multiCMD's can abort the process (exit status 134, `libgcc_s.so.1 must be
-  installed for pthread_exit to work`, or `pthread_cancel`). Two cases:
-  - Python 3.6 to 3.8 end every thread with `pthread_exit`: one that ends then aborts the process, unless an earlier
-    thread's end has loaded `libgcc_s.so.1`, as any command's does. Measured on Python 3.6 (glibc 2.31) and 3.8 (glibc
-    2.36), in `run_commands(..., max_threads=0)` while the program held every descriptor: 1.80 and 1.81 the same. Python
-    3.9 to 3.14 end a thread without it and do not abort there (measured on glibc 2.41).
-  - Python 3.9 to 3.12 end a daemon thread that is back in Python once the interpreter finalizes with `pthread_exit` too: a
-    program that exits with every descriptor taken, while a thread of multiCMD's wakes (a running command's, say), can
-    abort, at random: about 1 exit in 10 in our test of it on a busy host, none in 200 on a quiet one. Python 3.13 and
-    3.14 do not abort there. 1.81's exit hook ends the threads of the starts that wait for descriptors before it returns;
-    a running command's own thread, and any thread of the program's, can still wake then.
-- Why: glibc opens `libgcc_s.so.1` when a thread calls `pthread_exit`, which a process with no descriptor free cannot do;
-  the descriptors the program holds are not multiCMD's to give back.
-- Plan (1.82): a design check of loading `libgcc_s.so.1` at import (so it is there when a thread ends or is frozen)
-  against its cost in every script that embeds multiCMD, or, for Python 3.6 to 3.8, a known limitation.
+- What the operator sees: a program that exits while commands it started are still running and printing (a call that is
+  not quiet and that nothing waits for: `wait_for_return=False`, a daemon thread's call) can abort at its very end: exit
+  status 134, `Fatal Python error: _enter_buffered_busy: could not acquire lock for <stdout>` (or `<stderr>`) `... possibly
+  due to daemon threads`. Measured with 100 commands that each print a line every 10 ms: about 1 exit in 7 (24 of 165 on
+  Python 3.9, 3.11 and 3.14; 1.80: 27 of 165), and with 3 such commands none in 80. Any Python; 1.80 the same.
+- Why: the exit hook kills the commands but waits for none of their threads, and a thread that is inside a write to stdout
+  or stderr as the interpreter finalizes is frozen holding the stream's lock, so the interpreter's last flush of that stream
+  aborts the process. 1.81 shows nothing more of a command that the exit cut or killed (no failure line, no "Process
+  exited" line), but the output a running command was printing, and the one line that says commands wait for descriptors,
+  are still written by threads that run on.
+- Plan (1.82): its own design check: a bounded wait for the killed commands' threads, or a known limitation (which needs
+  the user's OK).
 - Revisit when: 1.82.
-- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review, its cause and scope corrected in the re-review).
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's re-review, and in 1.80 as well).
 
 ### Starts waiting for descriptors wake every 0.1 s
 - Kind: deferred (1.82)

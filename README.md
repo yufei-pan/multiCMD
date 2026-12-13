@@ -172,9 +172,10 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > once, as far as the open-file limit (`ulimit -n`) lets them: on pipes a running command holds two descriptors, so
 > about 500 run at once under a limit of 1,024 (about 1,000 on a pty, which holds one), and the rest start as others end
 > (stderr says so once, unless `-q`). A start that waits has no time limit of its own: it can wait as long as other commands
-> of multiCMD's run, and a command runs until its output ends (a background child that keeps it open holds it); a stop,
-> Ctrl-C or the exit ends the wait. Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails
-> (`Too many open files`) only when no other command is left to give descriptors back.
+> of multiCMD's run, and a command runs until its output ends or its inactivity timeout (`-t`, `timeout=`) kills it (a
+> background child that keeps the output open holds it); a stop, Ctrl-C or the exit ends the wait. Raise `ulimit -n` to
+> run more at once. When the limit is the process's own, a start fails (`Too many open files`) only when no other command
+> is left to give descriptors back.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -457,7 +458,8 @@ commands on SIGTERM / SIGHUP (unless started with them ignored, as under `nohup`
 has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
 the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued, or
 waiting for descriptors, on one of multiCMD's threads fails (-1,
-"not started: the interpreter is exiting") instead of outliving the program; one run from an `atexit`
+"not started: the interpreter is exiting") instead of outliving the program (nothing more is printed of a command the exit
+cut or killed; its task records it); one run from an `atexit`
 handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
@@ -594,9 +596,16 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Changed: once one of a command's output streams ends while it runs on, its wait takes short steps for about a second,
   then steps by the command's own age again (1.80 started over as for a new command: a command that had run a minute
   woke about 590 times a second after the close, back to about 10 over a minute).
-- Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): with every descriptor of the process taken, a
-  thread of multiCMD's that ends on Python 3.6 to 3.8, or one that wakes as the program exits on 3.9 to 3.12, can abort the
-  process (exit status 134, `libgcc_s.so.1 must be installed`).
+- Fix: with every descriptor of the process taken (the program's own, or many commands' up to `ulimit -n`), a thread that
+  ended or woke as the program exited could abort the process (exit status 134, `libgcc_s.so.1 must be installed for
+  pthread_exit to work`): on Python 3.6 to 3.8 at the end of any thread, on 3.9 to 3.12 for a thread that woke as the program
+  exited. multiCMD now loads that library when it is imported (Linux, Python before 3.14; where there is no glibc, no
+  `_ctypes` or no such library, as in a Python built without `_ctypes`, nothing is loaded and nothing else changes).
+- Changed: nothing more is printed of a command that the program's exit has cut or killed: no failure line, no `Process
+  exited with return code` line (1.80 printed them when the command's thread got that far). Its task records the same as
+  before.
+- Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): a program that exits while commands it started are
+  still printing can abort at its very end (exit status 134, `_enter_buffered_busy`; 1.80 the same).
 
 ## Upgrading to 1.80 from 1.79
 
