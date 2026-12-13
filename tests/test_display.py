@@ -37,11 +37,12 @@ def test_end_line_ends_an_open_line_once_and_a_finished_one_not_at_all(out):
 	display = multiCMD._Display()
 	display.end_line()
 	display.lines(['a', 'b'], ends_with_cr=True)
+	assert display.redrawable
 	display.end_line()
+	assert not display.redrawable
 	display.end_line()
 	display.message('footer')
 	assert out.getvalue() == '\na\nb\nfooter\n'
-	assert not display.redrawable
 
 
 def test_end_line_gives_up_on_a_lock_that_stays_held(out, monkeypatch):

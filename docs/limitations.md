@@ -508,26 +508,28 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   monotonic clock.
 - Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
 
-### Commands printing when the program exits can still abort it
+### Output still being shown when the program exits can abort it
 - Kind: deferred (1.82)
-- What the operator sees: a program that exits while commands it started are still running and printing (a call that is
-  not quiet and that nothing waits for: `wait_for_return=False`, a daemon thread's call) can abort at its very end: exit
-  status 134, `Fatal Python error: _enter_buffered_busy: could not acquire lock for <_io.BufferedWriter
-  name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` (or `name='<stderr>'`). Measured on Python 3.9,
-  3.11 and 3.14 with 100 commands that each print a line every 10 ms: 17 exits in 90 from a daemon thread's call, and 17 in
-  90 from `wait_for_return=False` (1.80: 22 and 29 in 90); with 3 such commands none in 90 of either (1.80 the same). When
-  the exit killed 300 commands instead, 1.80 aborted on Python 3.6 and 3.12 as well; 1.81 did not, in the runs made.
-- Why: the exit hook kills the commands but waits neither for their threads nor for those of waiting starts, and a thread
-  that is inside a write to stdout or stderr as the interpreter finalizes is frozen holding the stream's lock, so the
-  interpreter's last flush of that stream aborts the process. 1.81 prints no failure line, no closing line of dashes and no
-  "Process exited" line for a command that ends once the exit began (1.80 printed them when its thread got that far), but
-  the output a running command was printing is still written by threads that run on, and so is the one line that says
-  commands wait for descriptors when a waiting start was already writing it as the exit began (none is written once the
-  exit has begun).
-- Plan (1.82): its own design check: a bounded wait for the killed commands' threads, or a known limitation (which needs
-  the user's OK).
+- What the operator sees: a program that exits while output of commands it started is still being shown, from commands
+  the exit does not stop (ones that ended just before it, or what a finished command left running that still writes to
+  its output), can abort at its very end: exit status 134, `Fatal Python error: _enter_buffered_busy: could not acquire
+  lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` (or
+  `name='<stderr>'`). Measured on Python 3.9, 3.11 and 3.14 with 100 commands that each print 2,000 lines and end as the
+  exit begins, or whose background child prints on: 4 exits in 120 (1.80: 2 in 60). Commands the exit killed while they
+  printed did not abort it in 240 exits (1.80: 15 in 60).
+- Why: the exit hook stops the commands still running but waits for no thread, so the threads still writing the output of
+  a command that ended just before the exit, or of what one left running, run on; a thread that is inside a write to
+  stdout or stderr as the interpreter finalizes is frozen holding the stream's lock, and the interpreter's last flush of
+  that stream aborts the process. 1.81 prints no failure line, no closing line of dashes and no "Process exited" line for
+  a command that ends once the exit began (1.80 printed them when its thread got that far), nor the line that says
+  commands wait for descriptors, but output already read is still written.
+- Plan (1.82): its own design check: a bounded wait at exit for the threads still writing output, or a known limitation
+  (which needs the user's OK). The same check decides whether the exit ends the last output line whenever it finds one
+  open: 1.81 ends it only when it killed a command, so a command that ended just before the exit, or a second Ctrl-C
+  during the exit, can leave it open, as 1.80 could.
 - Revisit when: 1.82.
-- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's re-review, and in 1.80 as well).
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's re-review, and in 1.80 as well; its shape and figures
+  corrected at 1.81's last re-read, where commands killed while printing no longer aborted).
 
 ### Starts waiting for descriptors wake every 0.1 s
 - Kind: deferred (1.82)
