@@ -20,6 +20,19 @@ from conftest import PACKAGE_ROOT, pid_gone
 
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='setrlimit and the descriptors of a start: POSIX only')
 
+
+def _glibc():
+	try:
+		return os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+	except (AttributeError, OSError, ValueError):
+		return False
+
+
+# Where glibc needs libgcc_s.so.1 loaded ahead ( Python before 3.14 ) and multiCMD could not load it ( a Python built without
+# _ctypes ), no start waits for descriptors: one that meets the limit fails at once, as in 1.80 ( see multiCMD's top ). The
+# tests of the wait skip there; test_without_the_load_no_start_waits_for_descriptors runs its own case
+needs_wait = pytest.mark.skipif(not multiCMD._STARTS_MAY_WAIT, reason='libgcc_s.so.1 cannot be loaded ahead here: no start waits')
+
 # The child's open-file limit: each running command holds 2 descriptors ( a pty's 1 ) and a start up to 9 for a moment, so
 # about 25 commands run at once under it, after the child Python's own 3; 40 commands ( 80 on a pty ) cannot all fit
 LIMIT = 64
@@ -106,8 +119,9 @@ def report(**fields):
 '''
 
 
-def run_child(body, *args, before='', limit=LIMIT, timeout=120):
-	'''Run body in a child Python under the open-file limit; its last stdout line ( report() ), its stderr'''
+def run_child(body, *args, before='', limit=LIMIT, timeout=120, stdout=False):
+	'''Run body in a child Python under the open-file limit; its last stdout line ( report() ), its stderr ( and, with stdout,
+	its whole stdout as a third value )'''
 	# ( 120 s: the slowest case takes about 2 s ( the file's 35 tests, 16 s, on a loaded host ): a child that hangs fails its test )
 	proc = subprocess.run([sys.executable, '-c', _HEAD + before + _IMPORT + _HELPERS + body,
 		str(PACKAGE_ROOT), str(limit)] + [str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -116,6 +130,8 @@ def run_child(body, *args, before='', limit=LIMIT, timeout=120):
 	# ( a loud call's display lines can follow the report, from a thread that ends after the program: it is the last JSON line )
 	reports = [line for line in proc.stdout.splitlines() if line.startswith('{')]
 	assert reports, ('the child printed no report', proc.stdout, proc.stderr)
+	if stdout:
+		return json.loads(reports[-1]), proc.stderr, proc.stdout
 	return json.loads(reports[-1]), proc.stderr
 
 
@@ -155,6 +171,7 @@ report(codes=[task.returncode for task in tasks], ptys=[task._pty for task in ta
 '''
 
 
+@needs_wait
 @pytest.mark.parametrize('route', ['wait', 'fire-and-forget', 'executor', 'pty'])
 def test_more_commands_than_fit_all_run(tmp_path, route):
 	# 1.80: the commands that met the limit failed at once ( -1, `Too many open files`; 126 on Python 3.11+ when it met
@@ -198,6 +215,7 @@ def read_line_saying(stream, text, wait=60):
 	return lines
 
 
+@needs_wait
 def test_mcmd_m_0_runs_more_commands_than_fit_and_says_once_that_they_wait(tmp_path):
 	go = tmp_path / 'go'
 	command = 'sh -c ' + shlex.quote(f'until [ -e {go} ]; do sleep 0.05; done')
@@ -256,7 +274,7 @@ def test_a_start_that_finds_no_descriptor_and_nothing_to_wait_for_fails_at_once(
 		# PATH directory's file of that name tried meanwhile )
 		assert code in (0, -1), case
 		if code == -1:
-			assert 'Too many open files' in first_line, case
+			assert os.strerror(errno.EMFILE) in first_line, case
 		elif pty == 'pty':
 			# 1.80 fell back to pipes once a pty could not be opened for lack of descriptors
 			assert on_pty, case
@@ -269,6 +287,9 @@ def test_a_start_that_finds_no_descriptor_and_nothing_to_wait_for_fails_at_once(
 	assert 'cannot open a pty' not in err and WAITS_SAID not in err
 
 
+# Each of these threads ends with every descriptor taken: on Python 3.6 to 3.8, where a thread ends by pthread_exit, glibc then
+# needs libgcc_s.so.1 and aborts the process unless multiCMD loaded it at import. So this passes there only with the load ( on
+# 1.80 it aborts ); a Python that cannot load it skips
 _ALL_HELD = r'''
 hold_all_but(0)
 start = time.monotonic()
@@ -277,10 +298,12 @@ report(codes=[task.returncode for task in tasks], lines=[task.stderr[0] for task
 '''
 
 
+@pytest.mark.skipif(not multiCMD._STARTS_MAY_WAIT and sys.version_info < (3, 9),
+	reason='a thread ends by pthread_exit here, and libgcc_s.so.1 cannot be loaded ahead: glibc aborts the process, as for 1.80')
 def test_commands_on_threads_fail_at_once_when_the_program_holds_every_descriptor():
 	out, _ = run_child(_ALL_HELD)
 	assert out['codes'] == [-1] * 3
-	assert all('Too many open files' in line for line in out['lines'])
+	assert all(os.strerror(errno.EMFILE) in line for line in out['lines'])
 	# 0.01 s measured; a second is a wide allowance for a loaded host
 	assert out['took'] < 1
 
@@ -399,6 +422,7 @@ report(first=codes)
 '''
 
 
+@needs_wait
 def test_a_start_that_fails_at_once_does_not_say_that_commands_wait(tmp_path):
 	out, err = run_child(_FAILS_AT_ONCE, tmp_path / 'go')
 	# -1, after the one look ( the 1 ): it found nothing running to wait for and returned at once
@@ -432,6 +456,7 @@ report(codes=[task.returncode for task in tasks], met=sorted(met), waited=len(se
 '''
 
 
+@needs_wait
 def test_a_start_that_meets_the_limit_once_waits_and_runs():
 	out, _ = run_child(_ONCE)
 	# 1.80: those ten failed ( -1 )
@@ -476,6 +501,7 @@ report(first=[[task.returncode, task.start_time, task.end_time] for task in firs
 '''
 
 
+@needs_wait
 @pytest.mark.slow
 def test_a_start_waits_behind_running_commands_and_the_main_thread_takes_no_gate():
 	out, _ = run_child(_BEHIND)
@@ -521,6 +547,7 @@ report(stopped=[[task.returncode, task.start_time, task.is_alive()] for task in 
 '''
 
 
+@needs_wait
 def test_a_stop_ends_a_wait_for_descriptors_and_the_task_stays_unfinished():
 	out, _ = run_child(_STOP)
 	# the one queued behind the gate and the one that holds it: skipped as a stopped queued command is
@@ -546,20 +573,23 @@ atexit.register(after_the_exit_hook)
 # ends the waits sooner, and fails the starts, is the hook's own mark ( _cut_by_exit )
 _EXIT = r'''
 pids = args[0]
+# loud: the five commands that run, and the two starts that wait, are shown
+quiet = args[1:] != ['loud']
 first = multiCMD.run_commands([['sh', '-c', 'trap "" TERM; echo $$ >> "$1"; while :; do sleep 0.05; done', 'sh', pids]] * 5,
-	max_threads=0, quiet=True, return_object=True, wait_for_return=False)
+	max_threads=0, quiet=quiet, return_object=True, wait_for_return=False)
 def written():
 	with open(pids) as f:
 		return len(f.read().split())
 wait_until(lambda: os.path.exists(pids) and written() == 5)
 held = hold_all_but(1)
-waiting = multiCMD.run_commands([['true']] * 2, max_threads=0, quiet=(args[1:] != ['loud']), return_object=True, wait_for_return=False)
+waiting = multiCMD.run_commands([['true']] * 2, max_threads=0, quiet=quiet, return_object=True, wait_for_return=False)
 wait_until(lambda: len(waits) == 2)
 ending = time.monotonic()
 exit_began = time.time()
 '''
 
 
+@needs_wait
 def test_the_exit_hook_ends_a_wait_for_descriptors(tmp_path):
 	pids = tmp_path / 'pids'
 	out, _ = run_child(_EXIT, pids, before=_EXIT_BEFORE)
@@ -606,6 +636,7 @@ report(waited=len(waits))
 '''
 
 
+@needs_wait
 @pytest.mark.parametrize('mode', ['quiet', 'loud', 'foreign'])
 def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(mode):
 	out, _ = run_child(_EXIT_WAITING, mode)
@@ -620,15 +651,8 @@ def mapped():
 before = mapped()
 sys.path.insert(0, sys.argv[1])
 import multiCMD
-print(before, mapped())
+print(before, mapped(), multiCMD._STARTS_MAY_WAIT)
 '''
-
-
-def _glibc():
-	try:
-		return os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
-	except (AttributeError, OSError, ValueError):
-		return False
 
 
 @pytest.mark.skipif(not _glibc() or sys.version_info >= (3, 14), reason='glibc with a Python that ends threads by pthread_exit')
@@ -636,16 +660,94 @@ def test_importing_multicmd_loads_libgcc_s_while_a_descriptor_is_free():
 	pytest.importorskip('_ctypes')
 	proc = subprocess.run([sys.executable, '-I', '-c', _MAPPED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE, universal_newlines=True,
 		timeout=60)
-	assert proc.stdout.split() == ['False', 'True']
+	# loaded, so starts may wait
+	assert proc.stdout.split() == ['False', 'True', 'True']
 
 
+# _ctypes blocked before the import, as in a Python built without it: libgcc_s.so.1 is not loaded ahead, so no start may wait for
+# descriptors. The program holds every descriptor and something that would give some back is under way ( a fake entry in
+# _executing, as in the exit tests ): a start that waited would wait on, and abort the process as it exits ( 1.81's build: the
+# starts of the last two cases, 236 of 240 exits ). Here a start fails at once, -1, as in 1.80
+_NO_LOAD = r'''
+mode = args[0]
+multiCMD._executing[object()] = None
+held = hold_all_but(0)
+begun = time.monotonic()
+tasks = []
+if mode == 'serial':
+	# ( a start that waits is ended by the alarm, which raises into it )
+	import signal
+	def handler(signum, frame):
+		raise TimeoutError('the start waited')
+	signal.signal(signal.SIGALRM, handler)
+	signal.setitimer(signal.ITIMER_REAL, 5)
+	try:
+		tasks.append(multiCMD.run_command(['true'], quiet=True, return_object=True))
+	except TimeoutError:
+		pass
+	signal.setitimer(signal.ITIMER_REAL, 0)
+elif mode == 'thread':
+	tasks = multiCMD.run_commands([['true']] * 3, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
+	wait_until(lambda: all(task.returncode is not None for task in tasks), 5)
+else:
+	# a thread that threading did not make
+	import _thread
+	_thread.start_new_thread(lambda: tasks.append(multiCMD.run_command(['true'], quiet=True, return_object=True)), ())
+	wait_until(lambda: tasks, 5)
+report(may_wait=multiCMD._STARTS_MAY_WAIT, codes=[task.returncode for task in tasks], lines=[task.stderr[0] for task in tasks],
+	waited=len(waits), took=time.monotonic() - begun)
+'''
+
+
+@pytest.mark.skipif(not _glibc() or sys.version_info >= (3, 14), reason='glibc with a Python that needs libgcc_s.so.1 loaded ahead')
+@pytest.mark.parametrize('mode', ['serial', 'thread', 'foreign'])
+def test_without_the_load_no_start_waits_for_descriptors(mode):
+	if mode != 'serial' and sys.version_info < (3, 9):
+		pytest.skip('a thread ends by pthread_exit here: with every descriptor taken glibc aborts the process, as for 1.80')
+	out, _ = run_child(_NO_LOAD, mode, before="sys.modules['_ctypes'] = None\n")
+	assert out['may_wait'] is False
+	assert out['codes'] == [-1] * (3 if mode == 'thread' else 1), out
+	assert all(os.strerror(errno.EMFILE) in line for line in out['lines'])
+	assert out['waited'] == 0
+	# 0.01 s measured; a second is a wide allowance for a loaded host, against a wait of any length
+	assert out['took'] < 1
+
+
+_NO_LOAD_NEEDED = r'''
+report(may_wait=multiCMD._STARTS_MAY_WAIT)
+'''
+
+
+@pytest.mark.skipif(_glibc() and sys.version_info < (3, 14), reason='glibc with a Python that needs libgcc_s.so.1 loaded ahead')
+def test_where_no_load_is_needed_a_missing_ctypes_changes_nothing():
+	# musl and macOS have no libgcc_s.so.1 to load for a thread's end, and Python 3.14 ends threads without pthread_exit
+	out, _ = run_child(_NO_LOAD_NEEDED, before="sys.modules['_ctypes'] = None\n")
+	assert out['may_wait'] is True
+
+
+@needs_wait
 def test_a_start_the_exit_cut_is_recorded_and_not_shown(tmp_path):
 	# a daemon thread that writes to stderr or stdout as the interpreter finalizes is frozen holding the stream's lock, and the
-	# interpreter's last flush aborts ( _enter_buffered_busy ): so nothing is shown of a command once the exit cut it
+	# interpreter's last flush aborts ( _enter_buffered_busy ): so nothing is shown of a command once the exit cut it, neither
+	# the failure line nor the line that says it exited ( the two starts it cut and the five commands it killed )
 	pids = tmp_path / 'pids'
-	out, err = run_child(_EXIT, pids, 'loud', before=_EXIT_BEFORE)
+	out, err, text = run_child(_EXIT, pids, 'loud', before=_EXIT_BEFORE, stdout=True)
 	assert out['waiting'] == [[-1, None, True]] * 2
 	assert 'the interpreter is exiting' not in err and 'Error running command' not in err
+	assert 'Process exited' not in text
+
+
+def test_a_wait_says_nothing_once_the_exit_has_begun(monkeypatch, capsys):
+	# a thread that is inside a write to stderr when the interpreter finalizes aborts the process: the line that says that
+	# commands wait is written from a waiting thread, so it is not written once the exit has begun ( and is still to be said:
+	# the process has not said it )
+	monkeypatch.setattr(multiCMD, '_FD_WAIT_SAID', {})
+	monkeypatch.setattr(multiCMD, '_exiting', True)
+	multiCMD._say_wait(False)
+	assert capsys.readouterr().err == '' and not multiCMD._FD_WAIT_SAID
+	monkeypatch.setattr(multiCMD, '_exiting', False)
+	multiCMD._say_wait(False)
+	assert WAITS_SAID in capsys.readouterr().err
 
 
 # ---- a program's own handler exception
@@ -678,6 +780,7 @@ report(result=result, raised=raised)
 '''
 
 
+@needs_wait
 def test_a_programs_own_handler_exception_during_a_wait_for_descriptors_is_raised():
 	# a serial run on the main thread waits for the room that another command gives back, with 1.7 s to go
 	out, _ = run_child(_ALARM)
@@ -695,15 +798,21 @@ import contextlib, io
 go = args[0]
 executor = multiCMD.AsyncExecutor(max_threads=0, quiet=True)
 tasks = executor.run_commands([blocked_until(go)] * 40)
-# about 25 of the 40 fit: the first start to wait may find room as the others' starts finish, and run ( on a busy host the rest
-# have not begun to start yet ); so the stop comes once 5 of them wait ( a third of the 15 or so that do not fit )
-wait_until(lambda: len(set(waits)) >= 5)
+# about 25 of the 40 fit. A start that meets the limit while the others' starts hold descriptors waits, and runs a moment later,
+# as theirs end: it counts in waits all the same, and on a busy host, where the rest of the 40 have not begun to start yet, all
+# of the first waits can be such starts by the time they are stopped ( waiting was 0 once in about 240 loaded runs ). So the stop
+# comes once 5 starts have waited for 0.3 s without running: the 15 or so that do not fit ( a third of them )
+stuck = []
+def five_are_stuck():
+	first = [task for task in set(waits) if task.start_time is None]
+	time.sleep(0.3)
+	stuck[:] = [task for task in first if task.start_time is None]
+	return len(stuck) >= 5
+wait_until(five_are_stuck)
 # the ones that wait are told first, while every running command still holds its descriptors: no room can come before they
-# are, as it could when the stop reaches the running commands first. ( Not a start that waited and then ran: it is a running
-# command, and executor.stop() below stops it with the others )
-for task in list(waits):
-	if task.start_time is None:
-		task.stop = True
+# are, as it could when the stop reaches the running commands first. ( executor.stop() below stops the others )
+for task in stuck:
+	task.stop = True
 executor.stop()
 text = io.StringIO()
 with contextlib.redirect_stdout(text):
@@ -714,12 +823,13 @@ report(skipped=text.getvalue().count('skipped: stopped before it started'), unst
 '''
 
 
+@needs_wait
 def test_join_reports_a_start_stopped_while_it_waited_as_skipped(tmp_path):
 	out, _ = run_child(_JOIN, tmp_path / 'go')
 	# some had met the limit and waited when the stop came ( 1.81's build said nothing of them, as it does of no other
 	# command that did not run )
-	assert out['waiting'] > 0
-	assert out['skipped'] == out['unstarted'] > 0
+	assert out['waiting'] > 0, out
+	assert out['skipped'] == out['unstarted'] > 0, out
 
 
 _TIMEOUT = r'''
@@ -740,6 +850,7 @@ report(codes=[task.returncode for task in tasks], waiters=[task.end_time - task.
 '''
 
 
+@needs_wait
 @pytest.mark.slow
 def test_an_inactivity_timeout_counts_from_the_commands_own_start_not_from_its_wait(tmp_path):
 	out, _ = run_child(_TIMEOUT, tmp_path / 'go')
@@ -753,6 +864,7 @@ def test_an_inactivity_timeout_counts_from_the_commands_own_start_not_from_its_w
 	assert out['left_open'] == []
 
 
+@needs_wait
 @pytest.mark.slow
 def test_a_reader_that_quits_ends_the_waits_and_mcmd_by_sigpipe(tmp_path):
 	commands = ['sh -c ' + shlex.quote(f'echo $$ > {tmp_path}/pid{i}; exec sleep 30') for i in range(40)]
@@ -820,6 +932,7 @@ report(child=status, still=still)
 '''
 
 
+@needs_wait
 @pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
 def test_a_forked_child_forgets_the_parents_wait_for_descriptors():
 	out, _ = run_child(_FORK)
@@ -852,6 +965,7 @@ report(child=status)
 '''
 
 
+@needs_wait
 @pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
 def test_a_forked_child_says_that_commands_wait_as_a_process_of_its_own(tmp_path):
 	out, err = run_child(_FORK_SAID, tmp_path / 'go')
@@ -882,6 +996,7 @@ report()
 '''
 
 
+@needs_wait
 def test_the_first_wait_in_a_process_that_is_not_quiet_says_so_once(tmp_path):
 	_, err = run_child(_SAID, tmp_path / 'go')
 	assert err.splitlines() == ['batch 1', 'batch 2', 'multiCMD: too many open files: commands wait to start until others '
@@ -917,6 +1032,7 @@ report(codes=[task.returncode for task in tasks], waited=len([task for task in w
 '''
 
 
+@needs_wait
 def test_a_start_that_waits_twice_says_so_once():
 	out, err = run_child(_TWICE)
 	assert out['codes'] == [0, 0] and out['waited'] == 2

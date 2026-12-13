@@ -33,13 +33,20 @@ from pprint import pformat
 # descriptor of the process taken, as while starts wait for descriptors. Python 3.6 to 3.8 call it at every thread's end, and
 # Python before 3.14 for a daemon thread that wakes once the interpreter finalizes ( 3.9 to 3.12 abort there ). Loaded here,
 # while a descriptor is free, it is there for every thread, the program's own too. Through _ctypes, not ctypes: about 0.5 ms
-# against 3 to 4. Where it cannot be loaded ( no glibc, no _ctypes, no such library ) nothing changes
+# against 3 to 4. Where it is needed and cannot be loaded ( glibc, but no _ctypes or no such library ) no start waits for
+# descriptors: one that meets the open-file limit fails at once, as in 1.80 ( see _start ), so that no thread of ours waits
+# on when the program exits. Where it is not needed ( no glibc: musl, macOS ) nothing changes
+_STARTS_MAY_WAIT = True
 if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 	try:
 		import _ctypes
 		_ctypes.dlopen('libgcc_s.so.1')
 	except Exception:
-		pass
+		try:
+			# ( glibc says so without ctypes, which may be what is missing )
+			_STARTS_MAY_WAIT = not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+		except (AttributeError, OSError, ValueError):
+			pass
 
 #%% global vars
 version = '1.81'
@@ -2281,11 +2288,13 @@ def _descriptors_free(pipes=None):
 def _say_wait(quiet):
 	'''
 	Say on stderr that commands wait for descriptors ( internal ): the first wait of the process says it, unless its call is
-	quiet ( a quiet call's wait leaves it for the next ), and a forked child says it again ( _forget_the_parents_commands )
+	quiet ( a quiet call's wait leaves it for the next ), and a forked child says it again ( _forget_the_parents_commands ).
+	Nothing once the exit has begun: a thread that is inside a write to stderr as the interpreter finalizes aborts the process
+	( see _kill_running_at_exit )
 	'''
 	# ( a token of this wait's own: the same task can wait again )
 	said = object()
-	if not quiet and _FD_WAIT_SAID.setdefault('by', said) is said:
+	if not quiet and not _exiting and _FD_WAIT_SAID.setdefault('by', said) is said:
 		_write_error(f'{"mcmd" if _display.cli else "multiCMD"}: too many open files: commands wait to start until others '
 			'end (raise ulimit -n to run more at once)')
 
@@ -2344,7 +2353,9 @@ def _start(task, timeout, quiet, decor, use_pty):
 	( _await_descriptors ) and is made again then, whole; when none can come it is made once more, and fails as any start
 	does ( -1 ). The system's table full ( ENFILE ) in the start itself is no such wait: it fails at once. A look
 	( _descriptors_free ) that meets it while the start waits takes it for no room, and the start waits on, as for the
-	process's limit. The first start of the process to wait says so on stderr, unless its call is quiet.
+	process's limit. The first start of the process to wait says so on stderr, unless its call is quiet. Where libgcc_s.so.1
+	is needed ahead and could not be loaded ( _STARTS_MAY_WAIT, see the top ) no start waits: one that meets the open-file
+	limit fails at once, as in 1.80.
 	@returns:
 		bool: False when the task was stopped while it waited: it never started
 	'''
@@ -2370,7 +2381,7 @@ def _start(task, timeout, quiet, decor, use_pty):
 			_execute(task, timeout, quiet, decor, use_pty)
 			return True
 		except OSError as e:
-			if last or e.errno != errno.EMFILE or task.start_time is not None:
+			if last or e.errno != errno.EMFILE or task.start_time is not None or not _STARTS_MAY_WAIT:
 				raise
 			wait = True
 		finally:
