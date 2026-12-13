@@ -585,6 +585,15 @@ def test_the_exit_hook_ends_a_wait_for_descriptors(tmp_path):
 _EXIT_WAITING = r'''
 mode = args[0]
 heap = [{'k': [i, str(i)]} for i in range(200000)]
+# a loud start writes the line that commands wait ( _say_wait ) from its own thread: the program leaves once that write is
+# through. A thread still inside a write to stderr when the interpreter finalizes holds the stream's lock, and the interpreter's
+# last flush then aborts the process ( _enter_buffered_busy ): 10 of 300 runs of the loud cases on a loaded host, 3.11
+written = []
+write_error = multiCMD._write_error
+def write_error_then_note(*more, **kwargs):
+	write_error(*more, **kwargs)
+	written.append(True)
+multiCMD._write_error = write_error_then_note
 multiCMD._executing[object()] = None
 held = hold_all_but(0)
 if mode == 'foreign':
@@ -592,7 +601,7 @@ if mode == 'foreign':
 	_thread.start_new_thread(multiCMD.run_command, (['true'],), {'quiet': False})
 else:
 	multiCMD.run_commands([['true']], max_threads=0, quiet=(mode == 'quiet'), wait_for_return=False)
-wait_until(lambda: waits)
+wait_until(lambda: waits and (mode == 'quiet' or written))
 report(waited=len(waits))
 '''
 
@@ -755,6 +764,13 @@ def test_a_reader_that_quits_ends_the_waits_and_mcmd_by_sigpipe(tmp_path):
 	reader = os.fdopen(read_end, 'rb')
 	try:
 		said = read_line_saying(proc.stderr, WAITS_SAID)
+		# the reader quits once a command has run, which is once its shell has written its pid: the line says that the commands
+		# that fit were started, not that their shells have run, and the stop that follows the reader's quitting ends a shell
+		# that has not. ( On a loaded host none had when the line came, one run in 400: 0 < len(pids) below then failed )
+		deadline = time.monotonic() + 60
+		while not any(path.read_text().strip() for path in tmp_path.glob('pid*')):
+			assert time.monotonic() < deadline, 'no command wrote its pid'
+			time.sleep(0.01)
 		closed = time.monotonic()
 		reader.close()
 		# ( 30 s: far more than the 6 s asserted below, and under the commands' own sleep of 30 s, so that a hang fails here )
