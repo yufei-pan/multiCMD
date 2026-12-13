@@ -171,8 +171,9 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at
 > once, as far as the open-file limit (`ulimit -n`) lets them: on pipes a running command holds two descriptors, so
 > about 500 run at once under a limit of 1,024 (about 1,000 on a pty, which holds one), and the rest start as others end
-> (stderr says so once, unless `-q`). A start that waits has no time limit of its own: it waits as long as other commands
-> of multiCMD's run (a stop, Ctrl-C or the exit ends it). Raise `ulimit -n` to run more at once. A start fails
+> (stderr says so once, unless `-q`). A start that waits has no time limit of its own: it can wait as long as other commands
+> of multiCMD's run, and a command runs until its output ends (a background child that keeps it open holds it); a stop,
+> Ctrl-C or the exit ends the wait. Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails
 > (`Too many open files`) only when no other command is left to give descriptors back.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
@@ -454,7 +455,8 @@ those of the fire-and-forget threads tracked when the Ctrl-C lands; with a list,
 queued ones and re-raises, giving them up to 5 s to exit; a second Ctrl-C ends that wait at once. `mcmd` stops its
 commands on SIGTERM / SIGHUP (unless started with them ignored, as under `nohup`), and when its stdout
 has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
-the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued on one of multiCMD's threads fails (-1,
+the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued, or
+waiting for descriptors, on one of multiCMD's threads fails (-1,
 "not started: the interpreter is exiting") instead of outliving the program; one run from an `atexit`
 handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
@@ -583,15 +585,18 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Nothing needs doing.
 - Fix: more commands started at once than the open-file limit (`ulimit -n`) allows (`-m 0`, `max_threads=0`, `ping()`,
   an executor with no limit) no longer fail with `Too many open files`: a start that finds no descriptor free waits until
-  another command ends, and stderr says so once (unless quiet). About 500 run at once on pipes under a limit of 1,024
-  (about 1,000 on a pty). A waiting start has no time limit of its own: it waits as long as other commands of multiCMD's
-  run (a stop, Ctrl-C or the exit ends it). A start still fails at once when no other command of multiCMD's is left to
-  give descriptors back.
+  another command's output ends, and stderr says so once (unless quiet). About 500 run at once on pipes under a limit of
+  1,024 (about 1,000 on a pty). A waiting start has no time limit of its own: it can wait as long as other commands of
+  multiCMD's run (a stop, Ctrl-C or the exit ends it). A start still fails at once when no other command of multiCMD's is
+  left to give descriptors back.
 - Fix: on Python 3.11+, a start that found no descriptor for `/dev/null` reported the command as not executable (126);
   it now waits, or fails with -1. A pty start waits too, where 1.80 fell back to pipes (`cannot open a pty`).
 - Changed: once one of a command's output streams ends while it runs on, its wait takes short steps for about a second,
   then steps by the command's own age again (1.80 started over as for a new command: a command that had run a minute
   woke about 590 times a second after the close, back to about 10 over a minute).
+- Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): with every descriptor of the process taken, a
+  thread of multiCMD's that ends on Python 3.6 to 3.8, or one that wakes as the program exits on 3.9 to 3.12, can abort the
+  process (exit status 134, `libgcc_s.so.1 must be installed`).
 
 ## Upgrading to 1.80 from 1.79
 

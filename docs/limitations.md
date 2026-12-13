@@ -511,24 +511,30 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### A thread that ends while no descriptor is free can abort the process
 - Kind: deferred (1.82)
 - What the operator sees: where every descriptor of the process is taken (the program's own, or its commands' still
-  running, up to `ulimit -n`) and a thread of multiCMD's ends, glibc has to open `libgcc_s.so.1` for it and cannot: the
-  process aborts (exit status 134, `libgcc_s.so.1 must be installed for pthread_cancel to work`). Seen on Python 3.6 with
-  glibc 2.31, in `run_commands(..., max_threads=0)` while the program held every descriptor: 1.80 and 1.81 the same;
-  glibc 2.41 is fine there. 2.41 loads it when a daemon thread wakes as the interpreter finalizes: 1.81's own case, a start
-  still waiting for descriptors at exit, is fixed in 1.81 (the exit hook waits for waiting starts).
-- Why: glibc loads `libgcc_s.so.1` lazily, by opening it, which a process with no descriptor free cannot do; the
-  descriptors the program holds are not multiCMD's to give back.
-- Plan (1.82): a design check of loading `libgcc_s.so.1` at import (so it is there when a thread ends) against its cost in
-  every script that embeds multiCMD, or a known limitation.
+  running, up to `ulimit -n`), a thread of multiCMD's can abort the process (exit status 134, `libgcc_s.so.1 must be
+  installed for pthread_exit to work`, or `pthread_cancel`). Two cases:
+  - Python 3.6 to 3.8 end every thread with `pthread_exit`: one that ends then aborts the process, unless an earlier
+    thread's end has loaded `libgcc_s.so.1`, as any command's does. Measured on Python 3.6 (glibc 2.31) and 3.8 (glibc
+    2.36), in `run_commands(..., max_threads=0)` while the program held every descriptor: 1.80 and 1.81 the same. Python
+    3.9 to 3.14 end a thread without it and do not abort there (measured on glibc 2.41).
+  - Python 3.9 to 3.12 end a daemon thread that is back in Python once the interpreter finalizes with `pthread_exit` too: a
+    program that exits with every descriptor taken, while a thread of multiCMD's wakes (a running command's, say), can
+    abort, at random: about 1 exit in 10 in our test of it on a busy host, none in 200 on a quiet one. Python 3.13 and
+    3.14 do not abort there. 1.81's exit hook ends the threads of the starts that wait for descriptors before it returns;
+    a running command's own thread, and any thread of the program's, can still wake then.
+- Why: glibc opens `libgcc_s.so.1` when a thread calls `pthread_exit`, which a process with no descriptor free cannot do;
+  the descriptors the program holds are not multiCMD's to give back.
+- Plan (1.82): a design check of loading `libgcc_s.so.1` at import (so it is there when a thread ends or is frozen)
+  against its cost in every script that embeds multiCMD, or, for Python 3.6 to 3.8, a known limitation.
 - Revisit when: 1.82.
-- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review).
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review, its cause and scope corrected in the re-review).
 
 ### Starts waiting for descriptors wake every 0.1 s
 - Kind: deferred (1.82)
 - What the operator sees: from 1.81 a start that finds no descriptor free waits for another command to end, and looks
   again in short steps that grow to 0.1 s (1.80 failed such a start at once), so many waiting starts cost CPU for as long as
-  they wait: 300 `sleep 2` under a limit of 48 open files used 4.09 s of CPU in 32 s, against 2.86 s in 38 s with
-  `max_threads=16`, where no start waits. With about 500 waiting starts: 42 ms of CPU a second.
+  they wait: 300 `sleep 2` under a limit of 48 open files used 4.09 to 4.29 s of CPU in 32 s, against 2.86 to 3.05 s in
+  38 s with `max_threads=16`, where no start waits (two runs each). With about 500 waiting starts: 42 ms of CPU a second.
 - Why: nothing tells a waiting start that a command ended and gave descriptors back, so it looks on a timer.
 - Plan (1.82): wake the waiting starts at a command's end and at a stop, as a command's own wait is woken by the end of its
   output.
