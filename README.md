@@ -605,8 +605,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   thread, also while the program runs, on Python 3.6 and 3.8, and for a daemon thread that woke as the program exited on
   3.9, 3.11 and 3.12 (measured on those; 3.13 and 3.14 did not abort). multiCMD now loads that library when it is imported
   (Linux, Python before 3.14, on glibc). Where it cannot (a Python built without `_ctypes`, or no such library) nothing is
-  loaded, so the fix does not apply there, and a start that finds no descriptor free fails at once, as in 1.80, where it
-  would wait on a thread that the exit then aborts. Without glibc (musl, macOS) nothing needs loading.
+  loaded, so the fix does not apply there, and a start that finds no descriptor free fails at once, as in 1.80, instead of
+  waiting (a thread still waiting as the program exits could abort it). Without glibc (musl, macOS) nothing needs loading.
 - Changed: a command that ends once the program's exit has begun, as one it cut or killed does, prints no failure line and
   no `Process exited with return code` line (1.80 printed them when the command's thread got that far); output it was
   already printing can still show. Its task records the same as before.
