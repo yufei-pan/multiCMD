@@ -4,6 +4,7 @@ A running command's wait ( _watch, 1.80 ): its steps grow with the command's age
 import copy
 import os
 import pickle
+import statistics
 import sys
 import threading
 import time
@@ -162,13 +163,19 @@ def test_a_long_running_commands_steps_grow_to_0_1_s(late_clock):
 	assert late_clock.now - proc.exits_at <= 0.1 + LateClock.LATE
 
 
-def test_an_inactivity_timeout_is_found_when_it_is_due_not_a_step_later(late_clock):
-	task = _started_task(late_clock)
-	# output 40 s in, then none: the timeout of 30 s is due at 70 s, where a step is 0.1 s
-	task._last_output = late_clock.start + 40
-	due = task._last_output + 30
-	assert multiCMD._watch_steps(task, FakeProc(late_clock), 30, LateLock(late_clock)) == 'timeout'
-	assert 0 < late_clock.now - due <= 2 * LateClock.LATE
+def test_an_inactivity_timeout_is_found_when_it_is_due_not_a_step_later(monkeypatch):
+	# output 40 s in, then none: a timeout of 30 s is due at 70 s, where a step is 0.1 s. The last whole step before the
+	# due time leaves anything from 0 to 0.1 s of it, so the timeouts are 30 s and each hundredth of a second more: one that
+	# fired when 0.05 s or less were left ( up to that much early ) fails for some of them, and one a step late for all
+	for hundredths in range(10):
+		clock = LateClock()
+		monkeypatch.setattr(multiCMD, 'time', clock)
+		task = _started_task(clock)
+		task._last_output = clock.start + 40
+		timeout = 30 + hundredths / 100
+		due = task._last_output + timeout
+		assert multiCMD._watch_steps(task, FakeProc(clock), timeout, LateLock(clock)) == 'timeout'
+		assert 0 < clock.now - due <= 2 * LateClock.LATE, timeout
 
 
 @pytest.mark.parametrize('exits_after', [0.0005, 0.3], ids=['as-its-output-ends', 'after-its-output-ends'])
@@ -218,18 +225,34 @@ def _wait_until(condition, wait=10):
 		time.sleep(0.01)
 
 
+def test_a_short_command_returns_in_milliseconds():
+	# A short command must take what it did in 1.79, not a wait step more: the bound agreed for 1.80 is that a long command
+	# may be found 0.1 s late but a short one may not go from 2 ms to 100 ms, and a first step as long as the cap would
+	# make every `true` take 100 ms. The median of 50 calls of `true` was 0.2 to 0.4 ms on Python 3.11 and 3.14 and 4.9 to
+	# 5.9 ms on 3.6 ( the slowest of 20 rounds, with 16 busy loops beside it; 1.79 took as long when run beside it ). 25 ms
+	# is over four times the slowest median, and a quarter of what the first step would give
+	took = []
+	for _ in range(50):
+		start = time.monotonic()
+		run_command(['true'], quiet=True)
+		took.append(time.monotonic() - start)
+	assert statistics.median(took) < 0.025, statistics.median(took)
+
+
 @pytest.mark.slow
 def test_a_stop_on_a_command_older_than_2_s_is_found_without_waiting_a_step(monkeypatch):
-	monkeypatch.setattr(multiCMD, '_watch_step', _long_steps_after(0))
+	# a step is 30 s from 2 s on, and the stop comes at 2.3 s: only its wake can end it in less
+	monkeypatch.setattr(multiCMD, '_watch_step', _long_steps_after(2))
 	task = run_commands([['sleep', '60']], quiet=True, wait_for_return=False, return_object=True)[0]
 	try:
 		_wait_until(lambda: task in multiCMD._watching)
-		time.sleep(2.1)
+		time.sleep(2.3)
 		asked = time.monotonic()
 		task.stop = True
 		task.thread.join(10)
-		# a step is 30 s here
-		assert time.monotonic() - asked < 5
+		# a step is 30 s here; the wake ends it in the kill's 10 ms ( under 0.02 s with 16 busy loops beside it ), so 1 s is
+		# a wide allowance
+		assert time.monotonic() - asked < 1
 		assert not task.is_alive() and task.returncode is not None and task not in multiCMD._watching
 	finally:
 		task.stop = True
@@ -243,7 +266,8 @@ def test_the_end_of_its_output_wakes_the_wait(monkeypatch):
 	start = time.monotonic()
 	task = run_command(['sh', '-c', 'sleep 1.5; printf x'], quiet=True, return_object=True)
 	assert (task.returncode, task.stdout) == (0, ['x'])
-	assert time.monotonic() - start < 5
+	# found at 1.5 s ( under 1.52 s with 16 busy loops beside it ), not at the end of a 30 s step; 1 s is a wide allowance
+	assert time.monotonic() - start < 2.5
 
 
 @pytest.mark.slow
@@ -254,7 +278,8 @@ def test_an_output_that_ends_before_the_exit_starts_the_backoff_again(monkeypatc
 	task = run_command(['sh', '-c', 'sleep 1.5; exec >&- 2>&-; sleep 0.5; exit 3'], quiet=True, return_object=True)
 	took = time.monotonic() - start
 	assert task.returncode == 3
-	assert 1.9 < took < 5
+	# found at 2 s ( under 2.02 s with 16 busy loops beside it ), not at the end of a 30 s step; 1 s is a wide allowance
+	assert 1.9 < took < 3
 
 
 @pytest.mark.slow
@@ -385,6 +410,7 @@ def test_a_long_running_command_wakes_its_wait_about_10_times_a_second(monkeypat
 	sampler.join()
 	(t1, s1), (t2, s2) = samples
 	rate = (s2 - s1) / (t2 - t1)
-	# 10 expected ( 1.79: about 590 ). Up to 30: a wake may also wait for the GIL, as the sampler wakes, once more for each;
-	# at least 5: a step later than 0.2 s on a loaded host would be one that grew past the cap
-	assert 5 <= rate <= 30, rate
+	# 10 expected ( 1.79: about 590 ): 9.5 to 10.0 in 30 runs on Python 3.6, 3.11 and 3.14 with 16 busy loops beside the test.
+	# At most 12: a wake may also wait for the GIL, as the sampler wakes, once more for each ( 1 a second over this window ).
+	# At least 8: a cap of 0.15 s would give 6.7 ( 6.5 to 7.0 in 3 runs ), and a late wake adds a few ms to a step, not 25
+	assert 8 <= rate <= 12, rate
