@@ -176,8 +176,9 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > background child that keeps the output open holds it); a stop or Ctrl-C ends the wait, and so does the program's exit,
 > except that a call on a thread that is not a daemon holds the exit as any call that has not returned does (a Ctrl-C ends
 > it). Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails (`Too many open files`)
-> only when no other command is left to give descriptors back, and at once, as in 1.80, where multiCMD could not load
-> `libgcc_s.so.1` when it was imported (a Python before 3.14 on glibc built without `_ctypes`).
+> only when no other command is left to give descriptors back. On glibc with a Python before 3.14 built without `_ctypes`
+> (or without `libgcc_s.so.1`), multiCMD cannot load that library at import, and a start that meets the limit fails at
+> once, as in 1.80.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -461,8 +462,8 @@ has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
 the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued, or
 waiting for descriptors, on one of multiCMD's threads fails (-1,
 "not started: the interpreter is exiting") instead of outliving the program (a command that ends once the exit has begun,
-as one it cut or killed does, prints no failure line and no `Process exited` line, though output it was already printing
-can still show; its task records it); one run from an `atexit`
+as one it cut or killed does, prints no failure line, no closing line of dashes and no `Process exited` line, though output it
+was already printing can still show; its task records it); one run from an `atexit`
 handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
@@ -607,9 +608,10 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   (Linux, Python before 3.14, on glibc). Where it cannot (a Python built without `_ctypes`, or no such library) nothing is
   loaded, so the fix does not apply there, and a start that finds no descriptor free fails at once, as in 1.80, instead of
   waiting (a thread still waiting as the program exits could abort it). Without glibc (musl, macOS) nothing needs loading.
-- Changed: a command that ends once the program's exit has begun, as one it cut or killed does, prints no failure line and
-  no `Process exited with return code` line (1.80 printed them when the command's thread got that far); output it was
-  already printing can still show. Its task records the same as before.
+- Changed: a command that ends once the program's exit has begun, as one it cut or killed does, prints no failure line, no
+  closing line of dashes and no `Process exited with return code` line (1.80 printed them when the command's thread got that
+  far); output it was already printing can still show, and when the exit killed commands it ends the last output line with a
+  newline, as those lines did. Its task records the same as before.
 - Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): a program that exits while commands it started are
   still printing can abort at its very end (exit status 134, `_enter_buffered_busy`; 1.80 the same).
 

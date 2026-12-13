@@ -515,16 +515,15 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   status 134, `Fatal Python error: _enter_buffered_busy: could not acquire lock for <_io.BufferedWriter
   name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` (or `name='<stderr>'`). Measured on Python 3.9,
   3.11 and 3.14 with 100 commands that each print a line every 10 ms: 17 exits in 90 from a daemon thread's call, and 17 in
-  90 from `wait_for_return=False` (1.80: 22 and 29 in 90); with 3 such commands none in 90 of either (1.80 the same). The
-  abort was also seen on Python 3.6 and 3.12. And a command the exit killed leaves its last output line without its newline
-  (20 of 20 exits on each of those three Pythons; 1.80's `Process exited` line ended it): a terminal's prompt lands on that
-  line, and a shell's `while read` loop over the output skips it.
+  90 from `wait_for_return=False` (1.80: 22 and 29 in 90); with 3 such commands none in 90 of either (1.80 the same). When
+  the exit killed 300 commands instead, 1.80 aborted on Python 3.6 and 3.12 as well; 1.81 did not, in the runs made.
 - Why: the exit hook kills the commands but waits neither for their threads nor for those of waiting starts, and a thread
   that is inside a write to stdout or stderr as the interpreter finalizes is frozen holding the stream's lock, so the
-  interpreter's last flush of that stream aborts the process. 1.81 prints no failure line and no "Process exited" line for a
-  command that ends once the exit began (1.80 printed them when its thread got that far), but the output a running command
-  was printing is still written by threads that run on, and so is the one line that says commands wait for descriptors
-  when a waiting start was already writing it as the exit began (a start writes none once it has).
+  interpreter's last flush of that stream aborts the process. 1.81 prints no failure line, no closing line of dashes and no
+  "Process exited" line for a command that ends once the exit began (1.80 printed them when its thread got that far), but
+  the output a running command was printing is still written by threads that run on, and so is the one line that says
+  commands wait for descriptors when a waiting start was already writing it as the exit began (none is written once the
+  exit has begun).
 - Plan (1.82): its own design check: a bounded wait for the killed commands' threads, or a known limitation (which needs
   the user's OK).
 - Revisit when: 1.82.
