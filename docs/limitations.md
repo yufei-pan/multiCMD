@@ -491,3 +491,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   exist there; a reset needs a fork check at every entry and cannot restore a caller's own semaphore.
 - Revisit when: a program needs an executor across a fork.
 - Approved: chief's decision, 2026-11-30 (C319), not the user's words: option (a), a known limitation.
+
+### Hundreds of commands started at once can run out of descriptors
+- Kind: deferred (1.81)
+- What the operator sees: `run_commands(..., max_threads=0)` or `mcmd -m 0` (and `ping()`, whose default is 0) with a few
+  hundred commands, where the open-file limit is 1,024 (`ulimit -n`, a common default): some commands fail at once, -1
+  with `[Errno 24] Too many open files` from `Popen`, while the others run. 400 `sleep 2` at once on Python 3.11 in Docker:
+  0 to 186 of them failed on 1.80 and 0 to 197 on 1.79 (eight runs and six), more where the starts overlap more; on 3.6,
+  241 and 256.
+- Why: a running command holds two descriptors (its output pipes), and a start holds about six for a moment (`Popen`'s
+  pipes and its error pipe; eight before Python 3.11, with the exec wrapper's), so 400 commands leave room for only a few
+  dozen starts at once.
+- Plan (1.81): design the simplest route then (a start that meets the limit waits for a descriptor and tries again, fewer
+  starts at once, or the soft limit raised to the hard one), with a test under a limit of 1,024.
+- Revisit when: 1.81.
+- Noted: 2026-12-12 (a deferral, not asked; found while 1.80 was designed).

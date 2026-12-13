@@ -566,9 +566,29 @@ pytest                 # full suite under tests/
 pytest -m "not slow"   # skip intentional sleep-heavy cases
 ```
 
-`test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest.
+`test_expand_ranges_perf.py` is a manual performance microbenchmark and is not collected by pytest. So is
+`test_watch_perf.py`, which compares how two versions of `multiCMD.py` wait for a running command
+(`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.80 from 1.79
+
+- Nothing needs doing.
+- Changed: a running command's thread wakes far less often once the command has run a while. Its wait looks at the
+  command in steps that grow with its age: 1.79's steps (at most 1.6 ms) for its first second, then a 600th of its age, at
+  most 0.1 s; a stop and the end of the command's output wake it at once. A command that has run a minute wakes its thread
+  10 times a second (1.79: about 590), for about a twelfth of 1.79's CPU. In its first second it wakes as often as in 1.79,
+  for about 1.3 times the CPU (about 3.4 against 2.6 ms a second, on Python 3.11 and 3.14).
+- Faster: the end of a command's output, most often its exit, is looked at once it happens: from its last output to the
+  call's return took about 0.15 ms, where 1.79 took about 1 ms. A stop (`task.stop = True`, `stop()`, a Ctrl-C) and an
+  inactivity timeout are each about 1 ms sooner. A short command takes as long as in 1.79 (`run_command(['true'])` within
+  1 %; on Python 3.6 about 12 % less).
+- Changed: what wakes nothing is found at the wait's next step, at most a 600th of the command's age and 0.1 s later (1.79:
+  at most 1.6 ms): a command's exit while something it started still holds its output open, and a stop that follows
+  stdout's reader quitting while the commands print nothing.
+- `Task.stop` is a property that keeps its value in the task's dict: reading and setting it, `vars()`, pickles and copies
+  are as in 1.79.
 
 ## Upgrading to 1.79 from 1.78
 
