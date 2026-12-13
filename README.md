@@ -167,9 +167,11 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > Each positional argument is one command. It is split into arguments with shell
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
 > With `-m/--max_threads > 1`, at most that many commands run at once, each with two
-> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at once: a few hundred
-> under a limit of 1,024 open files (`ulimit -n`) can leave some unable to start, failing at once with
-> `Too many open files` (see [docs/limitations.md](docs/limitations.md)).
+> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at
+> once, as far as the open-file limit (`ulimit -n`) lets them: a running command holds two descriptors, so about 500 run
+> at once under a limit of 1,024, and the rest start as others end (stderr says so once, unless `-q`). Raise
+> `ulimit -n` to run more at once. A start fails (`Too many open files`) only when no other command is left to give
+> descriptors back.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -573,6 +575,18 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.81 from 1.80
+
+- Nothing needs doing.
+- Fix: more commands started at once than the open-file limit (`ulimit -n`) allows (`-m 0`, `max_threads=0`, `ping()`,
+  an executor with no limit) no longer fail with `Too many open files`: a start that finds no descriptor free waits until
+  another command ends, and stderr says so once (unless quiet). About 500 run at once under a limit of 1,024. A start
+  still fails at once when no other command of multiCMD's is left to give descriptors back.
+- Fix: on Python 3.11+, a start that found no descriptor for `/dev/null` reported the command as not executable (126);
+  it now waits, or fails with -1. A pty start waits too, where 1.80 fell back to pipes (`cannot open a pty`).
+- Changed: once one of a command's output streams ends while it runs on, its wait takes short steps for about a second,
+  then wakes about 10 times a second again (1.80: as a new command, about 590 wakeups a second, back to 10 over a minute).
 
 ## Upgrading to 1.80 from 1.79
 
