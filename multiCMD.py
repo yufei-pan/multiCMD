@@ -1993,10 +1993,12 @@ def _cut_by_exit(task):
 
 # commands between their start's check of _cut_by_exit and their registration: Task -> None ( see _kill_running_at_exit )
 _starting = {}
-# the starts waiting for descriptors ( _await_descriptors ): Task -> None. Not in _starting meanwhile: that is the one start
-# that looks, and the starts that wait must not hold the others' looks off
+# the starts waiting for descriptors ( _await_descriptors ): Task -> the Thread that waits. Not in _starting meanwhile: that is
+# the one start that looks, and the starts that wait must not hold the others' looks off
 _awaiting = {}
-# how long the exit hook waits for those to be registered, and for the waits to end, in seconds
+# the threads of the starts that began to wait once the exit hook had begun ( it joins them, with those in _awaiting then )
+_exit_waiters = set()
+# how long the exit hook waits for those to be registered, for the waits to end and for their threads to end, in seconds
 _EXIT_START_WAIT = 1.0
 
 def _kill_running_at_exit():
@@ -2010,8 +2012,9 @@ def _kill_running_at_exit():
 	command is registered ( or it fails ): the hook waits for those, up to _EXIT_START_WAIT, so that its look at the
 	registry sees their commands, and looks at the registry again after each kill, until nothing new is in it. A start
 	that waits for descriptors ( _start; in _awaiting, not in _starting ) fails ( 'not started: the interpreter is exiting' )
-	at its next step, and the hook waits for that as well, in the same time: a thread that wakes as the interpreter
-	finalizes ends there, and with every descriptor taken glibc cannot load libgcc_s for it ( 2.41 aborts the process ).
+	at its next step, and the hook waits for that as well, in the same time, and for its thread to end ( it writes the failure
+	after it has left _awaiting ): a thread that is back in Python as the interpreter finalizes ends there, and with every
+	descriptor taken glibc cannot load libgcc_s for it ( Python 3.9 to 3.12 abort the process ).
 	An interrupt in the hook ( a Ctrl-C pressed again while it waits for a command to end ) sends SIGKILL ( on Windows
 	kill() ) at once to every command still registered, and is raised on.
 	'''
@@ -2036,8 +2039,16 @@ def _kill_registered():
 	'''The exit hook's work, with no stop handler of its own ( internal, see _kill_running_at_exit )'''
 	# ( bounded: a start held up there, a write to a full stdout say, must not hold up the exit )
 	deadline = time.monotonic() + _EXIT_START_WAIT
+	# the threads of the starts waiting for descriptors now ( one that begins to wait later adds its own to _exit_waiters, so
+	# that none that comes and goes between two looks here is missed )
+	waiters = set(_awaiting.copy().values())
 	while (_starting or _awaiting) and time.monotonic() < deadline:
 		time.sleep(0.005)
+	waiters.update(_exit_waiters.copy())
+	# ( a waiting start that the exit failed writes its failure after it has left _awaiting: the hook is not done before it is )
+	_join_all([thread for thread in waiters if thread is not threading.main_thread()
+		and thread is not threading.current_thread() and not isinstance(thread, threading._DummyThread)],
+		max(0, deadline - time.monotonic()))
 	killed = set()
 	while True:
 		commands = [(proc, pgid) for proc, pgid in _live_procs.copy().items() if proc not in killed]
@@ -2053,17 +2064,18 @@ def _forget_the_parents_commands():
 	In a child that fork() made, before any of its own code runs ( internal ): the registered commands, the exited ones whose
 	output is still being read ( _draining ), the starts under way and the waits ( _watching ) are its parent's, as the threads
 	that run them stay there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too )
-	stops them, and its exit does not wait for a start of its parent's. So are the starts waiting for descriptors ( _awaiting )
-	and the commands inside _execute ( _executing ), which no start in the child waits for, and the child gets a gate of its
-	own ( _fd_gate ), as a start of the parent's may hold the parent's. Whether the process has said that commands wait for
-	descriptors ( _FD_WAIT_SAID ) is its own too: the child says it again at its first wait. The child's own commands are
-	registered from then on as anywhere.
+	stops them, and its exit does not wait for a start of its parent's. So are the starts waiting for descriptors ( _awaiting,
+	and the threads the exit hook joins for them, _exit_waiters ) and the commands inside _execute ( _executing ), which no
+	start in the child waits for, and the child gets a gate of its own ( _fd_gate ), as a start of the parent's may hold the
+	parent's. Whether the process has said that commands wait for descriptors ( _FD_WAIT_SAID ) is its own too: the child says
+	it again at its first wait. The child's own commands are registered from then on as anywhere.
 	'''
 	global _fd_gate
 	_live_procs.clear()
 	_draining.clear()
 	_starting.clear()
 	_awaiting.clear()
+	_exit_waiters.clear()
 	_watching.clear()
 	_executing.clear()
 	_FD_WAIT_SAID.clear()
@@ -2287,8 +2299,12 @@ def _await_descriptors(task, quiet):
 			then ( in _starting ). None when the task is to stop ( _stops ) or the interpreter is exiting ( _cut_by_exit )
 	'''
 	try:
-		# ( in _awaiting from before it leaves _starting: the exit hook waits for the starts under way, and for these )
-		_awaiting[task] = None
+		# ( in _awaiting from before it leaves _starting: the exit hook waits for the starts under way, and for these, and joins
+		# their threads. One that stores after the hook listed them reads _exiting, set before the list, as true, and adds itself )
+		thread = threading.current_thread()
+		_awaiting[task] = thread
+		if _exiting:
+			_exit_waiters.add(thread)
 		_starting.pop(task, None)
 		if _thread.get_ident() == threading.main_thread().ident:
 			return _await_descriptors_steps(task, quiet)
@@ -2329,8 +2345,9 @@ def _start(task, timeout, quiet, decor, use_pty):
 	_execute, for a start that may meet the open-file limit ( internal ): a start that fails with EMFILE before its command
 	exists, or that comes while the start on a worker thread that looks for descriptors holds _fd_gate, waits for them
 	( _await_descriptors ) and is made again then, whole; when none can come it is made once more, and fails as any start
-	does ( -1 ). The system's table full ( ENFILE ) is no such wait: it fails at once. The first start of the process to
-	wait says so on stderr, unless its call is quiet.
+	does ( -1 ). The system's table full ( ENFILE ) in the start itself is no such wait: it fails at once. A look
+	( _descriptors_free ) that meets it while the start waits takes it for no room, and the start waits on, as for the
+	process's limit. The first start of the process to wait says so on stderr, unless its call is quiet.
 	@returns:
 		bool: False when the task was stopped while it waited: it never started
 	'''
