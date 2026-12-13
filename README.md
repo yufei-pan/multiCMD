@@ -586,7 +586,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: on Python 3.11+, a start that found no descriptor for `/dev/null` reported the command as not executable (126);
   it now waits, or fails with -1. A pty start waits too, where 1.80 fell back to pipes (`cannot open a pty`).
 - Changed: once one of a command's output streams ends while it runs on, its wait takes short steps for about a second,
-  then wakes about 10 times a second again (1.80: as a new command, about 590 wakeups a second, back to 10 over a minute).
+  then steps by the command's own age again (1.80 started over as for a new command: a command that had run a minute
+  woke about 590 times a second after the close, back to about 10 over a minute).
 
 ## Upgrading to 1.80 from 1.79
 
