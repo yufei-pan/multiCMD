@@ -800,8 +800,9 @@ executor = multiCMD.AsyncExecutor(max_threads=0, quiet=True)
 tasks = executor.run_commands([blocked_until(go)] * 40)
 # about 25 of the 40 fit. A start that meets the limit while the others' starts hold descriptors waits, and runs a moment later,
 # as theirs end: it counts in waits all the same, and on a busy host, where the rest of the 40 have not begun to start yet, all
-# of the first waits can be such starts by the time they are stopped ( waiting was 0 once in about 240 loaded runs ). So the stop
-# comes once 5 starts have waited for 0.3 s without running: the 15 or so that do not fit ( a third of them )
+# of the first waits can be such starts by the time they are stopped ( waiting was 0 once in about 240 loaded runs, not
+# reproduced; with the old condition, 5 distinct waits seen, only 4 or 5 were still unstarted in 9 of 240 runs ). So the stop
+# comes once 5 starts have waited for 0.3 s without running: of the 13 or so that do not fit ( measured, on Python 3.11 )
 stuck = []
 def five_are_stuck():
 	first = [task for task in set(waits) if task.start_time is None]
