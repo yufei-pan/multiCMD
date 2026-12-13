@@ -171,6 +171,11 @@ class _Display:
 		with self.lock:lead=''if self.at_line_start else'\n';body='\n'.join(prefix+start+line+end for line in text.split('\n'));self._write(lead+body+'\n');self.redrawable=False;self.at_line_start=True
 	def settle(self):
 		with self.lock:self.redrawable=False
+	def end_line(self):
+		if not self.lock.acquire(True,_EXIT_START_WAIT):return
+		try:
+			if not self.at_line_start:self.redrawable=False;self.at_line_start=True;self._write('\n')
+		finally:self.lock.release()
 _display=_Display()
 def _no_reader(error):
 	if isinstance(error,(BrokenPipeError,ConnectionResetError)):return True
@@ -585,8 +590,9 @@ def _kill_registered():
 	killed=set()
 	while True:
 		commands=[(proc,pgid)for(proc,pgid)in _live_procs.copy().items()if proc not in killed]
-		if not commands:return
+		if not commands:break
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
+	if killed:_display.end_line()
 atexit.register(_kill_running_at_exit)
 def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock()
 if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
@@ -602,13 +608,13 @@ def _resolve_pty(pty):
 	if _IS_POSIX:return True
 	if not _PTY_WARNED:_PTY_WARNED=True;_write_error('multiCMD: pty mode needs a POSIX system, using pipes')
 	return False
-def _open_pty(reserved=0):
+def _open_pty(reserved=0,task=None):
 	global _PTY_WARNED
 	try:master,slave=os.openpty()
 	except(AttributeError,OSError)as e:
 		if isinstance(e,OSError)and e.errno==errno.ENFILE:raise
 		if isinstance(e,OSError)and(e.errno==errno.EMFILE or not _descriptors_free(1)):raise OSError(errno.EMFILE,os.strerror(errno.EMFILE))from None
-		if not _PTY_WARNED:_PTY_WARNED=True;_write_error(f"multiCMD: cannot open a pty ({e}), using pipes")
+		if not _PTY_WARNED and not(task is not None and _cut_by_exit(task)):_PTY_WARNED=True;_write_error(f"multiCMD: cannot open a pty ({e}), using pipes")
 		return None,None
 	try:import fcntl,struct,termios;attrs=termios.tcgetattr(slave);attrs[1]&=~termios.OPOST;termios.tcsetattr(slave,termios.TCSANOW,attrs);columns,rows=get_terminal_size()[:2];fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',rows,max(columns-reserved,20),0,0))
 	except Exception:pass
@@ -786,7 +792,7 @@ def _stop_command(proc,pgid,quiet=False):_kill_commands([(proc,pgid)],signal.SIG
 def _execute(task,timeout,quiet,decor,use_pty=False):
 	explicit=task._env is not None or task._extra_env is not None;master=None;proc=pgid=None;started=[];streams=[];readers=[];waiting=False;interrupted=None
 	try:
-		if use_pty:master,slave=_open_pty(len(decor[0]))
+		if use_pty:master,slave=_open_pty(len(decor[0]),task)
 		if master is not None:
 			try:proc,pgid=_spawn(task.command,slave,slave,_child_env(task,pager=True),explicit,started,task._pass_fds)
 			finally:os.close(slave)
@@ -847,9 +853,10 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 			if not _start(task,timeout,quiet,decor,use_pty):skipped=True;return task.stdout+task.stderr if with_stdErr else task.stdout
 		except Exception as e:
 			if task._finalized:raise
-			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,quiet)
-			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,quiet)
-			else:_fail_task(task,str(e),e,quiet or _cut_by_exit(task))
+			hidden=quiet or _cut_by_exit(task)
+			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,hidden)
+			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,hidden)
+			else:_fail_task(task,str(e),e,hidden)
 		finally:
 			_starting.pop(task,None)
 			if not skipped:task._finalized=True
