@@ -692,7 +692,7 @@ def _await_descriptors_steps(task,quiet):
 		_starting.pop(task,None);_say_wait(quiet);time.sleep(_watch_step(time.monotonic()-began,backoff))
 		if backoff<_WATCH_BACKOFF_END:backoff*=2
 def _closing_lines(task,quiet,decor):
-	if not quiet and not _cut_by_exit(task):_display.message('-'*100,decor,task);_display.message(f"Process exited with return code {task.returncode}",decor,task)
+	if not quiet and not _cut_by_exit(task):_display.message('-'*100+f"\nProcess exited with return code {task.returncode}",decor,task)
 def _start(task,timeout,quiet,decor,use_pty):
 	wait=_fd_gate.locked();last=False
 	while True:
