@@ -17,7 +17,7 @@ import time
 import pytest
 
 import multiCMD
-from conftest import PACKAGE_ROOT
+from conftest import PACKAGE_ROOT, checked_pid
 
 posix_only = pytest.mark.skipif(os.name != 'posix', reason='POSIX only')
 
@@ -97,7 +97,7 @@ def run_program(tmp_path, body, lines=5, timeout=10):
 		pidfile = tmp_path / 'pids'
 		for word in pidfile.read_text().split() if pidfile.exists() else []:
 			try:
-				os.killpg(int(word), 9)
+				os.killpg(checked_pid(word), 9)
 			except OSError:
 				pass
 

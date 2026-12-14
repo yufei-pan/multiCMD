@@ -552,14 +552,116 @@ report(stopped=[[task.returncode, task.start_time, task.is_alive()] for task in 
 
 
 @needs_wait
-def test_a_stop_ends_a_wait_for_descriptors_and_the_task_stays_unfinished():
-	out, _ = run_child(_STOP)
+@pytest.mark.parametrize('step', [None, 30], ids=['as shipped', 'a step of 30 s'])
+def test_a_stop_ends_a_wait_for_descriptors_and_the_task_stays_unfinished(step):
+	# with a step of 30 s ( _WATCH_STEP, the longest a look waits ): the one in line is woken by its stop, not found at a
+	# step ( 1.81 found it only at its next 0.1 s step on the gate, here 30 s on ), and the one that looks takes the steps of
+	# its age, a few ms
+	body = _STOP if step is None else 'multiCMD._WATCH_STEP = %r\n' % step + _STOP
+	out, _ = run_child(body)
 	# the one queued behind the gate and the one that holds it: skipped as a stopped queued command is
 	assert out['stopped'] == [[None, None, False]] * 2
-	# found at the next step: 0.1 s on the gate, 1.6 ms for the one that looks; a second is a wide allowance
+	# woken by the stop, the one in line; found at its next step, 1.6 ms, the one that looks; a second is a wide allowance
 	assert all(took < 1 for took in out['took']), out['took']
 	assert out['gate_free']
 	assert None not in out['first']
+
+
+# The starts in line behind the one that looks wake for nothing but their turn and their stop ( 1.81: every 0.1 s, about
+# 35 ms of CPU a second with 500 waiting ). A gate that counts each thread's tries at it stands in for multiCMD's
+_IN_LINE = r'''
+class CountingGate:
+	"""multiCMD's gate, counting each thread's tries at it"""
+	def __init__(self):
+		self.lock = threading.Lock()
+		self.tries = {}
+	def acquire(self, blocking=True, timeout=-1):
+		ident = threading.get_ident()
+		self.tries[ident] = self.tries.get(ident, 0) + 1
+		return self.lock.acquire(blocking, timeout)
+	def release(self):
+		self.lock.release()
+	def locked(self):
+		return self.lock.locked()
+gate = multiCMD._fd_gate = CountingGate()
+def switches(thread):
+	"""How often the thread has blocked ( Linux: voluntary context switches ), None where that cannot be read"""
+	try:
+		with open('/proc/self/task/%d/status' % thread.native_id) as f:
+			for line in f:
+				if line.startswith('voluntary_ctxt_switches:'):
+					return int(line.split()[1])
+	except (AttributeError, OSError):
+		return None
+first = multiCMD.run_commands([['sleep', '30']] * 5, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
+wait_until(lambda: all(task.start_time for task in first))
+held = hold_all_but(1)
+looking = multiCMD.run_commands([['true']], quiet=True, return_object=True, wait_for_return=False)[0]
+wait_until(lambda: gate.locked())
+queued = multiCMD.run_commands([['true']], quiet=True, return_object=True, wait_for_return=False)[0]
+wait_until(lambda: len(waits) == 2 and queued.thread.ident in gate.tries)
+# ( it tried the gate, and goes on to wait for its turn within microseconds )
+time.sleep(0.1)
+tries, blocked = gate.tries[queued.thread.ident], switches(queued.thread)
+# ( 1 s: ten of 1.81's 0.1 s steps )
+time.sleep(1)
+tries, blocked = gate.tries[queued.thread.ident] - tries, None if blocked is None else switches(queued.thread) - blocked
+alive = queued.is_alive()
+for task in [queued, looking] + first:
+	task.stop = True
+multiCMD.join_threads(timeout=10)
+for fd in held:
+	os.close(fd)
+report(tries=tries, blocked=blocked, alive=alive, queued=[queued.returncode, queued.start_time])
+'''
+
+
+@needs_wait
+def test_a_start_in_line_for_the_gate_wakes_for_nothing_while_it_waits():
+	out, _ = run_child(_IN_LINE)
+	assert out['alive'] and out['queued'] == [None, None]
+	# 1.81: 10 tries in the second, one per step of 0.1 s
+	assert out['tries'] == 0
+	if out['blocked'] is not None:
+		# the thread's own wake-ups ( Linux, Python 3.8+: its native id ). 1.81's were about 10 in the second; under 5 no
+		# step of 0.1 s can give, and the rest leaves room for a wake the kernel makes of its own
+		assert out['blocked'] < 5, out['blocked']
+
+
+# A call whose shown command goes on printing once stdout's reader is gone stops ( _unread ): its start in line behind the gate
+# looks at once. The main thread takes the gate here, so only that stop can end the start's wait; with a step of 30 s, 1.81
+# found it only at its next step on the gate, 30 s on. Of the call's commands the printer and a short sleep start first
+# ( max_threads=2 ); the third starts once the sleep ends, finds the gate held and queues
+_UNREAD = r'''
+multiCMD._WATCH_STEP = 30
+read, write = os.pipe()
+sys.stdout = os.fdopen(write, 'w')
+tasks = multiCMD.run_commands([['sh', '-c', 'while :; do echo x; sleep 0.01; done'], ['sleep', '0.3'], ['true']], max_threads=2,
+	quiet=False, return_object=True, wait_for_return=False)
+wait_until(lambda: tasks[0].start_time and tasks[1].start_time)
+multiCMD._fd_gate.acquire()
+wait_until(lambda: waits)
+# the reader quits: the printer's next lines are lost, and a second on they stop its call
+os.close(read)
+wait_until(lambda: tasks[0]._unread)
+stopped = time.monotonic()
+tasks[2].thread.join(10)
+took = time.monotonic() - stopped
+multiCMD._fd_gate.release()
+multiCMD.join_threads(timeout=10)
+sys.stdout = sys.__stdout__
+report(took=took, queued=[tasks[2].returncode, tasks[2].start_time], printer=tasks[0].returncode, waited=len(waits))
+'''
+
+
+@needs_wait
+def test_a_call_that_stops_for_a_reader_gone_ends_its_starts_in_line_at_once():
+	out, err = run_child(_UNREAD)
+	assert out['waited'] == 1
+	# skipped as a stopped queued command is; the printer was stopped
+	assert out['queued'] == [None, None] and out['printer'] is not None
+	# woken at the stop: milliseconds; a second is a wide allowance, and 1.81 took the 10 s the join allows
+	assert out['took'] < 1, out['took']
 
 
 _EXIT_BEFORE = r'''

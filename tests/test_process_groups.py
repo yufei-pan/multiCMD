@@ -80,6 +80,8 @@ TTY_PROBE = textwrap.dedent(r"""
 	try:
 		print('RESULT', proc.communicate(timeout=5)[0].decode().strip())
 	except subprocess.TimeoutExpired:
+		# ( a group of 1 or less is no group of the command's: killpg would reach init's, or every process )
+		assert pgid > 1, pgid
 		os.killpg(pgid, signal.SIGKILL)
 		print('RESULT STOPPED')
 """)
