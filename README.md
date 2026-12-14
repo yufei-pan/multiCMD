@@ -611,8 +611,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   included.
 - Fix: an exit that began between the end of a shown command's output and its closing line could leave stdout without
   a final newline (1.81 the same); the exit now ends that line.
-- Fix: an exit that shut the display between a shown command's closing line of dashes and its `Process exited` line could
-  leave the dashes alone (1.82 the same); the two are written as one.
+- Fix: a shown command's closing line of dashes and its `Process exited` line are written as one, so neither another
+  command's output nor an exit that shuts the display can come between them (1.82 could leave the dashes alone at exit).
 
 ## Upgrading to 1.82 from 1.81
 
