@@ -2,7 +2,8 @@
 What a program shows as it exits: the exit hook shuts the display for the commands asked for before the exit, so that no
 thread of theirs is inside a write to stdout as the interpreter finalizes ( one frozen there holds the stream's lock, and the
 interpreter's last flush aborts the process ), and it ends the last line when the exit cut such a command short. What a later
-`atexit` handler asks for shows only while the main thread waits for it. Each case runs a program of its own.
+`atexit` handler asks for shows only while the main thread waits for it, or when the main thread writes it itself ( a dry
+run's lines, join()'s report ). Each case runs a program of its own.
 '''
 import os
 import select

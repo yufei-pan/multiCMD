@@ -126,7 +126,8 @@ def test_a_call_waited_in_once_the_exit_began_shows_its_commands_and_shuts_the_d
 
 
 def test_a_commands_two_closing_lines_are_written_as_one_that_a_shut_display_cannot_split(out):
-	# 1.81 to 1.83 wrote the closing line of dashes and the `Process exited` line in two calls: an exit that shut the display
+	# 1.82 ( and 1.83's first build ) wrote the closing line of dashes and the `Process exited` line in two calls:
+	# an exit that shut the display
 	# between them ( on the thread that runs the command ) left the dashes without the line that tells how the command ended.
 	# Here the display is shut as soon as the closing line of dashes has been written
 	display = multiCMD._display

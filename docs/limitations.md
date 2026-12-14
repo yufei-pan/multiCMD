@@ -535,3 +535,29 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a site reports it on a Python before 3.11.
 - Approved: chief's decision, 2026-12-14 (C728), not the user's words: option (A), a known limitation with one README
   line for Python before 3.11.
+
+### An empty line after the program's own last line, when the exit cut a command short
+- Kind: known limitation
+- What the operator sees: when the exit cuts a shown command short (one starting, running or still being read as the
+  hook began) and the program wrote its own last line after that command's line, the program's text lands on the
+  command's open line (`firstlast`) and the exit adds one empty line after it. 1.81 did the same whenever it killed a
+  running command; 1.82 and 1.83 also do it for a command still being read, where 1.81 left stdout without a final
+  newline when the program wrote nothing (a `while read` loop drops such a last line).
+- Why: the display writes each line newline first and cannot see what the program itself writes; only writing each line
+  with its newline removes the open line, which changes every byte shown and the output after a Ctrl-C.
+- Revisit when: an operator reports it, or the line format changes for another reason.
+- Approved: chief's decision, 2026-12-14 (C735), not the user's words: option (A), a known limitation with one README
+  line.
+
+### On macOS before Python 3.10, a later atexit handler's command not waited for can end the program with SIGSEGV
+- Kind: known limitation
+- What the operator sees: on a Mac's Python 3.9.6 (the system's own `python3`), a program with an `atexit` handler
+  registered before `import multiCMD` that starts a command with `wait_for_return=False` and returns at once dies of
+  SIGSEGV in about 8 of 100 exits (1.83 8 of 96; 1.82 7 of 96, and 8 other aborts). Not seen on that Mac's Python 3.11
+  and 3.12, on Linux with Python 3.6 to 3.14, or when the command is started outside an `atexit` handler. The crash is
+  in a thread with no Python state while the interpreter finalizes; 3.10 was not measured.
+- Why: the crash is inside that Python's own finalization, which multiCMD cannot reach after its hook; Python 3.11 and
+  later do not show it.
+- Revisit when: a site reports it, or it shows on Python 3.10 or later.
+- Approved: chief's decision, 2026-12-14 (C734), not the user's words: option (A), a known limitation for Python
+  before 3.10 on macOS with one README line.

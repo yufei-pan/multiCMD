@@ -579,7 +579,8 @@ class _Display:
 	points the descriptor at os.devnull ( main ), a library does not redirect its caller's. A stdout that is None drops the
 	output silently.
 	At exit the hook shuts it ( shut_at_exit ): from then on a thread other than the main one shows a command only for a call
-	the main thread made since and is still waiting in ( an atexit handler's after the hook: Task._at_exit, see run_commands ).
+	the main thread made since ( an atexit handler's after the hook: Task._at_exit, cleared when a call it waits in ends );
+	such a call it does not wait in runs quiet ( see run_commands ).
 	What the main thread writes still shows.
 	@attributes:
 		cli: Whether this is mcmd's run ( set by main() for its run ): its rule is _reader_quit's, and it names itself on stderr
@@ -661,7 +662,8 @@ class _Display:
 			replace_first: Whether the first line replaces this command's previous '\r' line
 			ends_with_cr: Whether the last line ended with '\r', so the next line may replace it
 			task: The Task the lines are of ( None: none ): not shown once the exit hook has shut the display ( _cut: on a thread
-				other than the main one, unless for a command of a call the main thread is still waiting in; the main thread's
+				other than the main one, unless for a command of a call the main thread made since ( task._at_exit;
+				one it does not wait in runs quiet ); the main thread's
 				lines still show )
 		'''
 		prefix, start, end = decor
@@ -685,7 +687,8 @@ class _Display:
 			text: The text
 			decor: ( prefix, color start, color end ) for this command
 			task: The Task the line is about ( None: none ): not shown once the exit hook has shut the display ( _cut: on a thread
-				other than the main one, unless for a command of a call the main thread is still waiting in; the main thread's
+				other than the main one, unless for a command of a call the main thread made since ( task._at_exit;
+				one it does not wait in runs quiet ); the main thread's
 				lines still show )
 		'''
 		prefix, start, end = decor
