@@ -7,9 +7,9 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	except Exception:
 		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
 		except(AttributeError,OSError,ValueError):pass
-version='1.81'
+version='1.82'
 __version__=version
-COMMIT_DATE='2026-12-13'
+COMMIT_DATE='2026-12-14'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -143,7 +143,8 @@ def _check_started(threads):
 	for thread in threads:
 		if not isinstance(thread,_Thread)and thread.ident is None:raise RuntimeError('cannot join thread before it is started')
 class _Display:
-	def __init__(self):self.lock=threading.Lock();self.redrawable=False;self.at_line_start=True;self.cli=False;self.closed=False;self.lost=False;self.watch=None
+	def __init__(self):self.lock=threading.Lock();self.redrawable=False;self.at_line_start=True;self.cli=False;self.closed=False;self.lost=False;self.watch=None;self.shut=False
+	def _cut(self,task):return self.shut and task is not None and not task._at_exit and _thread.get_ident()!=threading.main_thread().ident
 	def _write(self,text):
 		stdout=sys.stdout
 		if self.closed or self.lost or stdout is None:return
@@ -158,23 +159,27 @@ class _Display:
 		if self.lost:return
 		self.lost=True;_write_error(f"{'mcmd'if self.cli else'multiCMD'}: cannot write to stdout ({error}): its output is dropped from here on")
 	def flush(self):self._write('')
-	def lines(self,texts,decor=('','',''),replace_first=False,ends_with_cr=False):
+	def lines(self,texts,decor=('','',''),replace_first=False,ends_with_cr=False,task=None):
 		prefix,start,end=decor
 		with self.lock:
+			if self._cut(task):return
 			parts=[]
 			for(i,text)in enumerate(texts):
 				if i==0 and replace_first and self.redrawable:parts.append('\r'+prefix+start+text+end+('\x1b[K'if _stdout_isatty()else''))
 				else:parts.append('\n'+prefix+start+text+end)
 			self.redrawable=ends_with_cr;self.at_line_start=False;self._write(''.join(parts))
-	def message(self,text,decor=('','','')):
+	def message(self,text,decor=('','',''),task=None):
 		prefix,start,end=decor
-		with self.lock:lead=''if self.at_line_start else'\n';body='\n'.join(prefix+start+line+end for line in text.split('\n'));self._write(lead+body+'\n');self.redrawable=False;self.at_line_start=True
+		with self.lock:
+			if self._cut(task):return
+			lead=''if self.at_line_start else'\n';body='\n'.join(prefix+start+line+end for line in text.split('\n'));self._write(lead+body+'\n');self.redrawable=False;self.at_line_start=True
 	def settle(self):
 		with self.lock:self.redrawable=False
-	def end_line(self):
+	def shut_at_exit(self,end_line):
+		self.shut=True
 		if not self.lock.acquire(True,_EXIT_START_WAIT):return
 		try:
-			if not self.at_line_start:self.redrawable=False;self.at_line_start=True;self._write('\n')
+			if end_line and not self.at_line_start:self.redrawable=False;self.at_line_start=True;self._write('\n')
 		finally:self.lock.release()
 _display=_Display()
 def _no_reader(error):
@@ -355,7 +360,7 @@ def _read_stream(stream,target,task,decor=('','',''),quiet=False):
 		texts=[line.decode('utf-8',errors='backslashreplace')for line in lines]
 		if replace_first:target.pop()
 		target.extend(texts)
-		if not quiet:_display.lines(texts,decor,replace_first,ends_with_cr)
+		if not quiet:_display.lines(texts,decor,replace_first,ends_with_cr,task)
 	def settle():
 		if not quiet and not task._finalized:_display.settle()
 	lost_at=None;current=bytearray();committed=True
@@ -369,7 +374,10 @@ def _read_stream(stream,target,task,decor=('','',''),quiet=False):
 			task._last_output=time.monotonic()
 			if not quiet and _display.closed and not task._finalized:
 				if lost_at is None:lost_at=task._last_output
-				elif task._last_output-lost_at>_LAST_WORDS and not task._unread:task._unread.append(True)
+				elif task._last_output-lost_at>_LAST_WORDS and not task._unread:
+					task._unread.append(True)
+					for(other,lock)in _watching.copy().items():
+						if other._unread is task._unread:_wake(lock)
 			if b'\r'not in chunk:
 				parts=chunk.split(b'\n')
 				if len(parts)==1:current+=chunk;continue
@@ -583,18 +591,18 @@ def _kill_running_at_exit():
 			elif proc.poll()is None:
 				try:proc.kill()
 				except OSError:pass
-		raise
+		_display.shut_at_exit(True);raise
 def _kill_registered():
-	deadline=time.monotonic()+_EXIT_START_WAIT
+	cut=bool(_executing or _starting or _live_procs);deadline=time.monotonic()+_EXIT_START_WAIT
 	while _starting and time.monotonic()<deadline:time.sleep(.005)
 	killed=set()
 	while True:
 		commands=[(proc,pgid)for(proc,pgid)in _live_procs.copy().items()if proc not in killed]
 		if not commands:break
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
-	if killed:_display.end_line()
+	_display.shut_at_exit(cut)
 atexit.register(_kill_running_at_exit)
-def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock()
+def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock();_fd_queue.clear()
 if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
 elif hasattr(os,'fork')and hasattr(threading,'_after_fork'):
 	_threading_after_fork=threading._after_fork
@@ -643,6 +651,7 @@ def _watch_steps(task,proc,timeout,wake):
 		elif wake.acquire(True,step):woke,backoff=time.monotonic(),_WATCH_BACKOFF
 _executing={}
 _fd_gate=threading.Lock()
+_fd_queue={}
 _START_PIPES=4
 _FD_WAIT_SAID={}
 def _descriptors_free(pipes=None):
@@ -662,11 +671,16 @@ def _say_wait(quiet):
 def _await_descriptors(task,quiet):
 	_starting.pop(task,None)
 	if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task,quiet)
-	while not _fd_gate.acquire(True,_WATCH_STEP):
-		if _stops(task)or _cut_by_exit(task):return
-		_say_wait(quiet)
-	try:return _await_descriptors_steps(task,quiet)
-	finally:_wake(_fd_gate)
+	turn=threading.Lock();turn.acquire();_watching[task]=_fd_queue[task]=turn
+	try:
+		while not _fd_gate.acquire(False):
+			if _stops(task)or _cut_by_exit(task):return
+			_say_wait(quiet);turn.acquire()
+		try:return _await_descriptors_steps(task,quiet)
+		finally:_wake(_fd_gate)
+	finally:
+		_watching.pop(task,None);_fd_queue.pop(task,None);first=next(iter(_fd_queue.copy().values()),None)
+		if first is not None:_wake(first)
 def _await_descriptors_steps(task,quiet):
 	began=time.monotonic();backoff=_WATCH_BACKOFF
 	while True:
@@ -846,9 +860,9 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 			_starting[task]=None
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
 			if dry_run:
-				if not quiet:_display.message(_dry_run_line(task))
+				if not quiet:_display.message(_dry_run_line(task),task=task)
 				return task.stdout+task.stderr if with_stdErr else task.stdout
-			if not quiet:_display.message('Running command: '+_quote_command(task.command),decor);_display.message('-'*100,decor)
+			if not quiet:_display.message('Running command: '+_quote_command(task.command),decor,task);_display.message('-'*100,decor,task)
 			if _reader_quit():return task.stdout+task.stderr if with_stdErr else task.stdout
 			if not _start(task,timeout,quiet,decor,use_pty):skipped=True;return task.stdout+task.stderr if with_stdErr else task.stdout
 		except Exception as e:
@@ -861,7 +875,7 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 			_starting.pop(task,None)
 			if not skipped:task._finalized=True
 			task._env=task._extra_env=None
-		if not quiet and not _cut_by_exit(task):_display.message('-'*100,decor);_display.message(f"Process exited with return code {task.returncode}",decor)
+		if not quiet and not _cut_by_exit(task):_display.message('-'*100,decor,task);_display.message(f"Process exited with return code {task.returncode}",decor,task)
 		if with_stdErr:return task.stdout+task.stderr
 		else:return task.stdout
 def _write_error(text,end='\n'):
