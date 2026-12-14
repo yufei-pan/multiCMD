@@ -36,6 +36,15 @@ The user's rulings on how the cas repos are worked, one line each; a line change
 - macOS (2026-11-11): tests run on the user's own always-on Mac, as a standard user made for them, never with sudo.
 
 ## Questions waiting for the user
+- **1.82 and 1.83, macOS with Python before 3.10 only: a later `atexit` handler that starts a command without waiting and returns at once can end the program with SIGSEGV: a known limitation?** (Written 2026-12-14 about 14:00 PST by the main session, from 1.83's build; chief may decide it.) What the operator sees: on a Mac's Python 3.9.6 (Xcode's, the Mac's own `python3`), a program with an `atexit` handler registered before `import multiCMD` that starts a command with `wait_for_return=False` and returns at once dies of SIGSEGV in about 8 of 100 exits (1.83 8 of 96; 1.82 7 of 96, and 8 other aborts). Not seen on that Mac's Python 3.11 and 3.12, on Linux with Python 3.6 to 3.14, or when the command is started outside an `atexit` handler (0 of 96 each). The crash is in a thread with no Python state while the interpreter finalizes. 1.83 is no worse than 1.82 there.
+  - Why not fix: the crash is inside that Python's own finalization, which multiCMD cannot reach after its hook; Python 3.11 and later do not show it, and cas/CLAUDE.md says an issue only below 3.11 needs a much stronger case.
+  - Revisit when: a site reports it, or it shows on Python 3.10 or later.
+  - Did you ask for it: no (the build's finding).
+  - Options:
+    - **(A) known limitation for Python before 3.10 on macOS, one README line (recommended);**
+    - (B) a deferral to look for the crash's cause in that Python's finalization.
+  - What waits on it: only a docs/limitations.md entry and a README line; 1.83's release does not (the test case is skipped there).
+  - Your words it touches: none.
 - **1.82 and 1.83: when the exit cuts a shown command short and the program wrote its own last line after that command's, an empty line follows it: a known limitation?** (Written 2026-12-14 about 13:00 PST by the main session, from the design check dc183; chief may decide it.) What the operator sees: the program's text lands on the command's open line (`firstlast`), and the exit adds one empty line after it. 1.81 did the same whenever it killed a running command; 1.82 also does it for a command still being read, where 1.81 left stdout without a final newline when the program wrote nothing (a `while read` loop drops such a last line).
   - Why not fix: the display writes each line newline first and cannot see what the program itself writes; only writing each line with its newline removes the open line, which changes every byte shown and the Ctrl-C output.
   - Revisit when: an operator reports it, or the line format changes for another reason.
