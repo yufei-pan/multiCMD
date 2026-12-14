@@ -360,8 +360,11 @@ while not early[0].stdout and time.monotonic() < deadline:
 	# not waited for, the handler pausing 30 ms, stdout read slowly and as it comes
 	('nowait', True, 4),
 	('nowait', False, 16),
-	# not waited for, no pause
-	('nowait0', False, 24),
+	# not waited for, no pause. Python 3.9.6 on macOS ( Xcode's ) dies of SIGSEGV in about 8% of such exits, the command's
+	# threads starting as the interpreter finalizes, with or without 1.83 ( 1.82: 7 of 96; 3.11 and 3.12 there, and Linux, none ):
+	# an open finding of 1.83's build
+	pytest.param('nowait0', False, 24, marks=pytest.mark.skipif(sys.platform == 'darwin' and sys.version_info < (3, 10),
+		reason='Python 3.9 on macOS can crash as it exits while a thread starts a command')),
 	# an executor not waited for
 	('executor', True, 4),
 	# waited for, a Ctrl-C ends the call while the command's escaped child prints
