@@ -35,7 +35,7 @@ def test_message_starts_on_its_own_line(out):
 
 def test_shut_at_exit_ends_an_open_line_once_and_a_finished_one_not_at_all(out):
 	# the exit hook's, when it cut a command short: the last line of that command has no closing line, and the output ends
-	# with a newline. ( The lines here are about no command, which a shut display still shows )
+	# with a newline. ( The lines here are the main thread's, which a shut display still shows )
 	display = multiCMD._Display()
 	display.shut_at_exit(True)
 	display.lines(['a', 'b'], ends_with_cr=True)
@@ -73,9 +73,10 @@ def test_shut_at_exit_gives_up_on_a_lock_that_stays_held(out, monkeypatch):
 
 def test_a_shut_display_shows_nothing_more_of_a_command_asked_for_before_the_exit(out):
 	# 1.81 aborted at exit when a thread showing a command's output was inside a write to stdout as the interpreter
-	# finalized. Once the exit hook has shut the display, a thread other than the main one writes nothing more of a command
-	# asked for before the exit; the main thread's writes, those of a command asked for once the exit began ( from an atexit
-	# handler: _at_exit ) and lines about no command still show
+	# finalized. Once the exit hook has shut the display, a thread other than the main one writes only for a command of a call
+	# the main thread is still waiting in ( from an atexit handler after the hook: _at_exit ); a line about no command from
+	# such a thread is dropped too ( 1.82 showed it ), so a write that forgot its task= cannot be inside a write either. The
+	# main thread's writes still show
 	display = multiCMD._Display()
 	before, late = multiCMD.Task(['before']), multiCMD.Task(['late'])
 	late._at_exit = True
@@ -90,7 +91,28 @@ def test_a_shut_display_shows_nothing_more_of_a_command_asked_for_before_the_exi
 	thread.start()
 	thread.join()
 	display.lines(['main'], task=before)
-	assert out.getvalue() == '\nlate\nlate too\nabout no command\n\nmain'
+	display.message('about no command, from the main thread')
+	assert out.getvalue() == '\nlate\nlate too\n\nmain\nabout no command, from the main thread\n'
+
+
+@pytest.mark.parametrize('max_threads', [1, 2])
+def test_a_call_waited_in_once_the_exit_began_shows_its_commands_and_shuts_the_display_at_its_end(out, max_threads):
+	# ( 1.83 ) a call an atexit handler after the hook makes on the main thread and waits in shows its commands ( one at a
+	# time, and a pool ); once it is over its commands are from before now, as those the hook found: a thread of theirs that a
+	# stop or an interrupt gave up on shows nothing more ( 1.82 showed it until the interpreter froze the thread )
+	multiCMD._exiting = True
+	tasks = multiCMD.run_commands([['echo', 'late-a'], ['echo', 'late-b']], quiet=False, max_threads=max_threads,
+		return_object=True)
+	assert [task._at_exit for task in tasks] == [False, False]
+	assert multiCMD._display.shut
+	def write():
+		multiCMD._display.lines(['given up on'], task=tasks[0])
+	thread = threading.Thread(target=write)
+	thread.start()
+	thread.join()
+	text = out.getvalue()
+	assert '\nlate-a\n' in text and '\nlate-b\n' in text and text.count('Process exited with return code 0') == 2, text
+	assert 'given up on' not in text and text.endswith('\n'), text
 
 
 def test_the_reports_of_join_and_of_a_dry_run_meet_the_same_rule(out):

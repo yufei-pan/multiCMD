@@ -45,42 +45,72 @@ _SLOW_CHUNK = 4096
 _SLOW_DELAY = 0.001
 
 
-def _run_read_slowly(results):
-	'''One run of _FLOOD, its stdout read slowly: ( exit status, stdout's last byte, the end of stderr ) into results'''
+def _run_program(code, args=(), slow=False, interrupt_at=None):
+	'''
+	One run of the program code ( python -c code PACKAGE_ROOT args... ): ( exit status, stdout, the end of stderr ), or None
+	for a run that did not end within 60 s. Its stdout is read as it comes, or slowly ( slow: as below ). interrupt_at: the
+	test sends the program SIGINT once stdout holds this whole line ( bytes; None: never )
+	'''
 	fd, write = os.pipe()
 	try:
-		if sys.platform.startswith('linux'):
+		if slow and sys.platform.startswith('linux'):
 			# before the program can write: Linux 3.10 ( CentOS 7's ) refuses with EBUSY to make a pipe smaller than what it
 			# holds
 			import fcntl
 			fcntl.fcntl(fd, _F_SETPIPE_SZ, _SLOW_CHUNK)
-		proc = subprocess.Popen([sys.executable, '-c', _FLOOD, str(PACKAGE_ROOT)], stdout=write, stderr=subprocess.PIPE)
+		proc = subprocess.Popen([sys.executable, '-c', code, str(PACKAGE_ROOT)] + list(args), stdout=write,
+			stderr=subprocess.PIPE)
 	except BaseException:
 		os.close(fd)
 		raise
 	finally:
 		os.close(write)
 	try:
-		last = b''
-		# ( 60 s: a run takes about 1 s; one that hangs puts no result in, which the test counts )
+		data = bytearray()
+		# ( 60 s: a run takes about 1 s; one that hangs gives no result, which the test counts )
 		deadline = time.monotonic() + 60
 		while True:
 			left = deadline - time.monotonic()
 			if left <= 0 or not select.select([fd], [], [], left)[0]:
-				return
-			data = os.read(fd, _SLOW_CHUNK)
-			if not data:
+				return None
+			chunk = os.read(fd, _SLOW_CHUNK if slow else 65536)
+			if not chunk:
 				break
-			last = data[-1:]
-			time.sleep(_SLOW_DELAY)
+			data += chunk
+			if interrupt_at is not None and b'\n' + interrupt_at + b'\n' in data[-len(chunk) - len(interrupt_at) - 2:]:
+				proc.send_signal(signal.SIGINT)
+				interrupt_at = None
+			if slow:
+				time.sleep(_SLOW_DELAY)
 		proc.wait(30)
-		results.append((proc.returncode, last, proc.stderr.read().decode(errors='replace')[-300:]))
+		return proc.returncode, bytes(data), proc.stderr.read().decode(errors='replace')[-300:]
 	finally:
 		if proc.poll() is None:
 			proc.kill()
 		proc.wait()
 		os.close(fd)
 		proc.stderr.close()
+
+
+def _side_by_side(runs, *args, **kwargs):
+	'''runs runs of _run_program( *args, **kwargs ) at once: their results, None for one that did not end'''
+	results = [None] * runs
+	def run(i):
+		results[i] = _run_program(*args, **kwargs)
+	threads = [threading.Thread(target=run, args=(i,)) for i in range(runs)]
+	for thread in threads:
+		thread.start()
+	for thread in threads:
+		thread.join()
+	return results
+
+
+def _run_read_slowly(results):
+	'''One run of _FLOOD, its stdout read slowly: ( exit status, stdout's last byte, the end of stderr ) into results'''
+	result = _run_program(_FLOOD, slow=True)
+	if result is not None:
+		code, out, err = result
+		results.append((code, out[-1:], err))
 
 
 def test_an_exit_while_a_slow_stdout_is_written_to_neither_aborts_nor_leaves_the_last_line_open():
@@ -280,3 +310,138 @@ def test_commands_run_from_a_later_atexit_handler_show_and_earlier_ones_no_longe
 	for word in ('late-serial', 'late-a', 'late-b'):
 		assert '\n' + word + '\n' in late, late
 	assert late.count('Process exited with return code 0') == 3 and late.endswith('\n'), late
+
+
+# ---- a later atexit handler's commands show only while the main thread waits for them ( 1.83 )
+
+# A whole line the command's escaped child prints ( 60 bytes )
+_ESCAPED_LINE = b'0123456789' * 6
+
+# late() runs after multiCMD's exit hook, as _LATE's does. Each mode is a way 1.82 left a thread other than the main one
+# inside a write to stdout as the interpreter finalized, for a command the main thread asked for from late() ( the design
+# check's table ); a command asked for before the exit prints meanwhile, as in _LATE
+_LATE_SHAPES = r'''
+import atexit, sys, time
+mode = sys.argv[2]
+FLOOD = ['sh', '-c', 'i=0; while [ $i -lt 20000 ]; do echo late-$i; i=$((i+1)); done']
+# a command whose child, in a session of its own, so that the stop does not reach it, prints 400,000 whole lines ( SIGPIPE
+# as the default ends it quietly once nobody reads )
+ESCAPED = [sys.executable, '-c', 'import os, signal, sys, time\nif os.fork() == 0:\n\tos.setsid()\n'
+	'\tsignal.signal(signal.SIGPIPE, signal.SIG_DFL)\n\tos.execvp("sh", ["sh", "-c", "yes " + sys.argv[1] + " | head -n 400000"])\n'
+	'time.sleep(30)', sys.argv[-1]]
+def late():
+	if mode in ('nowait', 'nowait0'):
+		multiCMD.run_commands([FLOOD], quiet=False, wait_for_return=False)
+	elif mode == 'executor':
+		multiCMD.AsyncExecutor(max_threads=2, quiet=False).run_commands([FLOOD])
+	elif mode == 'ctrlc':
+		# waited for, until the test's SIGINT stops it while the escaped child still prints: the program leaves as soon as
+		# the call has raised
+		try:
+			multiCMD.run_command(ESCAPED, quiet=False)
+		except KeyboardInterrupt:
+			pass
+	if mode in ('nowait', 'executor'):
+		# the handler goes on with work of its own while their output is shown
+		time.sleep(0.03)
+atexit.register(late)
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+early = multiCMD.run_commands([['sh', '-c', 'while :; do echo early; sleep 0.002; done']], quiet=False,
+	wait_for_return=False, return_object=True)
+# the program exits once that command has printed ( 60 s: one that never prints does not leave it waiting for good )
+deadline = time.monotonic() + 60
+while not early[0].stdout and time.monotonic() < deadline:
+	time.sleep(0.01)
+'''
+
+
+@pytest.mark.parametrize('mode, slow, runs', [
+	# not waited for, the handler pausing 30 ms, stdout read slowly and as it comes
+	('nowait', True, 4),
+	('nowait', False, 16),
+	# not waited for, no pause
+	('nowait0', False, 24),
+	# an executor not waited for
+	('executor', True, 4),
+	# waited for, a Ctrl-C ends the call while the command's escaped child prints
+	pytest.param('ctrlc', True, 3, marks=pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN,
+		reason='SIGINT is ignored here')),
+])
+def test_commands_a_later_atexit_handler_asks_for_do_not_abort_the_exit(mode, slow, runs):
+	# 1.83 shows such a call's commands only while the main thread waits in it: one not waited for runs quiet, and a waited
+	# one shuts the display again as it ends. 1.82 aborted ( status 134, `_enter_buffered_busy` ) or left the last line open
+	# in these runs ( Python 3.6, 3.11 and 3.14 in Docker, 10 rounds of the runs below each ): 97 to 100% of the runs in the
+	# slow modes, 76 to 92% with nowait read as it comes, 22 to 35% with nowait0. Fewer at once fail less ( nowait read as it
+	# comes: 0 to 13% with 6 ): the runs, side by side, make a pass on 1.82 a chance below 1 in 400 for each mode
+	args = [mode] + ([_ESCAPED_LINE.decode()] if mode == 'ctrlc' else [])
+	results = _side_by_side(runs, _LATE_SHAPES, args, slow=slow, interrupt_at=_ESCAPED_LINE if mode == 'ctrlc' else None)
+	assert None not in results, results
+	for code, out, err in results:
+		assert code == 0 and 'Fatal Python error' not in err, (code, err, out[-300:])
+		# ( the line a Ctrl-C stopped is left open, as the tails above )
+		assert out.endswith(b'\n' + _ESCAPED_LINE if mode == 'ctrlc' else b'\n'), out[-300:]
+
+
+# A later handler's calls that no longer show their commands live: an executor waited for, and commands not waited for that the
+# handler joins itself. The main thread's report of the executor ( join() ) still shows
+_LATE_QUIET = r'''
+import atexit, sys
+def late():
+	executor = multiCMD.AsyncExecutor(max_threads=2, quiet=False)
+	executor.run_commands([['echo', 'late-x'], ['sh', '-c', 'echo late-y; exit 3']])
+	executor.wait()
+	multiCMD.run_commands([['echo', 'late-z']], quiet=False, wait_for_return=False)
+	multiCMD.join_threads()
+	executor.join()
+	print('done', flush=True)
+atexit.register(late)
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+'''
+
+
+def test_a_later_atexit_handlers_commands_it_does_not_wait_in_show_nothing_live():
+	# 1.82 showed both live ( and could abort the exit as they did: the test above ). They run as asked, and the report still
+	# shows, on the main thread
+	result = _run_program(_LATE_QUIET)
+	assert result is not None
+	code, out, err = result
+	out = out.decode(errors='replace')
+	assert code == 0, err
+	assert 'Running command' not in out and 'late-x' not in out and 'late-z' not in out, out
+	assert 'failed with return code: 3\nStdout:\nlate-y\n' in out and out.endswith('\ndone\n'), out
+
+
+# A command's closing line held, on the thread that runs the command, until the exit hook has run ( released by a handler
+# that runs after the hook ): the hook begins while the command's output is over and its closing lines are not yet written
+_WINDOW = r'''
+import atexit, sys, threading
+held, release = threading.Event(), threading.Event()
+atexit.register(release.set)
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+real_message = multiCMD._Display.message
+dashes = []
+def message(self, text, *args, **kwargs):
+	if text == '-' * 100 and threading.current_thread() is not threading.main_thread():
+		dashes.append(text)
+		# ( the header's line of dashes is the first, the closing one the second )
+		if len(dashes) == 2:
+			held.set()
+			release.wait(20)
+	return real_message(self, text, *args, **kwargs)
+multiCMD._Display.message = message
+threading.Thread(target=multiCMD.run_command, args=(['echo', 'hi'],), kwargs={'quiet': False}, daemon=True).start()
+held.wait(20)
+'''
+
+
+def test_an_exit_between_a_commands_output_and_its_closing_lines_ends_the_line():
+	# 1.81 and 1.82 left stdout without a final newline here in 40 of 40 runs: the command had left the registries the hook
+	# reads before its closing lines. 1.83 writes them before it leaves: the hook finds it, drops them and ends the line
+	result = _run_program(_WINDOW)
+	assert result is not None
+	code, out, err = result
+	assert code == 0, err
+	assert out.endswith(b'\nhi\n') and b'Process exited' not in out, out
