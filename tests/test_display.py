@@ -93,6 +93,27 @@ def test_a_shut_display_shows_nothing_more_of_a_command_asked_for_before_the_exi
 	assert out.getvalue() == '\nlate\nlate too\nabout no command\n\nmain'
 
 
+def test_the_reports_of_join_and_of_a_dry_run_meet_the_same_rule(out):
+	# join()'s report of a command and a dry run's line are about their commands as a command's own lines are: a thread other
+	# than the main one that reports once the exit hook has shut the display ( a daemon thread that was waiting for them )
+	# shows nothing of commands asked for before the exit, and the main thread's reports still show ( 1.81 showed both
+	# whatever the thread: the write the abort at exit needs )
+	executor = multiCMD.AsyncExecutor(max_threads=1, quiet=True)
+	executor.run_commands([[sys.executable, '-c', 'raise SystemExit(3)']])
+	executor.wait()
+	def report():
+		executor.join()
+		multiCMD.run_commands([['dry-run-line']], dry_run=True, quiet=False)
+	multiCMD._display.shut_at_exit(False)
+	thread = threading.Thread(target=report)
+	thread.start()
+	thread.join()
+	assert out.getvalue() == ''
+	report()
+	text = out.getvalue()
+	assert 'failed with return code: 3' in text and 'dry-run-line' in text, text
+
+
 def test_redraw_overwrites_the_last_cr_line(out):
 	display = multiCMD._Display()
 	display.lines(['10%'], ends_with_cr=True)

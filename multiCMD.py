@@ -1223,18 +1223,20 @@ class AsyncExecutor:
 		self._wait(timeout, threads)
 		if print_error:
 			for task in self.tasks:
-				# ( through the display: a stdout that fails loses the report, it does not raise out of join )
+				# ( through the display: a stdout that fails loses the report, it does not raise out of join; with the task, so
+				# that a thread other than the main one that reports after the exit hook has shut the display shows nothing of
+				# a command asked for before the exit, as the commands' own lines )
 				if not task._finalized:
 					# skipped only if it has no start time, which is set as the command starts ( just after its process is
 					# registered ) and, once set, cannot change back, where thread goes back to None once a command has
 					# finished and its thread is joined ( a stopped one that ended after the read above )
 					if task.stop and task.thread is None and task.start_time is None:
-						_display.message(f'Command: {task.command} skipped: stopped before it started')
+						_display.message(f'Command: {task.command} skipped: stopped before it started', task=task)
 					else:
-						_display.message(f'Command: {task.command} still running')
+						_display.message(f'Command: {task.command} still running', task=task)
 				elif task.returncode not in (0, None):
 					_display.message(f'Command: {task.command} failed with return code: {task.returncode}\n'
-						'Stdout:\n' + '\n  '.join(task.stdout) + '\nStderr:\n' + '\n  '.join(task.stderr))
+						'Stdout:\n' + '\n  '.join(task.stdout) + '\nStderr:\n' + '\n  '.join(task.stderr), task=task)
 		return self.tasks
 	
 	def get_results(self, with_stdErr=False):
@@ -3491,7 +3493,7 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 		# nothing runs: show each command once, quoted so it can be pasted into a shell
 		for task in tasks:
 			if not quiet and not task._unread:
-				_display.message(_dry_run_line(task))
+				_display.message(_dry_run_line(task), task=task)
 				if _display.closed:
 					# its lines are the call's output: nobody reads them, so it shows no more and raises below
 					task._unread.append(True)
