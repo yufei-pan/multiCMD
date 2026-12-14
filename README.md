@@ -466,11 +466,12 @@ waiting for descriptors, on one of multiCMD's threads fails (-1,
 "not started: the interpreter is exiting") instead of outliving the program. Output of the commands asked for before the
 exit shows while the exit hook stops them, and once the hook has run nothing more of it shows, what a finished command
 left running included; when the hook cut such a command short (one starting, running or still being read), it ends the
-last line with a newline (when the program wrote a line of its own after that command's, an empty line follows:
-[limitations](docs/limitations.md#an-empty-line-after-the-programs-own-last-line-when-the-exit-cut-a-command-short)). A command the exit cut or killed prints no failure line, no closing line of dashes and no
+last line with a newline (when the program wrote a line of its own after that command's, an empty line follows). A
+command the exit cut or killed prints no failure line, no closing line of dashes and no
 `Process exited` line; tasks record it all. A call made on the main thread from an `atexit` handler after the hook runs
-as usual, and shows its commands while it waits for them; one it does not wait for (`wait_for_return=False`, an
-`AsyncExecutor`) runs quiet, and `join()`'s report still shows. A program that handles SIGTERM itself, or runs
+as usual, and shows its commands while it waits for them; one it does not wait for (`wait_for_return=False`) runs
+quiet, and so do an `AsyncExecutor`'s commands, waited for or not (its dry runs too). `join()`'s report and the lines of
+`run_commands(dry_run=True)` still show. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
 stderr, unless quiet. A child made by `os.fork()` stops none of its parent's commands, at its exit or with `kill_all()`;
@@ -600,8 +601,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   `_enter_buffered_busy`; 1.81 the same), and so could one whose handler's waited call a Ctrl-C cut short while a child
   that escaped the stop still printed.
 - Changed: at exit, commands such a handler starts without waiting (`wait_for_return=False`), or through an
-  `AsyncExecutor` (waited for or not), show nothing live; they run and record as before, and `join()`'s report still
-  shows. A call it waits for still shows its commands.
+  `AsyncExecutor` (waited for or not, its dry runs too), show nothing live; they run and record as before, and `join()`'s
+  report and the lines of `run_commands(dry_run=True)` still show. A call it waits for still shows its commands.
 - Fix: an exit that began between the end of a shown command's output and its closing line could leave stdout without
   a final newline (1.81 the same); the exit now ends that line.
 

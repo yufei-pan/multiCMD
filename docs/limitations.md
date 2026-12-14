@@ -535,19 +535,3 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a site reports it on a Python before 3.11.
 - Approved: chief's decision, 2026-12-14 (C728), not the user's words: option (A), a known limitation with one README
   line for Python before 3.11.
-
-### An empty line after the program's own last line, when the exit cut a command short
-- Kind: deferred (an open finding: the question in docs/progress.md, asked after 1.83's design check, decides what
-  becomes of it; a known limitation is the recommendation)
-- What the operator sees: cosmetic. When the exit cuts a shown command short (kills it, or finds it still being read
-  because what it left running keeps its output open) and the program wrote a line of its own after that command's last
-  shown line, the program's text lands on that line and the exit adds an empty line after it (`firstlast`, then an empty
-  line). 1.81 did the same whenever it killed a running command (10 of 10 in 1.83's design check); 1.82 added the command
-  still being read, where 1.81 left stdout without a final newline when the program wrote nothing of its own.
-- Why: the display writes each line newline first, so it counts the last shown line of a command as open, and it cannot
-  see the program's own writes, or stderr: a pipe or a terminal has no position to read, and nothing runs after the last
-  `atexit` handler. Only a display that writes each line with its newline loses the open line, which changes every byte
-  shown and the Ctrl-C tails.
-- Revisit when: the user answers the question, an operator reports it, or the line format changes for another reason.
-- Noted: 2026-12-14 (deferred to 1.83 from 1.82's final review; 1.83's design check found that the design cannot lose
-  this state without a new line format).
