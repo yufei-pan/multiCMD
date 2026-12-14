@@ -113,6 +113,25 @@ def test_the_exit_ends_the_line_of_a_command_it_kills_that_no_call_holds():
 	assert pid_gone(proc.stderr.split()[0])
 
 
+# The same, with a Ctrl-C landing in the hook's kill ( a second one, as the command is waited for ): the hook's own step is
+# interrupted before it has stopped anything
+_INTERRUPTED = _REGISTERED + r'''
+def interrupted():
+	raise KeyboardInterrupt
+multiCMD._kill_registered = interrupted
+'''
+
+
+def test_an_interrupt_in_the_exit_hook_still_kills_the_command_and_ends_the_line():
+	# the hook sends SIGKILL at once to what is still registered, ends the line ( the command it could not stop is cut short as
+	# one it killed is ), and lets the interrupt out: the interpreter reports it on stderr, and the program leaves
+	proc = subprocess.run([sys.executable, '-c', _INTERRUPTED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+	assert proc.stdout == '\nhello\n', proc.stderr
+	assert 'KeyboardInterrupt' in proc.stderr, proc.stderr
+	assert pid_gone(proc.stderr.split()[0])
+
+
 # ---- a Ctrl-C
 
 _LIB = r'''
