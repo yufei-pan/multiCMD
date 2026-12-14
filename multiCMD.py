@@ -216,7 +216,8 @@ class Task:
 		# the descriptors the command inherits, at the same numbers ( see _check_pass_fds ): a sorted tuple of ints
 		self._pass_fds = ()
 		# whether the main thread asked for it once the exit hook had begun ( an atexit handler's call: see _cut_by_exit ): cleared
-		# where a call it waited in ends ( _end_call_at_exit ), and set for good for a call it did not wait in, which runs quiet
+		# where a call it waited in ends ( _end_call_at_exit ), and set for good for a call it did not wait in ( not waited for, an
+		# executor's, a dry run ): no thread of those writes, they run quiet or the main thread writes their lines
 		self._at_exit = False
 		# not empty once a shown command of its call went on printing after stdout's reader quit ( _read_stream ): its waits and
 		# starts ask it as they ask stop, so the call stops as one ( _build_tasks gives the tasks of a call one list )
@@ -603,7 +604,7 @@ class _Display:
 		Whether a write for task's command is dropped ( internal; asked with the lock held ): the exit hook has shut the display,
 		the write is on a thread that is not the main one, and it is not for a command of a call the main thread is still
 		waiting in ( task._at_exit, cleared when that call ends ): one asked for before the exit ( as _cut_by_exit ), or a write
-		about no command ( task None ). A call the main thread did not wait in keeps task._at_exit set, and runs quiet
+		about no command ( task None ). A call the main thread did not wait in keeps task._at_exit set: none of its threads writes
 		'''
 		return self.shut and not (task is not None and task._at_exit) and _thread.get_ident() != threading.main_thread().ident
 
