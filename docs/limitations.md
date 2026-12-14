@@ -536,34 +536,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-12-14 (C728), not the user's words: option (A), a known limitation with one README
   line for Python before 3.11.
 
-### A later `atexit` handler's commands can abort the exit
-- Kind: deferred (1.83)
-- What the operator sees: a program with an `atexit` handler registered before `import multiCMD` (so that it runs after
-  multiCMD's exit hook) that runs commands without waiting for them (`wait_for_return=False`) and then pauses while their
-  output is still being shown can abort at its very end: exit status 134, `Fatal Python error: _enter_buffered_busy:
-  could not acquire lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon
-  threads`. 1.81 does the same. Seen with a handler whose command printed about 130 KB and which paused 30 ms, stdout read
-  slowly: 3 of 3 runs on Python 3.11 with 1.82 and with 1.81, 2 of 2 with 1.82 on 3.6 and on 3.14. A handler that does not
-  pause loses such output at the exit, as in 1.81. The abort of commands asked for before the exit is fixed in 1.82.
-- Why: the exit hook shuts the display for the commands asked for before the exit, so their threads are not inside a write
-  as the interpreter finalizes. The commands that the main thread asks for from a later handler show by design (it waits
-  for them, unless it did not ask to), and the threads that show a command it did not wait for can be inside a write as the
-  interpreter finalizes.
-- Plan (1.83): its own design check first: whether the exit can wait for those threads, or drop what they show, without
-  holding up the program or the output of a handler that waits.
-- Revisit when: 1.83.
-- Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review, with the output-end corner below).
-
-### The exit's last output line in two corners
-- Kind: deferred (1.83)
-- What the operator sees: both are cosmetic. (a) A command whose output was read but whose closing line was not yet written
-  as the exit began gets no closing line, and when the exit cuts no other command short stdout ends without a newline
-  (1.81 the same). (b) When the exit begins while a command that has ended is still being read (what it left running keeps
-  its output open) and the program wrote its own last line after that command's last shown line, the exit adds an empty
-  line after the program's line (1.81 added none there).
-- Why: (a) between the end of a command's output and its closing line the command is in none of the registries the exit
-  looks at, so the exit does not end its open line for it, and the closing line is dropped. (b) the display writes each line
-  newline first, so it counts the last shown line of a command as open, and it does not see the program's own writes.
-- Plan (1.83): the same design check as the entry above, since both are about what the exit shows last.
-- Revisit when: 1.83.
-- Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review).
+### An empty line after the program's own last line, when the exit cut a command short
+- Kind: deferred (an open finding: the question in docs/progress.md, asked after 1.83's design check, decides what
+  becomes of it; a known limitation is the recommendation)
+- What the operator sees: cosmetic. When the exit cuts a shown command short (kills it, or finds it still being read
+  because what it left running keeps its output open) and the program wrote a line of its own after that command's last
+  shown line, the program's text lands on that line and the exit adds an empty line after it (`firstlast`, then an empty
+  line). 1.81 did the same whenever it killed a running command (10 of 10 in 1.83's design check); 1.82 added the command
+  still being read, where 1.81 left stdout without a final newline when the program wrote nothing of its own.
+- Why: the display writes each line newline first, so it counts the last shown line of a command as open, and it cannot
+  see the program's own writes, or stderr: a pipe or a terminal has no position to read, and nothing runs after the last
+  `atexit` handler. Only a display that writes each line with its newline loses the open line, which changes every byte
+  shown and the Ctrl-C tails.
+- Revisit when: the user answers the question, an operator reports it, or the line format changes for another reason.
+- Noted: 2026-12-14 (deferred to 1.83 from 1.82's final review; 1.83's design check found that the design cannot lose
+  this state without a new line format).

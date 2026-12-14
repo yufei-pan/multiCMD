@@ -466,11 +466,11 @@ waiting for descriptors, on one of multiCMD's threads fails (-1,
 "not started: the interpreter is exiting") instead of outliving the program. Output of the commands asked for before the
 exit shows while the exit hook stops them, and once the hook has run nothing more of it shows, what a finished command
 left running included; when the hook cut such a command short (one starting, running or still being read), it ends the
-last line with a newline (two cosmetic corners of that last line:
-[limitations](docs/limitations.md#the-exits-last-output-line-in-two-corners)). A command the exit cut or killed prints no failure line, no closing line of dashes and no
-`Process exited` line; tasks record it all. One run from an `atexit` handler after the hook, on the main thread, runs and
-shows as usual, and one of those not waited for can still abort the exit while its output is shown
-([limitations](docs/limitations.md#a-later-atexit-handlers-commands-can-abort-the-exit)). A program that handles SIGTERM itself, or runs
+last line with a newline (when the program wrote a line of its own after that command's, an empty line follows:
+[limitations](docs/limitations.md#an-empty-line-after-the-programs-own-last-line-when-the-exit-cut-a-command-short)). A command the exit cut or killed prints no failure line, no closing line of dashes and no
+`Process exited` line; tasks record it all. A call made on the main thread from an `atexit` handler after the hook runs
+as usual, and shows its commands while it waits for them; one it does not wait for (`wait_for_return=False`, an
+`AsyncExecutor`) runs quiet, and `join()`'s report still shows. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
 stderr, unless quiet. A child made by `os.fork()` stops none of its parent's commands, at its exit or with `kill_all()`;
@@ -592,6 +592,19 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
+## Upgrading to 1.83 from 1.82
+
+- Nothing needs doing.
+- Fix: a program whose own `atexit` handler, running after multiCMD's (registered before it was imported), started
+  commands without waiting for them could abort at its very end while their output was shown (exit status 134,
+  `_enter_buffered_busy`; 1.81 the same), and so could one whose handler's waited call a Ctrl-C cut short while a child
+  that escaped the stop still printed.
+- Changed: at exit, commands such a handler starts without waiting (`wait_for_return=False`), or through an
+  `AsyncExecutor` (waited for or not), show nothing live; they run and record as before, and `join()`'s report still
+  shows. A call it waits for still shows its commands.
+- Fix: an exit that began between the end of a shown command's output and its closing line could leave stdout without
+  a final newline (1.81 the same); the exit now ends that line.
+
 ## Upgrading to 1.82 from 1.81
 
 - Nothing needs doing.
@@ -601,7 +614,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   showed what their threads wrote until the interpreter froze them), what a finished command left running included, and
   when the exit cut one of them short its last line is ended with a newline. Commands that an `atexit` handler running
   after multiCMD's asks for are not covered: they show, and one not waited for can still abort the exit, as in 1.81
-  ([limitations](docs/limitations.md#a-later-atexit-handlers-commands-can-abort-the-exit)).
+  (fixed in 1.83, see above).
 - Changed: a program's own `atexit` handlers that run after multiCMD's (registered before it was imported) no longer see
   that earlier output among their own; commands they run show as before.
 - Changed: the exit also ends the last line of a command still being read as it began (one whose background child
