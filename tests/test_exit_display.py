@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from conftest import MULTICMD_PY, PACKAGE_ROOT
+from conftest import MULTICMD_PY, PACKAGE_ROOT, pid_gone
 
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='POSIX shells, pipes and signals')
 
@@ -90,6 +90,27 @@ def test_an_exit_while_a_slow_stdout_is_written_to_neither_aborts_nor_leaves_the
 		run.join()
 	assert len(results) == 3
 	assert [(code, last) for code, last, _ in results] == [(0, b'\n')] * 3, results
+
+
+# A command still registered as the exit hook begins, outside any call ( as a second Ctrl-C leaves one: its call has
+# returned ), under a line its output left open: the hook kills it and ends the line, as 1.81 did for what it killed
+_REGISTERED = r'''
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+multiCMD._display.lines(['hello'])
+proc, pgid = multiCMD._spawn(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
+multiCMD._register(proc, pgid)
+print(proc.pid, file=sys.stderr, flush=True)
+'''
+
+
+def test_the_exit_ends_the_line_of_a_command_it_kills_that_no_call_holds():
+	proc = subprocess.run([sys.executable, '-c', _REGISTERED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout == '\nhello\n'
+	assert pid_gone(proc.stderr.split()[0])
 
 
 # ---- a Ctrl-C
