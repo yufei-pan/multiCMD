@@ -312,9 +312,9 @@ class AsyncExecutor:
 		if print_error:
 			for task in self.tasks:
 				if not task._finalized:
-					if task.stop and task.thread is None and task.start_time is None:_display.message(f"Command: {task.command} skipped: stopped before it started")
-					else:_display.message(f"Command: {task.command} still running")
-				elif task.returncode not in(0,None):_display.message(f"Command: {task.command} failed with return code: {task.returncode}\nStdout:\n"+'\n  '.join(task.stdout)+'\nStderr:\n'+'\n  '.join(task.stderr))
+					if task.stop and task.thread is None and task.start_time is None:_display.message(f"Command: {task.command} skipped: stopped before it started",task=task)
+					else:_display.message(f"Command: {task.command} still running",task=task)
+				elif task.returncode not in(0,None):_display.message(f"Command: {task.command} failed with return code: {task.returncode}\nStdout:\n"+'\n  '.join(task.stdout)+'\nStderr:\n'+'\n  '.join(task.stderr),task=task)
 		return self.tasks
 	def get_results(self,with_stdErr=False):
 		if with_stdErr:return[task.stdout+task.stderr for task in self.tasks]
@@ -1004,7 +1004,7 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 	if dry_run:
 		for task in tasks:
 			if not quiet and not task._unread:
-				_display.message(_dry_run_line(task))
+				_display.message(_dry_run_line(task),task=task)
 				if _display.closed:task._unread.append(True)
 			task._env=task._extra_env=None
 	elif not wait_for_return:
