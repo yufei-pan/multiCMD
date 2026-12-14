@@ -536,34 +536,28 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-12-14 (C728), not the user's words: option (A), a known limitation with one README
   line for Python before 3.11.
 
-### A later `atexit` handler's commands can abort the exit
-- Kind: deferred (1.83)
-- What the operator sees: a program with an `atexit` handler registered before `import multiCMD` (so that it runs after
-  multiCMD's exit hook) that runs commands without waiting for them (`wait_for_return=False`) and then pauses while their
-  output is still being shown can abort at its very end: exit status 134, `Fatal Python error: _enter_buffered_busy:
-  could not acquire lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon
-  threads`. 1.81 does the same. Seen with a handler whose command printed about 130 KB and which paused 30 ms, stdout read
-  slowly: 3 of 3 runs on Python 3.11 with 1.82 and with 1.81, 2 of 2 with 1.82 on 3.6 and on 3.14. A handler that does not
-  pause loses such output at the exit, as in 1.81. The abort of commands asked for before the exit is fixed in 1.82.
-- Why: the exit hook shuts the display for the commands asked for before the exit, so their threads are not inside a write
-  as the interpreter finalizes. The commands that the main thread asks for from a later handler show by design (it waits
-  for them, unless it did not ask to), and the threads that show a command it did not wait for can be inside a write as the
-  interpreter finalizes.
-- Plan (1.83): its own design check first: whether the exit can wait for those threads, or drop what they show, without
-  holding up the program or the output of a handler that waits.
-- Revisit when: 1.83.
-- Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review, with the output-end corner below).
+### An empty line after the program's own last line, when the exit cut a command short
+- Kind: known limitation
+- What the operator sees: when the exit cuts a shown command short (one starting, running or still being read as the
+  hook began) and the program wrote its own last line after that command's line, the program's text lands on the
+  command's open line (`firstlast`) and the exit adds one empty line after it. 1.81 did the same whenever it killed a
+  running command; 1.82 and 1.83 also do it for a command still being read, where 1.81 left stdout without a final
+  newline when the program wrote nothing (a `while read` loop drops such a last line).
+- Why: the display writes each line newline first and cannot see what the program itself writes; only writing each line
+  with its newline removes the open line, which changes every byte shown and the output after a Ctrl-C.
+- Revisit when: an operator reports it, or the line format changes for another reason.
+- Approved: chief's decision, 2026-12-14 (C735), not the user's words: option (A), a known limitation with one README
+  line.
 
-### The exit's last output line in two corners
-- Kind: deferred (1.83)
-- What the operator sees: both are cosmetic. (a) A command whose output was read but whose closing line was not yet written
-  as the exit began gets no closing line, and when the exit cuts no other command short stdout ends without a newline
-  (1.81 the same). (b) When the exit begins while a command that has ended is still being read (what it left running keeps
-  its output open) and the program wrote its own last line after that command's last shown line, the exit adds an empty
-  line after the program's line (1.81 added none there).
-- Why: (a) between the end of a command's output and its closing line the command is in none of the registries the exit
-  looks at, so the exit does not end its open line for it, and the closing line is dropped. (b) the display writes each line
-  newline first, so it counts the last shown line of a command as open, and it does not see the program's own writes.
-- Plan (1.83): the same design check as the entry above, since both are about what the exit shows last.
-- Revisit when: 1.83.
-- Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review).
+### On macOS before Python 3.10, a later atexit handler's command not waited for can end the program with SIGSEGV
+- Kind: known limitation
+- What the operator sees: on a Mac's Python 3.9.6 (the system's own `python3`), a program with an `atexit` handler
+  registered before `import multiCMD` that starts a command with `wait_for_return=False` and returns at once dies of
+  SIGSEGV in about 8 of 100 exits (1.83 8 of 96; 1.82 7 of 96, and 8 other aborts). Not seen on that Mac's Python 3.11,
+  on Linux with Python 3.6 to 3.14, or when the command is started outside an `atexit` handler. The crash is
+  in a thread with no Python state while the interpreter finalizes; 3.10 was not measured.
+- Why: the crash is inside that Python's own finalization, which multiCMD cannot reach after its hook; Python 3.11 and
+  later do not show it.
+- Revisit when: a site reports it, or it shows on Python 3.10 or later.
+- Approved: chief's decision, 2026-12-14 (C734), not the user's words: option (A), a known limitation for Python
+  before 3.10 on macOS with one README line.

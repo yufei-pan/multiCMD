@@ -7,7 +7,7 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	except Exception:
 		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
 		except(AttributeError,OSError,ValueError):pass
-version='1.82'
+version='1.83'
 __version__=version
 COMMIT_DATE='2026-12-14'
 __running_threads={}
@@ -144,7 +144,7 @@ def _check_started(threads):
 		if not isinstance(thread,_Thread)and thread.ident is None:raise RuntimeError('cannot join thread before it is started')
 class _Display:
 	def __init__(self):self.lock=threading.Lock();self.redrawable=False;self.at_line_start=True;self.cli=False;self.closed=False;self.lost=False;self.watch=None;self.shut=False
-	def _cut(self,task):return self.shut and task is not None and not task._at_exit and _thread.get_ident()!=threading.main_thread().ident
+	def _cut(self,task):return self.shut and not(task is not None and task._at_exit)and _thread.get_ident()!=threading.main_thread().ident
 	def _write(self,text):
 		stdout=sys.stdout
 		if self.closed or self.lost or stdout is None:return
@@ -267,7 +267,7 @@ class AsyncExecutor:
 		if env is...:env=self.env
 		if extra_env is...:extra_env=self.extra_env
 		if pass_fds is...:pass_fds=self.pass_fds
-		limit=_limit(max_threads)if own_limit or not sem else 0;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run);slots=threading.Semaphore(limit)if 0<limit<len(taskObjects)else None;concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap();call=_Call(sem or None,slots,self._wake,timeout,quiet,dry_run,use_pty);dispatcher=None
+		limit=_limit(max_threads)if own_limit or not sem else 0;taskObjects=_build_tasks(commands,parse=parse,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run);slots=threading.Semaphore(limit)if 0<limit<len(taskObjects)else None;concurrent=max_threads!=1;use_color=_resolve_color(color,concurrent);use_pty=_resolve_pty(pty);self._reap();quiet=quiet or bool(taskObjects and taskObjects[0]._at_exit);call=_Call(sem or None,slots,self._wake,timeout,quiet,dry_run,use_pty);dispatcher=None
 		try:
 			with self._lock:
 				first=len(self.tasks)+1;call.entries.extend((task,_decor(first+i,0,prefix and concurrent,use_color))for(i,task)in enumerate(taskObjects));self.tasks.extend(taskObjects)
@@ -691,6 +691,8 @@ def _await_descriptors_steps(task,quiet):
 			if not _executing:return False
 		_starting.pop(task,None);_say_wait(quiet);time.sleep(_watch_step(time.monotonic()-began,backoff))
 		if backoff<_WATCH_BACKOFF_END:backoff*=2
+def _closing_lines(task,quiet,decor):
+	if not quiet and not _cut_by_exit(task):_display.message('-'*100+f"\nProcess exited with return code {task.returncode}",decor,task)
 def _start(task,timeout,quiet,decor,use_pty):
 	wait=_fd_gate.locked();last=False
 	while True:
@@ -702,7 +704,7 @@ def _start(task,timeout,quiet,decor,use_pty):
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
 			if free is None:return False
 			last=not free
-		try:_executing[task]=None;_execute(task,timeout,quiet,decor,use_pty);return True
+		try:_executing[task]=None;_execute(task,timeout,quiet,decor,use_pty);_closing_lines(task,quiet,decor);return True
 		except OSError as e:
 			if last or e.errno!=errno.EMFILE or task.start_time is not None or not _STARTS_MAY_WAIT:raise
 			wait=True
@@ -855,7 +857,7 @@ def _execute(task,timeout,quiet,decor,use_pty=False):
 def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=False,decor=('','',''),use_pty=False):
 	with sem:
 		if _stops(task):task._env=task._extra_env=None;return task.stdout+task.stderr if with_stdErr else task.stdout
-		skipped=False
+		skipped=False;failed=False
 		try:
 			_starting[task]=None
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
@@ -867,7 +869,7 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 			if not _start(task,timeout,quiet,decor,use_pty):skipped=True;return task.stdout+task.stderr if with_stdErr else task.stdout
 		except Exception as e:
 			if task._finalized:raise
-			hidden=quiet or _cut_by_exit(task)
+			failed=True;hidden=quiet or _cut_by_exit(task)
 			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,hidden)
 			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,hidden)
 			else:_fail_task(task,str(e),e,hidden)
@@ -875,7 +877,7 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 			_starting.pop(task,None)
 			if not skipped:task._finalized=True
 			task._env=task._extra_env=None
-		if not quiet and not _cut_by_exit(task):_display.message('-'*100,decor,task);_display.message(f"Process exited with return code {task.returncode}",decor,task)
+		if failed:_closing_lines(task,quiet,decor)
 		if with_stdErr:return task.stdout+task.stderr
 		else:return task.stdout
 def _write_error(text,end='\n'):
@@ -995,6 +997,10 @@ def _start_and_join(workers,tasks,quiet):
 	if error is not None and not quiet:_write_error(f"multiCMD: started {len(running)} of {len(workers)} threads: {error}")
 	for thread in running:
 		while not _join(thread,.1):_reader_quit()
+def _run_waited(tasks,decors,sem,timeout,quiet,max_threads,use_pty):
+	if max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty);return
+	for(task,decor)in zip(tasks,decors):__run_command(task,sem,timeout,quiet,False,decor=decor,use_pty=use_pty)
+def _end_call_at_exit(tasks):list(map(setattr,tasks,itertools.repeat('_at_exit'),itertools.repeat(False)));_display.shut_at_exit(False)
 def run_command(command,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):return run_commands(commands=[command],timeout=timeout,max_threads=max_threads,quiet=quiet,dry_run=dry_run,with_stdErr=with_stdErr,return_code_only=return_code_only,return_object=return_object,parse=False,wait_for_return=wait_for_return,sem=sem,use_sudo=use_sudo,raise_error=raise_error,prefix=prefix,color=color,pty=pty,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds)[0]
 def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,parse=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):
 	max_threads=_limit(max_threads);tasks=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
@@ -1008,7 +1014,7 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 				if _display.closed:task._unread.append(True)
 			task._env=task._extra_env=None
 	elif not wait_for_return:
-		_reap_done(__running_threads);threads=[_Thread(__run_command,(task,sem,timeout,quiet,False,False,decor,use_pty),task)for(task,decor)in zip(tasks,decors)]
+		_reap_done(__running_threads);threads=[_Thread(__run_command,(task,sem,timeout,quiet or task._at_exit,False,False,decor,use_pty),task)for(task,decor)in zip(tasks,decors)]
 		try:
 			for thread in threads:thread.task.thread=thread
 			__running_threads.update(dict.fromkeys(threads))
@@ -1022,9 +1028,10 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 			for thread in threads:
 				if not thread._started.is_set():__running_threads.pop(thread,None);thread.task._env=thread.task._extra_env=None
 			_join_all(threads,5);raise
-	elif max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty)
 	else:
-		for(task,decor)in zip(tasks,decors):__run_command(task,sem,timeout,quiet,False,decor=decor,use_pty=use_pty)
+		try:_run_waited(tasks,decors,sem,timeout,quiet,max_threads,use_pty)
+		finally:
+			if tasks and tasks[0]._at_exit:_end_call_at_exit(tasks)
 	if wait_for_return and(tasks and tasks[0]._unread or _reader_quit()):raise BrokenPipeError(errno.EPIPE,'the reader of stdout quit')
 	if raise_error:
 		failed=[task for task in tasks if task.returncode not in(0,None)]

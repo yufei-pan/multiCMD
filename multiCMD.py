@@ -49,7 +49,7 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.82'
+version = '1.83'
 __version__ = version
 COMMIT_DATE = '2026-12-14'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
@@ -215,7 +215,9 @@ class Task:
 		self._extra_env = None
 		# the descriptors the command inherits, at the same numbers ( see _check_pass_fds ): a sorted tuple of ints
 		self._pass_fds = ()
-		# whether the main thread asked for it once the exit hook had begun ( an atexit handler's call: see _cut_by_exit )
+		# whether the main thread asked for it once the exit hook had begun ( an atexit handler's call: see _cut_by_exit ): cleared
+		# where a call it waited in ends ( _end_call_at_exit ), and set for good for a call it did not wait in ( not waited for, an
+		# executor's, a dry run ): no thread of those writes, they run quiet or the main thread writes their lines
 		self._at_exit = False
 		# not empty once a shown command of its call went on printing after stdout's reader quit ( _read_stream ): its waits and
 		# starts ask it as they ask stop, so the call stops as one ( _build_tasks gives the tasks of a call one list )
@@ -576,9 +578,10 @@ class _Display:
 	way the failed write's bytes stay in sys.stdout's buffer, which Python's flush at exit finds again: mcmd ends by SIGPIPE or
 	points the descriptor at os.devnull ( main ), a library does not redirect its caller's. A stdout that is None drops the
 	output silently.
-	At exit the hook shuts it ( shut_at_exit ): a thread other than the main one shows nothing more of the commands asked for
-	before the exit. What the main thread writes, the commands an atexit handler after the hook asks for, and lines about no
-	command ( task None ) still show.
+	At exit the hook shuts it ( shut_at_exit ): from then on a thread other than the main one shows a command only for a call
+	the main thread made since ( an atexit handler's after the hook: Task._at_exit, cleared when a call it waits in ends );
+	such a call it does not wait in runs quiet ( see run_commands ).
+	What the main thread writes still shows.
 	@attributes:
 		cli: Whether this is mcmd's run ( set by main() for its run ): its rule is _reader_quit's, and it names itself on stderr
 		closed: Whether stdout's reader quit, as a write or the watch found it; writes dropped
@@ -600,10 +603,11 @@ class _Display:
 	def _cut(self, task):
 		'''
 		Whether a write for task's command is dropped ( internal; asked with the lock held ): the exit hook has shut the display,
-		the command was asked for before the exit, and the write is on a thread that is not the main one ( as _cut_by_exit ).
-		None for task: a write about no command, which is shown
+		the write is on a thread that is not the main one, and it is not for a command of a call the main thread is still
+		waiting in ( task._at_exit, cleared when that call ends ): one asked for before the exit ( as _cut_by_exit ), or a write
+		about no command ( task None ). A call the main thread did not wait in keeps task._at_exit set: none of its threads writes
 		'''
-		return self.shut and task is not None and not task._at_exit and _thread.get_ident() != threading.main_thread().ident
+		return self.shut and not (task is not None and task._at_exit) and _thread.get_ident() != threading.main_thread().ident
 
 	def _write(self, text):
 		'''
@@ -658,8 +662,9 @@ class _Display:
 			replace_first: Whether the first line replaces this command's previous '\r' line
 			ends_with_cr: Whether the last line ended with '\r', so the next line may replace it
 			task: The Task the lines are of ( None: none ): not shown once the exit hook has shut the display ( _cut: on a thread
-				other than the main one, for a command asked for before the exit; the main thread's lines and a later atexit
-				handler's commands still show )
+				other than the main one, unless for a command of a call the main thread made since ( task._at_exit;
+				one it does not wait in runs quiet ); the main thread's
+				lines still show )
 		'''
 		prefix, start, end = decor
 		with self.lock:
@@ -682,8 +687,9 @@ class _Display:
 			text: The text
 			decor: ( prefix, color start, color end ) for this command
 			task: The Task the line is about ( None: none ): not shown once the exit hook has shut the display ( _cut: on a thread
-				other than the main one, for a command asked for before the exit; the main thread's lines and a later atexit
-				handler's commands still show )
+				other than the main one, unless for a command of a call the main thread made since ( task._at_exit;
+				one it does not wait in runs quiet ); the main thread's
+				lines still show )
 		'''
 		prefix, start, end = decor
 		with self.lock:
@@ -706,7 +712,8 @@ class _Display:
 		'''
 		The exit hook's last step ( internal ): show nothing more of a command asked for before the exit ( _cut ), and, when
 		the exit cut such a command short or an interrupt landed in the hook ( end_line ), end the last line if it is still
-		open, so the output ends with a newline.
+		open, so the output ends with a newline. Also the end of a call the main thread waited in once the exit had begun
+		( _end_call_at_exit ), with end_line False.
 		Shut first: every thread that takes the lock from here on for such a command drops its write, so the lock comes as
 		soon as the one write under way has left stdout. With the lock taken no thread of those commands is inside a write to
 		stdout, and none enters one afterwards: none is there when the interpreter finalizes ( it would be frozen holding the
@@ -1059,6 +1066,12 @@ class AsyncExecutor:
 		use_color = _resolve_color(color, concurrent)
 		use_pty = _resolve_pty(pty)
 		self._reap()
+		# the commands the main thread gives the executor once the exit has begun ( from an atexit handler after the hook ) run
+		# quiet, a dry run's too, and also when it goes on to wait for them ( wait() ): nothing ends the writes of the executor's
+		# threads where its wait ends, as it does a waited run_commands()'s ( _end_call_at_exit ), and a thread that writes a dry
+		# run's line can be inside the write as the interpreter finalizes ( 1.82 aborted so ). run_commands( dry_run=True )
+		# writes its lines on the main thread: they show. The main thread still writes join()'s report of the executor's commands
+		quiet = quiet or bool(taskObjects and taskObjects[0]._at_exit)
 		call = _Call(sem or None, slots, self._wake, timeout, quiet, dry_run, use_pty)
 		dispatcher = None
 		try:
@@ -2072,7 +2085,8 @@ def _cut_by_exit(task):
 	call that has not returned ( a Ctrl-C ends that wait ). The main thread is the one exiting: a command it runs from an atexit handler, a weakref.finalize
 	callback or a __del__ that runs after the hook ( registered before multiCMD was imported ) runs as it always has,
 	and so do the commands of a call it makes then, whichever thread starts them ( it is waiting for them, unless it
-	did not ask to: what it leaves running then is not stopped at exit, as before 1.55 ).
+	did not ask to: what it leaves running then is not stopped at exit, as before 1.55, and shows nothing, see
+	_Display.shut_at_exit ).
 	'''
 	return _exiting and not task._at_exit and threading.current_thread() is not threading.main_thread()
 
@@ -2125,7 +2139,7 @@ def _kill_registered():
 	'''The exit hook's work, with no stop handler of its own ( internal, see _kill_running_at_exit )'''
 	# whether the exit cuts a command short: one starting, running or still being read as it begins ( _live_procs: one left
 	# registered after a second Ctrl-C, which is in neither of the others and is killed below, as 1.81 ended the line for ).
-	# The closing lines of such a command are not written ( see __run_command ), so its last output line would stay open: if
+	# The closing lines of such a command are not written ( see _closing_lines ), so its last output line would stay open: if
 	# the exit cuts one, it ends that line. Where it cuts none, an open line stays as it is: a command a Ctrl-C stopped earlier
 	# left it open, and its caller writes on
 	cut = bool(_executing or _starting or _live_procs)
@@ -2323,8 +2337,9 @@ def _watch_steps(task, proc, timeout, wake):
 			woke, backoff = time.monotonic(), _WATCH_BACKOFF
 	return None
 
-# the commands inside _execute ( see _start ), from just before their start to the end of their output: Task -> None. They
-# hold descriptors, or are about to, and give them back; a start that waits for descriptors is not among them
+# the commands inside _execute ( see _start ), from just before their start to the end of their output and their closing
+# lines: Task -> None. They hold descriptors, or are about to, and give them back; a start that waits for descriptors is not
+# among them
 _executing = {}
 # held by the start, on a thread other than the main one, that looks for free descriptors ( _await_descriptors ): the other
 # such starts that met the open-file limit, and the ones that come while it is held, queue behind it. The main thread never
@@ -2442,6 +2457,15 @@ def _await_descriptors_steps(task, quiet):
 		if backoff < _WATCH_BACKOFF_END:
 			backoff *= 2
 
+def _closing_lines(task, quiet, decor):
+	'''
+	A shown command's closing line of dashes and its 'Process exited' line ( internal ): none for a command that ends once the
+	exit has begun, asked for before it ( _cut_by_exit, see __run_command ). One write, so that an exit that shuts the display
+	( _Display.shut_at_exit ) cannot come between them and leave the dashes without the line that tells how the command ended
+	'''
+	if not quiet and not _cut_by_exit(task):
+		_display.message('-' * 100 + f'\nProcess exited with return code {task.returncode}', decor, task)
+
 def _start(task, timeout, quiet, decor, use_pty):
 	'''
 	_execute, for a start that may meet the open-file limit ( internal ): a start that fails with EMFILE before its command
@@ -2451,7 +2475,7 @@ def _start(task, timeout, quiet, decor, use_pty):
 	( _descriptors_free ) that meets it while the start waits takes it for no room, and the start waits on, as for the
 	process's limit. The first start of the process to wait says so on stderr, unless its call is quiet. Where libgcc_s.so.1
 	is needed ahead and could not be loaded ( _STARTS_MAY_WAIT, see the top ) no start waits: one that meets the open-file
-	limit fails at once, as in 1.80.
+	limit fails at once, as in 1.80. A command that ran gets its closing lines here, before it leaves _executing.
 	@returns:
 		bool: False when the task was stopped while it waited: it never started
 	'''
@@ -2475,6 +2499,9 @@ def _start(task, timeout, quiet, decor, use_pty):
 		try:
 			_executing[task] = None
 			_execute(task, timeout, quiet, decor, use_pty)
+			# while the command is still in _executing: an exit that begins before they are written finds it there, and ends
+			# the line its output left open ( see _kill_registered )
+			_closing_lines(task, quiet, decor)
 			return True
 		except OSError as e:
 			if last or e.errno != errno.EMFILE or task.start_time is not None or not _STARTS_MAY_WAIT:
@@ -2924,6 +2951,8 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 			return task.stdout + task.stderr if with_stdErr else task.stdout
 		# whether it was stopped while it waited for descriptors
 		skipped = False
+		# whether it could not start ( 127, 126, -1 ): its closing lines are written here ( one that ran had them in _start )
+		failed = False
 		try:
 			# a start from here until its command is registered ( see _execute ) is one the exit hook waits for
 			_starting[task] = None
@@ -2953,6 +2982,7 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				# and it is raised on, as a KeyboardInterrupt is
 				raise
 			# ( recorded, not shown, once the exit has begun: see below )
+			failed = True
 			hidden = quiet or _cut_by_exit(task)
 			if isinstance(e, FileNotFoundError):
 				_cannot_run(task, 127, 'Command path not found', e, hidden)
@@ -2971,11 +3001,10 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 		# begun ( the one it cut or killed ): a daemon thread inside a write to stdout or stderr as the interpreter finalizes
 		# is frozen holding the stream's lock, and the interpreter's own last flush then aborts the process. What the command
 		# printed shows until the exit hook shuts the display ( which ends the last line when the exit cut a command short
-		# or an interrupt landed in the hook: see
-		# _Display.shut_at_exit ), and its task records the same as ever
-		if not quiet and not _cut_by_exit(task):
-			_display.message('-' * 100, decor, task)
-			_display.message(f'Process exited with return code {task.returncode}', decor, task)
+		# or an interrupt landed in the hook: see _Display.shut_at_exit ), and its task records the same as ever. A command
+		# that ran had its closing lines in _start, before it left _executing: here, one that could not start
+		if failed:
+			_closing_lines(task, quiet, decor)
 		if with_stdErr:
 			return task.stdout + task.stderr
 		else:
@@ -3367,6 +3396,32 @@ def _start_and_join(workers, tasks, quiet):
 			# worker stops its own command and skips its starts on what the poll or a write found ( _stops )
 			_reader_quit()
 
+def _run_waited(tasks, decors, sem, timeout, quiet, max_threads, use_pty):
+	'''
+	The run of a run_commands() call that waits for its commands ( internal ): on a pool of workers, or one at a time on the
+	calling thread. A function of its own, so that the try around it holds one call
+	'''
+	if max_threads > 1:
+		_run_pool(tasks, decors, sem, timeout, quiet, False, max_threads, use_pty)
+		return
+	# an interrupt ( a Ctrl-C, a signal handler's exception ) stops the command it lands in ( see _execute ) and is raised on:
+	# the commands after it never start, and their tasks, never returned, need no mark
+	for task, decor in zip(tasks, decors):
+		__run_command(task, sem, timeout, quiet, False, decor=decor, use_pty=use_pty)
+
+def _end_call_at_exit(tasks):
+	'''
+	The end of a call the main thread made and waited in once the exit had begun, from an atexit handler after the hook
+	( internal, see run_commands ): its commands are from before now, as those the hook found ( Task._at_exit cleared ), and
+	the display is shut for them the same way ( _Display.shut_at_exit ). A reader or a worker that a stop or an interrupt gave
+	up on shows nothing more, and, unless a write stuck on a stdout nobody reads kept the lock from this thread for
+	_EXIT_START_WAIT ( not waited for longer, as at the hook ), is not inside a write to stdout as the interpreter finalizes.
+	The line is left as it is: the call's commands ended, or a Ctrl-C stopped them and its caller writes on ( a traceback )
+	'''
+	# ( in C, one map over the tasks: no interrupt lands between two of them, as in _Thread.start )
+	list(map(setattr, tasks, itertools.repeat('_at_exit'), itertools.repeat(False)))
+	_display.shut_at_exit(False)
+
 def run_command(command, timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,
 				return_code_only=False,return_object=False,wait_for_return=True, sem = None, 
 				use_sudo = ..., raise_error = False, prefix = False, color = None, pty = False, shell = False,
@@ -3511,7 +3566,9 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 			task._env = task._extra_env = None
 	elif not wait_for_return:
 		_reap_done(__running_threads)
-		threads = [_Thread(__run_command, (task,sem,timeout,quiet,False,False,decor,use_pty), task) for task, decor in zip(tasks, decors)]
+		# a call the main thread makes once the exit has begun ( from an atexit handler after the hook ) and does not wait in
+		# runs quiet: nothing would end its threads' writes before the interpreter finalizes ( see _Display.shut_at_exit )
+		threads = [_Thread(__run_command, (task,sem,timeout,quiet or task._at_exit,False,False,decor,use_pty), task) for task, decor in zip(tasks, decors)]
 		try:
 			for thread in threads:
 				thread.task.thread = thread
@@ -3537,13 +3594,13 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 					thread.task._env = thread.task._extra_env = None
 			_join_all(threads, 5)
 			raise
-	elif max_threads > 1:
-		_run_pool(tasks, decors, sem, timeout, quiet, False, max_threads, use_pty)
 	else:
-		# an interrupt ( a Ctrl-C, a signal handler's exception ) stops the command it lands in ( see _execute ) and is raised on:
-		# the commands after it never start, and their tasks, never returned, need no mark
-		for task, decor in zip(tasks, decors):
-			__run_command(task, sem, timeout, quiet, False, decor=decor, use_pty=use_pty)
+		# one call under the try ( from Python 3.12 a loop's way back directly under a try can lie outside it )
+		try:
+			_run_waited(tasks, decors, sem, timeout, quiet, max_threads, use_pty)
+		finally:
+			if tasks and tasks[0]._at_exit:
+				_end_call_at_exit(tasks)
 	if wait_for_return and ((tasks and tasks[0]._unread) or _reader_quit()):
 		# its commands were stopped or skipped, or had finished ( see _Display )
 		raise BrokenPipeError(errno.EPIPE, 'the reader of stdout quit')
