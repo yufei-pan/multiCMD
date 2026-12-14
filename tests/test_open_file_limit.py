@@ -568,7 +568,7 @@ def test_a_stop_ends_a_wait_for_descriptors_and_the_task_stays_unfinished(step):
 
 
 # The starts in line behind the one that looks wake for nothing but their turn and their stop ( 1.81: every 0.1 s, about
-# 35 ms of CPU a second with 500 waiting ). A gate that counts each thread's tries at it stands in for multiCMD's
+# 30 to 35 ms of CPU a second with 500 waiting ). A gate that counts each thread's tries at it stands in for multiCMD's own
 _IN_LINE = r'''
 class CountingGate:
 	"""multiCMD's gate, counting each thread's tries at it"""
@@ -630,16 +630,18 @@ def test_a_start_in_line_for_the_gate_wakes_for_nothing_while_it_waits():
 
 # A call whose shown command goes on printing once stdout's reader is gone stops ( _unread ): its start in line behind the gate
 # looks at once. The main thread takes the gate here, so only that stop can end the start's wait; with a step of 30 s, 1.81
-# found it only at its next step on the gate, 30 s on. Of the call's commands the printer and a short sleep start first
-# ( max_threads=2 ); the third starts once the sleep ends, finds the gate held and queues
+# found it only at its next step on the gate, 30 s on. Of the call's commands the printer and a blocker start first
+# ( max_threads=2 ); the blocker ends once the main thread has taken the gate ( go exists then, no clock in it ), and the third
+# starts, finds the gate held and queues
 _UNREAD = r'''
 multiCMD._WATCH_STEP = 30
 read, write = os.pipe()
 sys.stdout = os.fdopen(write, 'w')
-tasks = multiCMD.run_commands([['sh', '-c', 'while :; do echo x; sleep 0.01; done'], ['sleep', '0.3'], ['true']], max_threads=2,
-	quiet=False, return_object=True, wait_for_return=False)
+tasks = multiCMD.run_commands([['sh', '-c', 'while :; do echo x; sleep 0.01; done'], blocked_until(args[0]), ['true']],
+	max_threads=2, quiet=False, return_object=True, wait_for_return=False)
 wait_until(lambda: tasks[0].start_time and tasks[1].start_time)
 multiCMD._fd_gate.acquire()
+os.mkdir(args[0])
 wait_until(lambda: waits)
 # the reader quits: the printer's next lines are lost, and a second on they stop its call
 os.close(read)
@@ -655,8 +657,8 @@ report(took=took, queued=[tasks[2].returncode, tasks[2].start_time], printer=tas
 
 
 @needs_wait
-def test_a_call_that_stops_for_a_reader_gone_ends_its_starts_in_line_at_once():
-	out, err = run_child(_UNREAD)
+def test_a_call_that_stops_for_a_reader_gone_ends_its_starts_in_line_at_once(tmp_path):
+	out, err = run_child(_UNREAD, tmp_path / 'go')
 	assert out['waited'] == 1
 	# skipped as a stopped queued command is; the printer was stopped
 	assert out['queued'] == [None, None] and out['printer'] is not None

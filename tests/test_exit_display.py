@@ -201,7 +201,7 @@ def test_a_ctrl_c_leaves_the_screen_as_1_81_did(case, tail):
 # exit goes on printing: one whose background child prints a line every 2 ms for about 4 s ( left alone by the hook ), and
 # one that prints until the hook kills it
 _LATE = r'''
-import atexit, sys, time
+import atexit, os, sys, time
 def late():
 	multiCMD.run_command(['echo', 'late-serial'], quiet=False)
 	# ( 0.2 s: room for about a hundred of the background child's lines )
@@ -213,19 +213,42 @@ import multiCMD
 multiCMD.run_commands([['sh', '-c', 'while :; do echo early; sleep 0.002; done']], quiet=False, wait_for_return=False)
 multiCMD.run_commands([['sh', '-c', '( i=0; while [ $i -lt 1500 ]; do echo left; sleep 0.002; i=$((i+1)); done ) &']],
 	quiet=False, wait_for_return=False)
-# ( 0.3 s: both are printing by then )
-time.sleep(0.3)
+# the program exits once the test has read a line of each, and made go ( 60 s: a test that fails does not leave it waiting )
+deadline = time.monotonic() + 60
+while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:
+	time.sleep(0.01)
 '''
 
 
-def test_commands_run_from_a_later_atexit_handler_show_and_earlier_ones_no_longer_do():
+def test_commands_run_from_a_later_atexit_handler_show_and_earlier_ones_no_longer_do(tmp_path):
 	# 1.81: the earlier commands' output went on among the later ones' ( in 18 to 20 of 20 runs without the handler's pause );
 	# now it stops at multiCMD's hook, and what the handler runs shows whole
-	proc = subprocess.run([sys.executable, '-c', _LATE, str(PACKAGE_ROOT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-		universal_newlines=True, timeout=60)
-	assert proc.returncode == 0, proc.stderr
-	out = proc.stdout
-	assert 'early' in out and 'left' in out
+	go = tmp_path / 'go'
+	proc = subprocess.Popen([sys.executable, '-c', _LATE, str(PACKAGE_ROOT), str(go)], stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE)
+	try:
+		fd = proc.stdout.fileno()
+		data = b''
+		# a whole line of each is shown ( the words are in the commands' headers too ): both are printing as the program goes
+		# on to exit, with no clock in it
+		deadline = time.monotonic() + 60
+		while b'\nearly\n' not in data or b'\nleft\n' not in data:
+			assert time.monotonic() < deadline, data
+			if select.select([fd], [], [], 0.1)[0]:
+				chunk = os.read(fd, 65536)
+				assert chunk, (proc.wait(), data)
+				data += chunk
+		os.mkdir(go)
+		rest, err = proc.communicate(timeout=60)
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+			proc.wait()
+		proc.stdout.close()
+		proc.stderr.close()
+	assert proc.returncode == 0, err
+	out = (data + rest).decode(errors='replace')
+	assert '\nearly\n' in out and '\nleft\n' in out
 	late = out[out.index('late-serial'):]
 	assert 'early' not in late and 'left' not in late, late
 	for word in ('late-serial', 'late-a', 'late-b'):
