@@ -2082,7 +2082,8 @@ def _kill_running_at_exit():
 	command is registered ( or it fails ): the hook waits for those, up to _EXIT_START_WAIT, so that its look at the
 	registry sees their commands, and looks at the registry again after each kill, until nothing new is in it. A start
 	that waits for descriptors ( _start ) is not counted meanwhile: the hook does not wait for it, and it fails ( 'not
-	started: the interpreter is exiting' ) at its next step, if the interpreter lets its thread get that far. Beyond the starts
+	started: the interpreter is exiting' ) at its next step ( one in line for the gate: when the line reaches it, see
+	_await_descriptors ), if the interpreter lets its thread get that far. Beyond the starts
 	under way the hook waits for no thread, as in 1.80: not for the threads of the commands it kills, nor for those of waiting
 	starts. One that is back in Python as the interpreter finalizes ends or hangs there, which is safe with libgcc_s.so.1
 	loaded ( at import, see the top ); on glibc, where that could not be loaded, no start waits ( _STARTS_MAY_WAIT ).
