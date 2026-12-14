@@ -49,9 +49,9 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.81'
+version = '1.82'
 __version__ = version
-COMMIT_DATE = '2026-12-13'
+COMMIT_DATE = '2026-12-14'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -162,7 +162,8 @@ _live_procs = {}
 # commands that exited while something they started still holds their output open, and a waiting
 # call is still reading it: Popen -> process group id. kill_all() reaches these, the exit hook does not
 _draining = {}
-# commands being waited for ( _watch ): Task -> the lock its wait steps on, which a stop and the end of its output release
+# commands being waited for ( _watch ): Task -> the lock its wait steps on, which a stop and the end of its output release;
+# and starts in line for the start gate ( _await_descriptors ): Task -> the lock it waits its turn on, which a stop releases
 _watching = {}
 # multiCMD takes no lock for these: each update is one dict operation and each snapshot one dict.copy(), atomic
 # with the GIL and under the dict's own lock without it. A `with lock:` on the main thread can be left holding the
@@ -249,7 +250,7 @@ stop={self.stop!r})"""
 		# under its own name in the object's dict, where a plain attribute is ( the store before the wake: _watch reads it )
 		self.__dict__['stop'] = value
 		if value:
-			# its command's _watch looks now, not at its next step
+			# its command's _watch, or its start in line for the start gate ( _await_descriptors ), looks now, not at its next step
 			lock = _watching.get(self)
 			if lock is not None:
 				_wake(lock)
@@ -574,12 +575,14 @@ class _Display:
 	way the failed write's bytes stay in sys.stdout's buffer, which Python's flush at exit finds again: mcmd ends by SIGPIPE or
 	points the descriptor at os.devnull ( main ), a library does not redirect its caller's. A stdout that is None drops the
 	output silently.
+	At exit the hook shuts it ( shut_at_exit ): nothing more is shown of the commands asked for before the exit.
 	@attributes:
 		cli: Whether this is mcmd's run ( set by main() for its run ): its rule is _reader_quit's, and it names itself on stderr
 		closed: Whether stdout's reader quit, as a write or the watch found it; writes dropped
 		lost: Whether a write failed for another reason; writes dropped
 		watch: A select.poll() with stdout's descriptor in it, that the main thread's waits ask whether the reader quit
 			( see _reader_quit; the CLI's, from _watch_stdout ). None: only a write finds out
+		shut: Whether the exit hook has shut it ( shut_at_exit ); the writes it drops then are _cut's
 	'''
 	def __init__(self):
 		self.lock = threading.Lock()
@@ -589,6 +592,15 @@ class _Display:
 		self.closed = False
 		self.lost = False
 		self.watch = None
+		self.shut = False
+
+	def _cut(self, task):
+		'''
+		Whether a write for task's command is dropped ( internal; asked with the lock held ): the exit hook has shut the display,
+		the command was asked for before the exit, and the write is on a thread that is not the main one ( as _cut_by_exit ).
+		None for task: a write about no command, which is shown
+		'''
+		return self.shut and task is not None and not task._at_exit and _thread.get_ident() != threading.main_thread().ident
 
 	def _write(self, text):
 		'''
@@ -634,7 +646,7 @@ class _Display:
 		'''
 		self._write('')
 
-	def lines(self, texts, decor=('', '', ''), replace_first=False, ends_with_cr=False):
+	def lines(self, texts, decor=('', '', ''), replace_first=False, ends_with_cr=False, task=None):
 		'''
 		Show consecutive output lines of one command
 		@params:
@@ -642,9 +654,12 @@ class _Display:
 			decor: ( prefix, color start, color end ) for this command
 			replace_first: Whether the first line replaces this command's previous '\r' line
 			ends_with_cr: Whether the last line ended with '\r', so the next line may replace it
+			task: The Task the lines are of ( None: none ): not shown once the exit hook has shut the display ( _cut )
 		'''
 		prefix, start, end = decor
 		with self.lock:
+			if self._cut(task):
+				return
 			parts = []
 			for i, text in enumerate(texts):
 				if i == 0 and replace_first and self.redrawable:
@@ -655,15 +670,18 @@ class _Display:
 			self.at_line_start = False
 			self._write(''.join(parts))
 
-	def message(self, text, decor=('', '', '')):
+	def message(self, text, decor=('', '', ''), task=None):
 		'''
 		Show a status line ( or several, split on '\n' ) on lines of its own
 		@params:
 			text: The text
 			decor: ( prefix, color start, color end ) for this command
+			task: The Task the line is about ( None: none ): not shown once the exit hook has shut the display ( _cut )
 		'''
 		prefix, start, end = decor
 		with self.lock:
+			if self._cut(task):
+				return
 			lead = '' if self.at_line_start else '\n'
 			body = '\n'.join(prefix + start + line + end for line in text.split('\n'))
 			self._write(lead + body + '\n')
@@ -677,17 +695,22 @@ class _Display:
 		with self.lock:
 			self.redrawable = False
 
-	def end_line(self):
+	def shut_at_exit(self, end_line):
 		'''
-		End the last line if it is still open, so the output ends with a newline ( internal ): the exit hook's, after it stopped
-		commands whose closing lines are not written once the exit has begun ( see __run_command )
-		Waits for the lock for up to _EXIT_START_WAIT: a reader stuck in a write to a full stdout holds it, and must not hold up the
-		exit. A line a reader writes after this is open again: the hook does not wait for readers ( see _kill_running_at_exit )
+		The exit hook's last step ( internal ): show nothing more of a command asked for before the exit ( _cut ), and, when
+		the exit cut such a command short ( end_line ), end the last line if it is still open, so the output ends with a newline.
+		Shut first: every thread that takes the lock from here on for such a command drops its write, so the lock comes as
+		soon as the one write under way has left stdout. With the lock taken no thread of those commands is inside a write to
+		stdout, and none enters one afterwards: none is there when the interpreter finalizes ( it would be frozen holding the
+		stream's lock, and the interpreter's last flush would abort the process ).
+		Waits for the lock for up to _EXIT_START_WAIT: a write stuck on a stdout nobody reads holds it, and must not hold up the
+		exit ( the interpreter's flush then aborts as it always did ).
 		'''
+		self.shut = True
 		if not self.lock.acquire(True, _EXIT_START_WAIT):
 			return
 		try:
-			if not self.at_line_start:
+			if end_line and not self.at_line_start:
 				self.redrawable = False
 				self.at_line_start = True
 				self._write('\n')
@@ -1362,7 +1385,7 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 			target.pop()
 		target.extend(texts)
 		if not quiet:
-			_display.lines(texts, decor, replace_first, ends_with_cr)
+			_display.lines(texts, decor, replace_first, ends_with_cr, task)
 	def settle():
 		# a '\n' right after '\r' ( a CRLF ending ): the redrawn line is complete, nothing may overwrite it now
 		if not quiet and not task._finalized:
@@ -1390,6 +1413,11 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 					lost_at = task._last_output
 				elif task._last_output - lost_at > _LAST_WORDS and not task._unread:
 					task._unread.append(True)
+					# its call stops ( _stops ): the waits of its commands, and its starts in line for the start gate, look now,
+					# as at a stop ( Task.stop )
+					for other, lock in _watching.copy().items():
+						if other._unread is task._unread:
+							_wake(lock)
 			if b'\r' not in chunk:
 				# fast path: split the whole chunk in one pass
 				parts = chunk.split(b'\n')
@@ -2040,7 +2068,7 @@ def _cut_by_exit(task):
 
 # commands between their start's check of _cut_by_exit and their registration: Task -> None ( see _kill_running_at_exit )
 _starting = {}
-# how long the exit hook waits for those to be registered, in seconds, and for the display's lock when it ends the last line
+# how long the exit hook waits for those to be registered, in seconds, and for the display's lock when it shuts the display
 _EXIT_START_WAIT = 1.0
 
 def _kill_running_at_exit():
@@ -2058,8 +2086,9 @@ def _kill_running_at_exit():
 	under way the hook waits for no thread, as in 1.80: not for the threads of the commands it kills, nor for those of waiting
 	starts. One that is back in Python as the interpreter finalizes ends or hangs there, which is safe with libgcc_s.so.1
 	loaded ( at import, see the top ); on glibc, where that could not be loaded, no start waits ( _STARTS_MAY_WAIT ).
-	After the kills the hook ends the display's last line if it is open ( _Display.end_line ): the closing lines of a command
-	that ends once the exit has begun are not written ( see __run_command ), and its last output line would stay open.
+	Last, also after an interrupt, the hook shuts the display for the commands asked for before the exit
+	( _Display.shut_at_exit ): nothing more of them is shown, and when it found one of them starting, running or still being
+	read ( or an interrupt landed in it ), it ends the last line if that is open.
 	An interrupt in the hook ( a Ctrl-C pressed again while it waits for a command to end ) sends SIGKILL ( on Windows
 	kill() ) at once to every command still registered, and is raised on.
 	'''
@@ -2078,10 +2107,16 @@ def _kill_running_at_exit():
 					proc.kill()
 				except OSError:
 					pass
+		_display.shut_at_exit(True)
 		raise
 
 def _kill_registered():
 	'''The exit hook's work, with no stop handler of its own ( internal, see _kill_running_at_exit )'''
+	# whether the exit cuts a command short: one starting, running or still being read as it begins. Its closing lines are not
+	# written ( see __run_command ), so its last output line would stay open; a line nothing of the exit's left open ( a
+	# command a Ctrl-C stopped, whose caller writes on ) stays as it is. ( _live_procs: a command left registered after a second
+	# Ctrl-C is in neither of the others, and is killed below, as 1.81 ended the line for )
+	cut = bool(_executing or _starting or _live_procs)
 	# ( bounded: a start held up there, a write to a full stdout say, must not hold up the exit )
 	deadline = time.monotonic() + _EXIT_START_WAIT
 	while _starting and time.monotonic() < deadline:
@@ -2093,9 +2128,7 @@ def _kill_registered():
 			break
 		killed.update(proc for proc, _ in commands)
 		_kill_commands(commands, signal.SIGTERM)
-	if killed:
-		# what a killed command last printed has no closing line now ( see __run_command ): this ends it, as 1.80's closing line did
-		_display.end_line()
+	_display.shut_at_exit(cut)
 
 atexit.register(_kill_running_at_exit)
 
@@ -2105,9 +2138,10 @@ def _forget_the_parents_commands():
 	output is still being read ( _draining ), the starts under way and the waits ( _watching ) are its parent's, as the threads
 	that run them stay there. Forgotten, so that neither the child's exit hook nor its kill_all() ( which reaches _draining too )
 	stops them, and its exit does not wait for a start of its parent's. So are the commands inside _execute ( _executing ),
-	which no start in the child waits for, and the child gets a gate of its own ( _fd_gate ), as a start of the parent's may
-	hold the parent's. Whether the process has said that commands wait for descriptors ( _FD_WAIT_SAID ) is its own too: the
-	child says it again at its first wait. The child's own commands are registered from then on as anywhere.
+	which no start in the child waits for, and the child gets a gate of its own ( _fd_gate ) with an empty line for it
+	( _fd_queue ), as a start of the parent's may hold the parent's. Whether the process has said that commands wait for
+	descriptors ( _FD_WAIT_SAID ) is its own too: the child says it again at its first wait. The child's own commands are
+	registered from then on as anywhere.
 	'''
 	global _fd_gate
 	_live_procs.clear()
@@ -2117,6 +2151,7 @@ def _forget_the_parents_commands():
 	_executing.clear()
 	_FD_WAIT_SAID.clear()
 	_fd_gate = threading.Lock()
+	_fd_queue.clear()
 
 if hasattr(os, 'register_at_fork'):
 	os.register_at_fork(after_in_child=_forget_the_parents_commands)
@@ -2198,7 +2233,7 @@ _WATCH_BACKOFF = 1.0e-7
 _WATCH_BACKOFF_END = 0.001
 # A step of _watch is at most this share of the command's age ( of the time since its last wake while the backoff that the
 # wake started runs its course ), so what wakes nothing ( an exit while something the command started holds its output open,
-# _unread, mcmd's reader quitting ) is found at most that much later: 60 s to 60.1 s, the bound agreed for 1.80
+# mcmd's reader quitting ) is found at most that much later: 60 s to 60.1 s, the bound agreed for 1.80
 # ( 2026-12-09 ). It passes the 1.6 ms backoff at 0.98 s, so a command's first second, and the second after a wake, keep
 # 1.79's steps
 _WATCH_SHARE = 600
@@ -2223,12 +2258,12 @@ def _watch(task, proc, timeout):
 	Between its looks ( at the process, its stop flags and the inactivity timeout ) it waits a step that grows with the
 	command's age ( _watch_step ): 1.79's backoff for its first second, then a 600th of its age, at most 0.1 s, so a
 	command that runs long wakes this thread 10 times a second. Past the backoff's first steps, a step is a timed try on a
-	bare lock held from the start ( kept in _watching while it runs ), which a stop ( Task.stop ) and the end of each output
-	stream ( _read_stream ) release: those are looked at once they happen. The output ends a moment before the command can be
-	reaped, so after a wake the backoff starts again, for about a second ( until a 600th of the time since the wake passes its
-	1.6 ms ), and then the steps grow with the command's own age again. What releases nothing ( an exit while something the
-	command started holds its output open, _unread, mcmd's reader quitting, _thread.interrupt_main() ) is found at the next
-	step, and a step never runs past the timeout.
+	bare lock held from the start ( kept in _watching while it runs ), which a stop ( Task.stop, and its call's _unread ) and
+	the end of each output stream ( _read_stream ) release: those are looked at once they happen. The output ends a moment
+	before the command can be reaped, so after a wake the backoff starts again, for about a second ( until a 600th of the
+	time since the wake passes its 1.6 ms ), and then the steps grow with the command's own age again. What releases nothing
+	( an exit while something the command started holds its output open, mcmd's reader quitting, _thread.interrupt_main() )
+	is found at the next step, and a step never runs past the timeout.
 	@params:
 		task: The Task ( its stop flag and _last_output are watched )
 		proc: The command's process
@@ -2283,6 +2318,9 @@ _executing = {}
 # such starts that met the open-file limit, and the ones that come while it is held, queue behind it. The main thread never
 # takes it ( a Ctrl-C there could leave it held ) and looks for itself: _starting keeps its look apart from the holder's
 _fd_gate = threading.Lock()
+# the line for the gate: the starts in _await_descriptors on threads other than the main one, the gate's holder among them,
+# in the order they came: Task -> the lock each waits its turn on ( also in _watching, so that its stop wakes it )
+_fd_queue = {}
 # the pipes a look opens for one start ( _descriptors_free ): 8 descriptors, for the 7 a start holds at most at once
 # ( Popen's /dev/null, two output pipes and its error pipe; a pty's start 5 ); the exec wrapper ( Python before 3.11 ) adds
 # its hand-over pipe
@@ -2332,7 +2370,10 @@ def _await_descriptors(task, quiet):
 	leave held, and looks for itself. It looks in _watch's steps, and only as the one start under way ( _starting ): no other
 	look and no start already under way holds descriptors meanwhile. A start that begins during the look may take the room it
 	found ( its own start then fails, and waits again ); the starts that come while the gate is held queue behind it
-	instead ( see _start ). The first wait of the process that really waits ( sleeps a step, or queues for the gate ) says so
+	instead ( see _start ), in _fd_queue, each on a lock of its own with no timer: its own stop wakes it ( Task.stop, and its
+	call's _unread, through _watching ), and so does every start that leaves the line, which wakes the first. A stop that
+	sets nothing on the task ( mcmd's reader quitting, the exit ) is found by the holder at its next step, and passes down
+	the line as each leaves. The first wait of the process that really waits ( sleeps a step, or queues for the gate ) says so
 	on stderr, unless quiet ( _say_wait ).
 	@returns:
 		bool | None: True once they are free, False when none can come: no other command of multiCMD's is starting, running
@@ -2343,14 +2384,30 @@ def _await_descriptors(task, quiet):
 	_starting.pop(task, None)
 	if _thread.get_ident() == threading.main_thread().ident:
 		return _await_descriptors_steps(task, quiet)
-	while not _fd_gate.acquire(True, _WATCH_STEP):
-		if _stops(task) or _cut_by_exit(task):
-			return None
-		_say_wait(quiet)
+	# its turn at the gate: a bare lock held from the start ( as _watch's ), that its own stop releases ( Task.stop, through
+	# _watching ) and the one ahead as it leaves ( below ). In the line before its first try at the gate, so that a holder
+	# that leaves from here on wakes it
+	turn = threading.Lock()
+	turn.acquire()
+	_watching[task] = _fd_queue[task] = turn
 	try:
-		return _await_descriptors_steps(task, quiet)
+		while not _fd_gate.acquire(False):
+			if _stops(task) or _cut_by_exit(task):
+				return None
+			_say_wait(quiet)
+			turn.acquire()
+		try:
+			return _await_descriptors_steps(task, quiet)
+		finally:
+			_wake(_fd_gate)
 	finally:
-		_wake(_fd_gate)
+		_watching.pop(task, None)
+		_fd_queue.pop(task, None)
+		# the first in line tries the gate now: after a stop too, as this one may have been woken for the gate and left
+		# it; one that finds the gate taken waits again, and its holder wakes the first as it leaves
+		first = next(iter(_fd_queue.copy().values()), None)
+		if first is not None:
+			_wake(first)
 
 def _await_descriptors_steps(task, quiet):
 	'''_await_descriptors's loop ( internal ): a function of its own, as _watch_steps is'''
@@ -2863,11 +2920,11 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 				raise RuntimeError('not started: the interpreter is exiting')
 			if dry_run:
 				if not quiet:
-					_display.message(_dry_run_line(task))
+					_display.message(_dry_run_line(task), task=task)
 				return task.stdout + task.stderr if with_stdErr else task.stdout
 			if not quiet:
-				_display.message('Running command: ' + _quote_command(task.command), decor)
-				_display.message('-' * 100, decor)
+				_display.message('Running command: ' + _quote_command(task.command), decor, task)
+				_display.message('-' * 100, decor, task)
 			if _reader_quit():
 				# mcmd: one of those writes found the reader gone ( it raises nothing, in any thread ): skipped as at the top,
 				# unfinished ( the finally below marks it finalized, which nothing reads for a task skipped so ). In a program
@@ -2901,11 +2958,11 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 		# no failure line, no closing line of dashes and no 'Process exited' line for a command that ends once the exit has
 		# begun ( the one it cut or killed ): a daemon thread inside a write to stdout or stderr as the interpreter finalizes
 		# is frozen holding the stream's lock, and the interpreter's own last flush then aborts the process. What the command
-		# had printed already shows ( its last line ended by the exit hook, see _Display.end_line ), and its task records the
-		# same as ever
+		# printed shows until the exit hook shuts the display, which ends its last line ( see _Display.shut_at_exit ), and its
+		# task records the same as ever
 		if not quiet and not _cut_by_exit(task):
-			_display.message('-' * 100, decor)
-			_display.message(f'Process exited with return code {task.returncode}', decor)
+			_display.message('-' * 100, decor, task)
+			_display.message(f'Process exited with return code {task.returncode}', decor, task)
 		if with_stdErr:
 			return task.stdout + task.stderr
 		else:
