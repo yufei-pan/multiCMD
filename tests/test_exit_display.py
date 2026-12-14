@@ -1,8 +1,8 @@
 '''
-What a program shows as it exits ( 1.82 ): the exit hook shuts the display for the commands asked for before the exit, so
-that no thread of theirs is inside a write to stdout as the interpreter finalizes ( one frozen there holds the stream's lock,
-and the interpreter's last flush aborts the process ), and it ends the last line when the exit cut such a command short.
-Each case runs a program of its own.
+What a program shows as it exits: the exit hook shuts the display for the commands asked for before the exit, so that no
+thread of theirs is inside a write to stdout as the interpreter finalizes ( one frozen there holds the stream's lock, and the
+interpreter's last flush aborts the process ), and it ends the last line when the exit cut such a command short. What a later
+`atexit` handler asks for shows only while the main thread waits for it. Each case runs a program of its own.
 '''
 import os
 import select
@@ -361,10 +361,10 @@ while not early[0].stdout and time.monotonic() < deadline:
 	('nowait', True, 4),
 	('nowait', False, 16),
 	# not waited for, no pause. Python 3.9.6 on macOS ( Xcode's ) dies of SIGSEGV in about 8% of such exits, the command's
-	# threads starting as the interpreter finalizes, with or without 1.83 ( 1.82: 7 of 96; 3.11 and 3.12 there, and Linux, none ):
-	# an open finding of 1.83's build
+	# threads starting as the interpreter finalizes, with 1.83 and 1.82 alike ( 3.11 and 3.12 there, and Linux, none ): an
+	# open finding of 1.83's build
 	pytest.param('nowait0', False, 24, marks=pytest.mark.skipif(sys.platform == 'darwin' and sys.version_info < (3, 10),
-		reason='Python 3.9 on macOS can crash as it exits while a thread starts a command')),
+		reason='Python before 3.10 on macOS can crash as it exits while a thread starts a command ( 3.9.6 measured, 3.10 not )')),
 	# an executor not waited for
 	('executor', True, 4),
 	# waited for, a Ctrl-C ends the call while the command's escaped child prints
@@ -373,21 +373,22 @@ while not early[0].stdout and time.monotonic() < deadline:
 ])
 def test_commands_a_later_atexit_handler_asks_for_do_not_abort_the_exit(mode, slow, runs):
 	# 1.83 shows such a call's commands only while the main thread waits in it: one not waited for runs quiet, and a waited
-	# one shuts the display again as it ends. 1.82 aborted ( status 134, `_enter_buffered_busy` ) or left the last line open
-	# in these runs ( Python 3.6, 3.11 and 3.14 in Docker, 10 rounds of the runs below each ): 97 to 100% of the runs in the
-	# slow modes, 76 to 92% with nowait read as it comes, 22 to 35% with nowait0. Fewer at once fail less ( nowait read as it
-	# comes: 0 to 13% with 6 ): the runs, side by side, make a pass on 1.82 a chance below 1 in 400 for each mode
+	# one shuts the display again as it ends. 1.82 aborted ( SIGABRT, return code -6 here: `_enter_buffered_busy` ) in these
+	# runs, or left the last line open. The runs of a mode are made at once because fewer at once fail less, and their number
+	# is counted from the share of runs 1.82 failed, so that it passes a mode by chance about 1 time in 400 or less ( the
+	# shares and their runs: docs/lessons-full.md, 2026-12-14 )
 	args = [mode] + ([_ESCAPED_LINE.decode()] if mode == 'ctrlc' else [])
 	results = _side_by_side(runs, _LATE_SHAPES, args, slow=slow, interrupt_at=_ESCAPED_LINE if mode == 'ctrlc' else None)
 	assert None not in results, results
 	for code, out, err in results:
-		assert code == 0 and 'Fatal Python error' not in err, (code, err, out[-300:])
+		assert code == 0, (code, err, out[-300:])
 		# ( the line a Ctrl-C stopped is left open, as the tails above )
 		assert out.endswith(b'\n' + _ESCAPED_LINE if mode == 'ctrlc' else b'\n'), out[-300:]
 
 
-# A later handler's calls that no longer show their commands live: an executor waited for, and commands not waited for that the
-# handler joins itself. The main thread's report of the executor ( join() ) still shows
+# A later handler's calls that no longer show their commands live: an executor's, waited for or not ( a dry run through it
+# included ), and commands not waited for that the handler joins itself. The main thread's report of the executor ( join() )
+# still shows, and so do the lines of a dry run of run_commands(), which the main thread writes
 _LATE_QUIET = r'''
 import atexit, sys
 def late():
@@ -397,6 +398,9 @@ def late():
 	multiCMD.run_commands([['echo', 'late-z']], quiet=False, wait_for_return=False)
 	multiCMD.join_threads()
 	executor.join()
+	executor.run_commands([['echo', 'late-dry-exec']], dry_run=True)
+	executor.wait()
+	multiCMD.run_commands([['echo', 'late-dry']], quiet=False, dry_run=True, wait_for_return=False)
 	print('done', flush=True)
 atexit.register(late)
 sys.path.insert(0, sys.argv[1])
@@ -404,16 +408,17 @@ import multiCMD
 '''
 
 
-def test_a_later_atexit_handlers_commands_it_does_not_wait_in_show_nothing_live():
-	# 1.82 showed both live ( and could abort the exit as they did: the test above ). They run as asked, and the report still
-	# shows, on the main thread
+def test_a_later_atexit_handlers_executor_and_joined_commands_show_nothing_live():
+	# 1.82 showed all of them live ( and could abort the exit as they did: the test above ). They run as asked, and the report
+	# and the lines of a dry run of run_commands() still show, as the main thread writes them
 	result = _run_program(_LATE_QUIET)
 	assert result is not None
 	code, out, err = result
 	out = out.decode(errors='replace')
 	assert code == 0, err
-	assert 'Running command' not in out and 'late-x' not in out and 'late-z' not in out, out
-	assert 'failed with return code: 3\nStdout:\nlate-y\n' in out and out.endswith('\ndone\n'), out
+	assert 'Running command' not in out and 'late-x' not in out and 'late-z' not in out and 'late-dry-exec' not in out, out
+	assert 'failed with return code: 3\nStdout:\nlate-y\n' in out and '\necho late-dry\n' in out, out
+	assert out.endswith('\ndone\n'), out
 
 
 # A command's closing line held, on the thread that runs the command, until the exit hook has run ( released by a handler
@@ -427,9 +432,9 @@ import multiCMD
 real_message = multiCMD._Display.message
 dashes = []
 def message(self, text, *args, **kwargs):
-	if text == '-' * 100 and threading.current_thread() is not threading.main_thread():
+	if text.startswith('-' * 100) and threading.current_thread() is not threading.main_thread():
 		dashes.append(text)
-		# ( the header's line of dashes is the first, the closing one the second )
+		# ( the header's line of dashes is the first, the closing one the second, which has its `Process exited` line in it )
 		if len(dashes) == 2:
 			held.set()
 			release.wait(20)

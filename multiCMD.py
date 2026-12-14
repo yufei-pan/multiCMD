@@ -1061,9 +1061,11 @@ class AsyncExecutor:
 		use_color = _resolve_color(color, concurrent)
 		use_pty = _resolve_pty(pty)
 		self._reap()
-		# no call waits in the executor for the commands it is given: those the main thread gives it once the exit has begun
-		# ( from an atexit handler after the hook ) run quiet, as run_commands( wait_for_return=False )'s then ( the main thread
-		# still writes join()'s report of them )
+		# the commands the main thread gives the executor once the exit has begun ( from an atexit handler after the hook ) run
+		# quiet, a dry run's too, and also when it goes on to wait for them ( wait() ): nothing ends the writes of the executor's
+		# threads where its wait ends, as it does a waited run_commands()'s ( _end_call_at_exit ), and a thread that writes a dry
+		# run's line can be inside the write as the interpreter finalizes ( 1.82 aborted so ). run_commands( dry_run=True )
+		# writes its lines on the main thread: they show. The main thread still writes join()'s report of the executor's commands
 		quiet = quiet or bool(taskObjects and taskObjects[0]._at_exit)
 		call = _Call(sem or None, slots, self._wake, timeout, quiet, dry_run, use_pty)
 		dispatcher = None
@@ -2453,11 +2455,11 @@ def _await_descriptors_steps(task, quiet):
 def _closing_lines(task, quiet, decor):
 	'''
 	A shown command's closing line of dashes and its 'Process exited' line ( internal ): none for a command that ends once the
-	exit has begun, asked for before it ( _cut_by_exit, see __run_command )
+	exit has begun, asked for before it ( _cut_by_exit, see __run_command ). One write, so that an exit that shuts the display
+	( _Display.shut_at_exit ) cannot come between them and leave the dashes without the line that tells how the command ended
 	'''
 	if not quiet and not _cut_by_exit(task):
-		_display.message('-' * 100, decor, task)
-		_display.message(f'Process exited with return code {task.returncode}', decor, task)
+		_display.message('-' * 100 + f'\nProcess exited with return code {task.returncode}', decor, task)
 
 def _start(task, timeout, quiet, decor, use_pty):
 	'''
