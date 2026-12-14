@@ -47,13 +47,20 @@ _SLOW_DELAY = 0.001
 
 def _run_read_slowly(results):
 	'''One run of _FLOOD, its stdout read slowly: ( exit status, stdout's last byte, the end of stderr ) into results'''
-	proc = subprocess.Popen([sys.executable, '-c', _FLOOD, str(PACKAGE_ROOT)], stdout=subprocess.PIPE,
-		stderr=subprocess.PIPE)
+	fd, write = os.pipe()
 	try:
-		fd = proc.stdout.fileno()
 		if sys.platform.startswith('linux'):
+			# before the program can write: Linux 3.10 ( CentOS 7's ) refuses with EBUSY to make a pipe smaller than what it
+			# holds
 			import fcntl
 			fcntl.fcntl(fd, _F_SETPIPE_SZ, _SLOW_CHUNK)
+		proc = subprocess.Popen([sys.executable, '-c', _FLOOD, str(PACKAGE_ROOT)], stdout=write, stderr=subprocess.PIPE)
+	except BaseException:
+		os.close(fd)
+		raise
+	finally:
+		os.close(write)
+	try:
 		last = b''
 		# ( 60 s: a run takes about 1 s; one that hangs puts no result in, which the test counts )
 		deadline = time.monotonic() + 60
@@ -72,7 +79,7 @@ def _run_read_slowly(results):
 		if proc.poll() is None:
 			proc.kill()
 		proc.wait()
-		proc.stdout.close()
+		os.close(fd)
 		proc.stderr.close()
 
 
