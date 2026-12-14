@@ -176,9 +176,9 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > background child that keeps the output open holds it); a stop or Ctrl-C ends the wait, and so does the program's exit,
 > except that a call on a thread that is not a daemon holds the exit as any call that has not returned does (a Ctrl-C ends
 > it). Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails (`Too many open files`)
-> only when no other command is left to give descriptors back. On glibc with a Python before 3.14 built without `_ctypes`,
-> or a system without `libgcc_s.so.1`, multiCMD cannot load that library at import, and a start that meets the limit fails
-> at once, as in 1.80.
+> only when no other command is left to give descriptors back. With a Python before 3.14 on glibc where `_ctypes`
+> or `libgcc_s.so.1` is missing, multiCMD cannot load that library at import, and a start that meets the limit fails at
+> once, as in 1.80.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -608,9 +608,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   (Linux, Python before 3.14). On glibc, where it cannot (a Python built without `_ctypes`, or no such library), the fix
   does not apply, and a start that finds no descriptor free fails at once, as in 1.80, instead of waiting (a thread still
   waiting as the program exits could abort it). Without glibc (musl, macOS) nothing needs loading, and starts wait.
-- Changed: a command that ends once the program's exit has begun, as one it cut or killed does, prints no failure line, no
-  closing line of dashes and no `Process exited with return code` line (1.80 printed them when the command's thread got that
-  far); output it was already printing can still show, and when the exit killed commands it ends the last output line with a
+- Changed: a command asked for before the program's exit began whose output ends after it began (one the exit cut or
+  killed, or one whose background child still wrote to its output) prints no failure line, no closing line of dashes and no
+  `Process exited with return code` line (1.80 printed them when the command's thread got that far); output it was already printing can still show, and when the exit killed commands it ends the last output line with a
   newline, as those lines did. Its task records the same as before.
 - Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): a program that exits while output of commands it
   started is still being shown (commands that just ended, or what one left running) can abort at its very end (exit
