@@ -34,7 +34,7 @@ sys.path.insert(0, sys.argv[1])
 import multiCMD
 line = '0123456789' * 6 + '0123'
 multiCMD.run_commands([['sh', '-c', '( yes %s | head -n 200000 ) &' % line]], quiet=False, wait_for_return=False)
-# ( the thread that shows its output is writing well before then )
+# ( 0.5 s: the thread that shows the flood is writing well before then, a few ms after the start )
 time.sleep(0.5)
 '''
 
