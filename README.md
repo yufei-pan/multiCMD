@@ -607,8 +607,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Changed: at exit, commands such a handler starts without waiting (`wait_for_return=False`), or through an
   `AsyncExecutor` (waited for or not, its dry runs too), show nothing live; they run and record as before, and `join()`'s
   report and the lines of `run_commands(dry_run=True)` still show. A `run_commands()` call it waits for still shows its
-  commands; once one that a Ctrl-C cut short ends, nothing more of its commands shows, what an escaped child prints
-  included.
+  commands.
 - Fix: an exit that began between the end of a shown command's output and its closing line could leave stdout without
   a final newline (1.81 the same); the exit now ends that line.
 - Fix: a shown command's closing line of dashes and its `Process exited` line are written as one, so neither another

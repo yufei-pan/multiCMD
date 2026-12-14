@@ -553,8 +553,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: on a Mac's Python 3.9.6 (the system's own `python3`), a program with an `atexit` handler
   registered before `import multiCMD` that starts a command with `wait_for_return=False` and returns at once dies of
-  SIGSEGV in about 8 of 100 exits (1.83 8 of 96; 1.82 7 of 96, and 8 other aborts). Not seen on that Mac's Python 3.11
-  and 3.12, on Linux with Python 3.6 to 3.14, or when the command is started outside an `atexit` handler. The crash is
+  SIGSEGV in about 8 of 100 exits (1.83 8 of 96; 1.82 7 of 96, and 8 other aborts). Not seen on that Mac's Python 3.11,
+  on Linux with Python 3.6 to 3.14, or when the command is started outside an `atexit` handler. The crash is
   in a thread with no Python state while the interpreter finalizes; 3.10 was not measured.
 - Why: the crash is inside that Python's own finalization, which multiCMD cannot reach after its hook; Python 3.11 and
   later do not show it.
