@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
-version='1.80'
+_STARTS_MAY_WAIT=True
+if sys.version_info<(3,14)and sys.platform.startswith('linux'):
+	try:import _ctypes;_ctypes.dlopen('libgcc_s.so.1')
+	except Exception:
+		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+		except(AttributeError,OSError,ValueError):pass
+version='1.81'
 __version__=version
-COMMIT_DATE='2026-12-12'
+COMMIT_DATE='2026-12-13'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -165,6 +171,11 @@ class _Display:
 		with self.lock:lead=''if self.at_line_start else'\n';body='\n'.join(prefix+start+line+end for line in text.split('\n'));self._write(lead+body+'\n');self.redrawable=False;self.at_line_start=True
 	def settle(self):
 		with self.lock:self.redrawable=False
+	def end_line(self):
+		if not self.lock.acquire(True,_EXIT_START_WAIT):return
+		try:
+			if not self.at_line_start:self.redrawable=False;self.at_line_start=True;self._write('\n')
+		finally:self.lock.release()
 _display=_Display()
 def _no_reader(error):
 	if isinstance(error,(BrokenPipeError,ConnectionResetError)):return True
@@ -409,6 +420,7 @@ def set_sudo(use_sudo):
 	elif SUDO_PATH:USE_SUDO=True
 	else:_write_error('sudo not found in PATH, cannot use sudo. ignoring it...');USE_SUDO=False
 class _ExecRefused(OSError):0
+_OUT_OF_DESCRIPTORS=errno.EMFILE,errno.ENFILE
 def _uses_wrapper():return _IS_POSIX and not _HAS_PROCESS_GROUP and bool(sys.executable)and not getattr(sys,'frozen',False)
 def _search_dirs(env):path=(os.environ if env is None else env).get('PATH');return(os.defpath if path is None else path).split(os.pathsep)
 def _file_named(command,dirs,start=0):
@@ -426,7 +438,7 @@ def _spawn(argv,stdout,stderr,env=None,explicit=False,started=None,pass_fds=()):
 				if e.errno==errno.E2BIG:raise _ExecRefused(e.errno,e.strerror,command)from None
 				if isinstance(e,(FileNotFoundError,PermissionError)):raise RuntimeError('cannot start the exec wrapper %r: %s'%(sys.executable,e))from e
 				raise
-			if e.filename is None or isinstance(e,(FileNotFoundError,PermissionError)):raise
+			if e.filename is None or e.errno in _OUT_OF_DESCRIPTORS or isinstance(e,(FileNotFoundError,PermissionError)):raise
 			raise _ExecRefused(e.errno,e.strerror,e.filename)from None
 	failure=None;dirs=_search_dirs(env);index=0
 	while True:
@@ -435,15 +447,21 @@ def _spawn(argv,stdout,stderr,env=None,explicit=False,started=None,pass_fds=()):
 		index+=1
 		try:return _spawn_process(argv,stdout,stderr,env,explicit,executable=path,started=started,pass_fds=pass_fds)
 		except OSError as e:
-			if e.filename is None:raise
+			if e.filename is None or e.errno in _OUT_OF_DESCRIPTORS:raise
 			if e.errno==errno.E2BIG:raise _ExecRefused(e.errno,e.strerror,command)from None
 			if failure is None and not isinstance(e,(FileNotFoundError,NotADirectoryError)):failure=e
 	if failure is None:raise FileNotFoundError(errno.ENOENT,os.strerror(errno.ENOENT),command)
 	if isinstance(failure,PermissionError):raise PermissionError(failure.errno,failure.strerror,command)
 	raise _ExecRefused(failure.errno,failure.strerror,command)
+def _dup_above_2(fd,moved):
+	while fd<=2:moved.append(fd);fd=os.dup(fd)
+	return fd
 def _handover_pipe():
 	r,w=os.pipe();low=[]
-	while r<=2:low.append(r);r=os.dup(r)
+	try:r=_dup_above_2(r,low)
+	except BaseException:
+		for fd in low+[w]:os.close(fd)
+		raise
 	for fd in low:os.close(fd)
 	return r,w
 def _popen(argv,started=None,grouped=False,handover=None,go=b'1',**kwargs):
@@ -572,10 +590,11 @@ def _kill_registered():
 	killed=set()
 	while True:
 		commands=[(proc,pgid)for(proc,pgid)in _live_procs.copy().items()if proc not in killed]
-		if not commands:return
+		if not commands:break
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
+	if killed:_display.end_line()
 atexit.register(_kill_running_at_exit)
-def _forget_the_parents_commands():_live_procs.clear();_draining.clear();_starting.clear();_watching.clear()
+def _forget_the_parents_commands():global _fd_gate;_live_procs.clear();_draining.clear();_starting.clear();_watching.clear();_executing.clear();_FD_WAIT_SAID.clear();_fd_gate=threading.Lock()
 if hasattr(os,'register_at_fork'):os.register_at_fork(after_in_child=_forget_the_parents_commands)
 elif hasattr(os,'fork')and hasattr(threading,'_after_fork'):
 	_threading_after_fork=threading._after_fork
@@ -589,11 +608,13 @@ def _resolve_pty(pty):
 	if _IS_POSIX:return True
 	if not _PTY_WARNED:_PTY_WARNED=True;_write_error('multiCMD: pty mode needs a POSIX system, using pipes')
 	return False
-def _open_pty(reserved=0):
+def _open_pty(reserved=0,task=None):
 	global _PTY_WARNED
-	try:import pty as _pty_module;master,slave=_pty_module.openpty()
-	except(ImportError,OSError)as e:
-		if not _PTY_WARNED:_PTY_WARNED=True;_write_error(f"multiCMD: cannot open a pty ({e}), using pipes")
+	try:master,slave=os.openpty()
+	except(AttributeError,OSError)as e:
+		if isinstance(e,OSError)and e.errno==errno.ENFILE:raise
+		if isinstance(e,OSError)and(e.errno==errno.EMFILE or not _descriptors_free(1)):raise OSError(errno.EMFILE,os.strerror(errno.EMFILE))from None
+		if not _PTY_WARNED and not(task is not None and _cut_by_exit(task)):_PTY_WARNED=True;_write_error(f"multiCMD: cannot open a pty ({e}), using pipes")
 		return None,None
 	try:import fcntl,struct,termios;attrs=termios.tcgetattr(slave);attrs[1]&=~termios.OPOST;termios.tcsetattr(slave,termios.TCSANOW,attrs);columns,rows=get_terminal_size()[:2];fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',rows,max(columns-reserved,20),0,0))
 	except Exception:pass
@@ -608,16 +629,70 @@ def _watch(task,proc,timeout):
 	try:_watching[task]=wake;return _watch_steps(task,proc,timeout,wake)
 	finally:_watching.pop(task,None)
 def _watch_steps(task,proc,timeout,wake):
-	began=time.monotonic();backoff=_WATCH_BACKOFF
+	began=woke=time.monotonic();backoff=_WATCH_BACKOFF
 	while proc.poll()is None:
 		if _stops(task):return'stop'
 		now=time.monotonic();left=None
 		if timeout>0:
 			left=timeout-(now-task._last_output)
 			if left<0:return'timeout'
-		step=_watch_step(now-began,backoff,left)
+		age=now-woke
+		if age/_WATCH_SHARE>backoff>=_WATCH_BACKOFF_END:age=now-began
+		step=_watch_step(age,backoff,left)
 		if backoff<_WATCH_BACKOFF_END:time.sleep(step);backoff*=2
-		elif wake.acquire(True,step):began,backoff=time.monotonic(),_WATCH_BACKOFF
+		elif wake.acquire(True,step):woke,backoff=time.monotonic(),_WATCH_BACKOFF
+_executing={}
+_fd_gate=threading.Lock()
+_START_PIPES=4
+_FD_WAIT_SAID={}
+def _descriptors_free(pipes=None):
+	if pipes is None:pipes=_START_PIPES+_uses_wrapper()
+	fds=[]
+	try:
+		for _ in range(pipes):fds.extend(os.pipe())
+		return True
+	except OSError as e:
+		if e.errno not in _OUT_OF_DESCRIPTORS:raise
+		return False
+	finally:
+		for fd in fds:os.close(fd)
+def _say_wait(quiet):
+	said=object()
+	if not quiet and not _exiting and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
+def _await_descriptors(task,quiet):
+	_starting.pop(task,None)
+	if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task,quiet)
+	while not _fd_gate.acquire(True,_WATCH_STEP):
+		if _stops(task)or _cut_by_exit(task):return
+		_say_wait(quiet)
+	try:return _await_descriptors_steps(task,quiet)
+	finally:_wake(_fd_gate)
+def _await_descriptors_steps(task,quiet):
+	began=time.monotonic();backoff=_WATCH_BACKOFF
+	while True:
+		if _stops(task)or _cut_by_exit(task):return
+		_starting[task]=None
+		if len(_starting)==1:
+			if _descriptors_free():return True
+			if not _executing:return False
+		_starting.pop(task,None);_say_wait(quiet);time.sleep(_watch_step(time.monotonic()-began,backoff))
+		if backoff<_WATCH_BACKOFF_END:backoff*=2
+def _start(task,timeout,quiet,decor,use_pty):
+	wait=_fd_gate.locked();last=False
+	while True:
+		if wait:
+			try:free=_await_descriptors(task,quiet)
+			except Exception:
+				if _thread.get_ident()==threading.main_thread().ident:task._finalized=True
+				raise
+			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
+			if free is None:return False
+			last=not free
+		try:_executing[task]=None;_execute(task,timeout,quiet,decor,use_pty);return True
+		except OSError as e:
+			if last or e.errno!=errno.EMFILE or task.start_time is not None or not _STARTS_MAY_WAIT:raise
+			wait=True
+		finally:_executing.pop(task,None)
 def _join(thread,timeout=None):
 	deadline=None if timeout is None else time.monotonic()+timeout
 	while True:
@@ -717,7 +792,7 @@ def _stop_command(proc,pgid,quiet=False):_kill_commands([(proc,pgid)],signal.SIG
 def _execute(task,timeout,quiet,decor,use_pty=False):
 	explicit=task._env is not None or task._extra_env is not None;master=None;proc=pgid=None;started=[];streams=[];readers=[];waiting=False;interrupted=None
 	try:
-		if use_pty:master,slave=_open_pty(len(decor[0]))
+		if use_pty:master,slave=_open_pty(len(decor[0]),task)
 		if master is not None:
 			try:proc,pgid=_spawn(task.command,slave,slave,_child_env(task,pager=True),explicit,started,task._pass_fds)
 			finally:os.close(slave)
@@ -766,6 +841,7 @@ def _execute(task,timeout,quiet,decor,use_pty=False):
 def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=False,decor=('','',''),use_pty=False):
 	with sem:
 		if _stops(task):task._env=task._extra_env=None;return task.stdout+task.stderr if with_stdErr else task.stdout
+		skipped=False
 		try:
 			_starting[task]=None
 			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
@@ -774,14 +850,18 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 				return task.stdout+task.stderr if with_stdErr else task.stdout
 			if not quiet:_display.message('Running command: '+_quote_command(task.command),decor);_display.message('-'*100,decor)
 			if _reader_quit():return task.stdout+task.stderr if with_stdErr else task.stdout
-			_execute(task,timeout,quiet,decor,use_pty)
+			if not _start(task,timeout,quiet,decor,use_pty):skipped=True;return task.stdout+task.stderr if with_stdErr else task.stdout
 		except Exception as e:
 			if task._finalized:raise
-			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,quiet)
-			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,quiet)
-			else:_fail_task(task,str(e),e,quiet)
-		finally:_starting.pop(task,None);task._finalized=True;task._env=task._extra_env=None
-		if not quiet:_display.message('-'*100,decor);_display.message(f"Process exited with return code {task.returncode}",decor)
+			hidden=quiet or _cut_by_exit(task)
+			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,hidden)
+			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,hidden)
+			else:_fail_task(task,str(e),e,hidden)
+		finally:
+			_starting.pop(task,None)
+			if not skipped:task._finalized=True
+			task._env=task._extra_env=None
+		if not quiet and not _cut_by_exit(task):_display.message('-'*100,decor);_display.message(f"Process exited with return code {task.returncode}",decor)
 		if with_stdErr:return task.stdout+task.stderr
 		else:return task.stdout
 def _write_error(text,end='\n'):
@@ -1039,7 +1119,7 @@ def _flush_stderr():
 class _Parser(argparse.ArgumentParser):
 	def error(self,message):_write_error(self.format_usage()+f"{self.prog}: error: {message}");sys.exit(2)
 def _run_cli():
-	parser=_Parser(description='Run multiple commands in parallel',epilog=_EXIT_STATUS_HELP,formatter_class=argparse.RawDescriptionHelpFormatter);parser.add_argument('commands',metavar='command',type=str,nargs='*',help='commands to run ( with -a: templates, {} is replaced by each input line )');parser.add_argument('-p','--parse',action='store_true',help='Parse ranged input and expand them into multiple commands');parser.add_argument('-t','--timeout',metavar='SECONDS',type=float,default=0,help='kill a command after SECONDS with no output at all ( 0 = never, the default )');parser.add_argument('-m','--max_threads',metavar='max_threads',type=int,default=1,help='maximum number of commands to run at once ( 0 = all )');parser.add_argument('--sudo',action='store_true',help='use sudo for commands ( sudo -v asks first; they run as sudo -n on a terminal, or where sudo -v failed )');parser.add_argument('-q','--quiet',action='store_true',help='quiet mode: hide command output ( the summary still shows )');parser.add_argument('-n','--dry-run',action='store_true',help='print each command, quoted, instead of running it');parser.add_argument('--shell',action='store_true',help='run each command through /bin/sh -c ( pipes, ;, > and globs work )');parser.add_argument('-e','--env',metavar='NAME=VALUE',action='append',help='set NAME to VALUE in the environment of every command ( repeatable ); NAME alone removes it');parser.add_argument('-f','--file',metavar='FILE',action='append',help='read commands from FILE, one per line ( - for stdin; blank lines and # comments are skipped )');parser.add_argument('-a','--arg-file',metavar='FILE',action='append',help='run each command template once per line of FILE, with {} replaced by the line ( - for stdin )');summary=parser.add_mutually_exclusive_group();summary.add_argument('--summary',dest='summary',action='store_const',const='all',help='list every command in the end-of-run summary ( default: only failed ones )');summary.add_argument('--no-summary',dest='summary',action='store_const',const='none',help='do not print the end-of-run summary');parser.add_argument('--no-prefix',action='store_true',help='do not prefix output lines with [#] when commands run at once');parser.add_argument('--no-color',action='store_true',help='do not color output lines per command');pty_mode=parser.add_mutually_exclusive_group();pty_mode.add_argument('--pty',dest='pty',action='store_true',help='give commands a pseudo-terminal so they print live ( default when stdout is a terminal )');pty_mode.add_argument('--no-pty',dest='pty',action='store_false',help='give commands plain pipes');parser.set_defaults(summary='failed',pty=None);parser.add_argument('-V','--version',action='version',version=f"%(prog)s {version} @ {COMMIT_DATE} by pan@zopyr.us");args=parser.parse_args()
+	parser=_Parser(description='Run multiple commands in parallel',epilog=_EXIT_STATUS_HELP,formatter_class=argparse.RawDescriptionHelpFormatter);parser.add_argument('commands',metavar='command',type=str,nargs='*',help='commands to run ( with -a: templates, {} is replaced by each input line )');parser.add_argument('-p','--parse',action='store_true',help='Parse ranged input and expand them into multiple commands');parser.add_argument('-t','--timeout',metavar='SECONDS',type=float,default=0,help='kill a command after SECONDS with no output at all ( 0 = never, the default )');parser.add_argument('-m','--max_threads',metavar='max_threads',type=int,default=1,help='maximum number of commands to run at once ( 0 = all, as far as ulimit -n lets them )');parser.add_argument('--sudo',action='store_true',help='use sudo for commands ( sudo -v asks first; they run as sudo -n on a terminal, or where sudo -v failed )');parser.add_argument('-q','--quiet',action='store_true',help='quiet mode: hide command output ( the summary still shows )');parser.add_argument('-n','--dry-run',action='store_true',help='print each command, quoted, instead of running it');parser.add_argument('--shell',action='store_true',help='run each command through /bin/sh -c ( pipes, ;, > and globs work )');parser.add_argument('-e','--env',metavar='NAME=VALUE',action='append',help='set NAME to VALUE in the environment of every command ( repeatable ); NAME alone removes it');parser.add_argument('-f','--file',metavar='FILE',action='append',help='read commands from FILE, one per line ( - for stdin; blank lines and # comments are skipped )');parser.add_argument('-a','--arg-file',metavar='FILE',action='append',help='run each command template once per line of FILE, with {} replaced by the line ( - for stdin )');summary=parser.add_mutually_exclusive_group();summary.add_argument('--summary',dest='summary',action='store_const',const='all',help='list every command in the end-of-run summary ( default: only failed ones )');summary.add_argument('--no-summary',dest='summary',action='store_const',const='none',help='do not print the end-of-run summary');parser.add_argument('--no-prefix',action='store_true',help='do not prefix output lines with [#] when commands run at once');parser.add_argument('--no-color',action='store_true',help='do not color output lines per command');pty_mode=parser.add_mutually_exclusive_group();pty_mode.add_argument('--pty',dest='pty',action='store_true',help='give commands a pseudo-terminal so they print live ( default when stdout is a terminal )');pty_mode.add_argument('--no-pty',dest='pty',action='store_false',help='give commands plain pipes');parser.set_defaults(summary='failed',pty=None);parser.add_argument('-V','--version',action='version',version=f"%(prog)s {version} @ {COMMIT_DATE} by pan@zopyr.us");args=parser.parse_args()
 	if not args.commands and not args.file:parser.error('no commands given')
 	if args.arg_file and not args.commands:parser.error('-a/--arg-file needs at least one command template')
 	if'-'in(args.file or[])and'-'in(args.arg_file or[]):parser.error('-f - and -a - cannot both read stdin')

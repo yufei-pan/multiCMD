@@ -1,5 +1,6 @@
 '''
-A running command's wait ( _watch, 1.80 ): its steps grow with the command's age, and a stop and the end of its output wake it
+A running command's wait ( _watch, 1.80 ): its steps grow with the command's age, and a stop and the end of its output wake it;
+after such a wake ( 1.81 ) its steps are a new command's for about a second, then follow the command's age again
 '''
 import copy
 import os
@@ -188,6 +189,23 @@ def test_a_wake_starts_the_backoff_again(late_clock, exits_after):
 	assert late_clock.now - proc.exits_at < 0.003
 	steps = [step for at, step in late_clock.waits if at > woken]
 	assert steps == [BACKOFF_179[min(i, 14)] for i in range(len(steps))]
+
+
+@pytest.mark.parametrize('woken_after', [70, 2])
+def test_after_a_wake_the_backoff_runs_its_course_then_the_steps_follow_the_commands_age(late_clock, woken_after):
+	# the output ends ( the wake ) and the command runs on for 5 s: for about a second its steps are a new command's, so an
+	# exit right after the output's end is found at once; then a 600th of the command's own age, not of the time since the
+	# wake ( 1.80: about 590 wakeups a second after the wake, falling back to 10 over a minute )
+	woken = late_clock.start + woken_after
+	proc = FakeProc(late_clock, woken + 5)
+	assert multiCMD._watch_steps(_started_task(late_clock), proc, 0, LateLock(late_clock, [woken])) is None
+	after = [(at - woken, step, at - late_clock.start) for at, step in late_clock.waits if at > woken]
+	# the backoff's last step, 1.6 ms, holds while a 600th of the time since the wake is shorter: to 0.983 s
+	quick = [step for since, step, _ in after if since <= 0.98]
+	assert quick == [BACKOFF_179[min(i, 14)] for i in range(len(quick))]
+	assert len(quick) > 500
+	late = [(step, age) for since, step, age in after if since >= 0.99]
+	assert late and all(step == pytest.approx(min(0.1, age / 600)) for step, age in late)
 
 
 def test_a_stop_is_looked_at_at_the_wake(late_clock):
@@ -415,4 +433,29 @@ def test_a_long_running_command_wakes_its_wait_about_10_times_a_second(monkeypat
 	# 10 expected ( 1.79: about 590 ): 9.5 to 10.0 in 30 runs on Python 3.6, 3.11 and 3.14 with 16 busy loops beside the test.
 	# At most 12: a wake may also wait for the GIL, as the sampler wakes, once more for each ( 1 a second over this window ).
 	# At least 8: a cap of 0.15 s would give 6.7 ( 6.5 to 7.0 in 3 runs ), and a late wake adds a few ms to a step, not 25
+	assert 8 <= rate <= 12, rate
+
+
+@linux_only
+@pytest.mark.slow
+def test_after_an_output_stream_ends_the_wait_wakes_10_times_a_second_again(monkeypatch):
+	# the 0.1 s cap is reached at 2 s here, not 60 s, and the backoff after a wake ends 33 ms after it, not 0.98 s ( the
+	# steps themselves are tested on the clock above ). The command closes its stderr at 2.5 s and runs on to 4.5 s: from
+	# 0.2 to 1.2 s after the close its wait wakes 10 times a second, where 1.80 started its steps over from the close
+	# ( a 20th of 0.2 to 1.2 s: about 36 wakeups in that second )
+	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 20)
+	main, samples = os.getpid(), []
+	def sample():
+		for at in (2.7, 3.7):
+			time.sleep(max(0, start + at - time.monotonic()))
+			samples.append((time.monotonic(), _voluntary_switches(main)))
+	start = time.monotonic()
+	sampler = threading.Thread(target=sample)
+	sampler.start()
+	task = run_command(['sh', '-c', 'sleep 2.5; exec 2>&-; sleep 2'], quiet=True, return_object=True)
+	sampler.join()
+	assert task.returncode == 0
+	(t1, s1), (t2, s2) = samples
+	rate = (s2 - s1) / (t2 - t1)
+	# the bounds of the test above, for the same reasons
 	assert 8 <= rate <= 12, rate

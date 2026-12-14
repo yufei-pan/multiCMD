@@ -508,31 +508,36 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   monotonic clock.
 - Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
 
-### Hundreds of commands started at once can run out of descriptors
-- Kind: deferred (1.81)
-- What the operator sees: `run_commands(..., max_threads=0)` or `mcmd -m 0` (and `ping()`, whose default is 0) with a few
-  hundred commands, where the open-file limit is 1,024 (`ulimit -n`, a common default): some commands fail at once, -1
-  with `[Errno 24] Too many open files` from `Popen`, while the others run. 400 `sleep 2` at once on Python 3.11 in Docker:
-  0 to 186 of them failed on 1.80 and 0 to 197 on 1.79 (eight runs and six), more where the starts overlap more; on 3.6,
-  241 and 256.
-- Why: a running command holds two descriptors (its output pipes), and a start holds about six for a moment (`Popen`'s
-  pipes and its error pipe; eight before Python 3.11, with the exec wrapper's), so 400 commands leave room for only a few
-  dozen starts at once.
-- Plan (1.81): design the simplest route then (a start that meets the limit waits for a descriptor and tries again, fewer
-  starts at once, or the soft limit raised to the hard one), with a test under a limit of 1,024.
-- Revisit when: 1.81.
-- Noted: 2026-12-12 (a deferral, not asked; found while 1.80 was designed).
+### Output still being shown when the program exits can abort it
+- Kind: deferred (1.82)
+- What the operator sees: a program that exits while output of commands it started is still being shown, from commands
+  the exit does not stop (ones that ended just before it, or what a finished command left running that still writes to
+  its output), can abort at its very end: exit status 134, `Fatal Python error: _enter_buffered_busy: could not acquire
+  lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` (or
+  `name='<stderr>'`). Measured on Python 3.9, 3.11 and 3.14 with 100 commands that each print 2,000 lines and end as the
+  exit begins (with or without one among them that the exit kills), or whose background child prints on: 4 exits in 180
+  (1.80: 3 in 90). Commands the exit killed while they printed did not abort it in 240 exits (1.80: 15 in 60).
+- Why: the exit hook stops the commands still running but waits for none of the threads writing output, so those of a
+  command that ended just before the exit, or of what one left running, run on; a thread that is inside a write to
+  stdout or stderr as the interpreter finalizes is frozen holding the stream's lock, and the interpreter's last flush of
+  that stream aborts the process. 1.81 prints no failure line, no closing line of dashes and no "Process exited" line for
+  a command whose output ends once the exit began (1.80 printed them when its thread got that far), nor the line that
+  says commands wait for descriptors, but output already read is still written.
+- Plan (1.82): its own design check: a bounded wait at exit for the threads still writing output, or a known limitation
+  (which needs the user's OK). The same check decides whether the exit ends the last output line whenever it finds one
+  open: 1.81 ends it only when it killed a command, so a command that ended just before the exit, or a second Ctrl-C
+  during the exit, can leave it open, as 1.80 could.
+- Revisit when: 1.82.
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's re-review; 1.80 has it too).
 
-### After one output stream ends, a running command's wait steps start over
-- Kind: deferred (1.81)
-- What the operator sees: a command that closes its stdout or stderr and runs on (`sh -c 'sleep 62; exec 2>&-; sleep 22'`)
-  is watched from then on as a new command is: its wait steps start at 1.79's backoff again and grow back over a minute,
-  so its thread wakes about 590 times a second for the first second after the close, 138 at 3 to 6 s, 33 at 16 to 21 s,
-  where it woke about 10 before. Never more wakeups than 1.79; most commands close their output only as
-  they exit.
-- Why: the wait restarts its backoff after each wake so that an exit which follows the output's end is found at once, and
-  the restart also resets the age the steps grow with.
-- Plan (1.81): after the backoff's restart, grow the steps from the command's start again once the backoff has run its
-  course (about a second), with a test that counts the wakeups after a close.
-- Revisit when: 1.81.
-- Noted: 2026-12-13 (a deferral, not asked; found by the re-read of 1.80's fix round).
+### Starts waiting for descriptors wake every 0.1 s
+- Kind: deferred (1.82)
+- What the operator sees: from 1.81 a start that finds no descriptor free waits for another command to end, and looks
+  again in short steps that grow to 0.1 s (1.80 failed such a start at once), so many waiting starts cost CPU for as long as
+  they wait: 300 `sleep 2` under a limit of 48 open files used 4.09 to 4.29 s of CPU in 32 s, against 2.86 to 3.05 s in
+  38 s with `max_threads=16`, where no start waits (two runs each). With about 500 waiting starts: 42 ms of CPU a second.
+- Why: nothing tells a waiting start that a command ended and gave descriptors back, so it looks on a timer.
+- Plan (1.82): wake the waiting starts at a command's end and at a stop, as a command's own wait is woken by the end of its
+  output.
+- Revisit when: 1.82.
+- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review).

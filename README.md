@@ -63,7 +63,8 @@ options:
                         kill a command after SECONDS with no output at all ( 0
                         = never, the default )
   -m, --max_threads max_threads
-                        maximum number of commands to run at once ( 0 = all )
+                        maximum number of commands to run at once ( 0 = all,
+                        as far as ulimit -n lets them )
   --sudo                use sudo for commands ( sudo -v asks first; they run
                         as sudo -n on a terminal, or where sudo -v failed )
   -q, --quiet           quiet mode: hide command output ( the summary still
@@ -167,9 +168,17 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > Each positional argument is one command. It is split into arguments with shell
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
 > With `-m/--max_threads > 1`, at most that many commands run at once, each with two
-> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at once: a few hundred
-> under a limit of 1,024 open files (`ulimit -n`) can leave some unable to start, failing at once with
-> `Too many open files` (see [docs/limitations.md](docs/limitations.md)).
+> threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at
+> once, as far as the open-file limit (`ulimit -n`) lets them: on pipes a running command holds two descriptors, so
+> about 500 run at once under a limit of 1,024 (about 1,000 on a pty, which holds one), and the rest start as others end
+> (stderr says so once, unless `-q`). A start that waits has no time limit of its own: it can wait as long as other commands
+> of multiCMD's run, and a command runs until its output ends or its inactivity timeout (`-t`, `timeout=`) kills it (a
+> background child that keeps the output open holds it); a stop or Ctrl-C ends the wait, and so does the program's exit,
+> except that a call on a thread that is not a daemon holds the exit as any call that has not returned does (a Ctrl-C ends
+> it). Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails (`Too many open files`)
+> only when no other command is left to give descriptors back. With a Python before 3.14 on glibc where `_ctypes`
+> or `libgcc_s.so.1` is missing, multiCMD cannot load that library at import, and a start that meets the limit fails at
+> once, as in 1.80.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -387,7 +396,7 @@ returns the threads still running; like `runningThreads`, it may list one that f
 starts each queued command only after taking a permit from the semaphore, so with a
 limit the executor holds at most one thread per permit plus the dispatcher, however many
 commands are queued. An executor given no semaphore, with `max_threads=0` (or less, or
-`inf`), has no limit, as for `run_commands`. A `max_threads` given to one call limits that
+`inf`), has no limit of its own, as for `run_commands`. A `max_threads` given to one call limits that
 call within the semaphore it uses (the executor's, or a `sem` given to the call; with
 `sem=None`, the call's own `max_threads`, or the executor's `max_threads` when it gives
 none), never past it, and holds back no command of another call. A call's commands start
@@ -450,8 +459,11 @@ those of the fire-and-forget threads tracked when the Ctrl-C lands; with a list,
 queued ones and re-raises, giving them up to 5 s to exit; a second Ctrl-C ends that wait at once. `mcmd` stops its
 commands on SIGTERM / SIGHUP (unless started with them ignored, as under `nohup`), and when its stdout
 has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
-the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued on one of multiCMD's threads fails (-1,
-"not started: the interpreter is exiting") instead of outliving the program; one run from an `atexit`
+the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued, or
+waiting for descriptors, on one of multiCMD's threads fails (-1,
+"not started: the interpreter is exiting") instead of outliving the program (a command that ends once the exit has begun,
+as one it cut or killed does, prints no failure line, no closing line of dashes and no `Process exited` line, though output it
+was already printing can still show; its task records it); one run from an `atexit`
 handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
@@ -573,6 +585,36 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.81 from 1.80
+
+- Nothing needs doing.
+- Fix: more commands started at once than the open-file limit (`ulimit -n`) allows (`-m 0`, `max_threads=0`, `ping()`,
+  an executor with no limit) no longer fail with `Too many open files`: a start that finds no descriptor free waits until
+  another command's output ends, and stderr says so once (unless quiet). About 500 run at once on pipes under a limit of
+  1,024 (about 1,000 on a pty). A waiting start has no time limit of its own: it can wait as long as other commands of
+  multiCMD's run (a stop or Ctrl-C ends it, and so does the exit, unless its call runs on a thread that is not a daemon:
+  that holds the exit as any call that has not returned does). A start still fails at once when no other command of
+  multiCMD's is left to give descriptors back.
+- Fix: on Python 3.11+, a start that found no descriptor for `/dev/null` reported the command as not executable (126);
+  it now waits, or fails with -1. A pty start waits too, where 1.80 fell back to pipes (`cannot open a pty`).
+- Changed: once one of a command's output streams ends while it runs on, its wait takes short steps for about a second,
+  then steps by the command's own age again (1.80 started over as for a new command: a command that had run a minute
+  woke about 590 times a second after the close, back to about 10 over a minute).
+- Fix: with every descriptor of the process taken (the program's own, or many commands' up to `ulimit -n`), a thread could
+  abort the process (exit status 134, `libgcc_s.so.1 must be installed for pthread_exit to work`): at the end of any
+  thread, also while the program runs, on Python 3.6 and 3.8, and for a daemon thread that woke as the program exited on
+  3.9, 3.11 and 3.12 (measured on those; 3.13 and 3.14 did not abort). multiCMD now loads that library when it is imported
+  (Linux, Python before 3.14). On glibc, where it cannot (a Python built without `_ctypes`, or no such library), the fix
+  does not apply, and a start that finds no descriptor free fails at once, as in 1.80, instead of waiting (a thread still
+  waiting as the program exits could abort it). Without glibc (musl, macOS) nothing needs loading, and starts wait.
+- Changed: a command asked for before the program's exit began whose output ends after it began (one the exit cut or
+  killed, or one whose background child still wrote to its output) prints no failure line, no closing line of dashes and no
+  `Process exited with return code` line (1.80 printed them when the command's thread got that far); output it was already printing can still show, and when the exit killed commands it ends the last output line with a
+  newline, as those lines did. Its task records the same as before.
+- Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): a program that exits while output of commands it
+  started is still being shown (commands that just ended, or what one left running) can abort at its very end (exit
+  status 134, `_enter_buffered_busy`; 1.80 the same).
 
 ## Upgrading to 1.80 from 1.79
 

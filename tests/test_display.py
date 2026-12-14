@@ -1,6 +1,7 @@
 import errno
 import io
 import sys
+import time
 
 import pytest
 
@@ -29,6 +30,32 @@ def test_message_starts_on_its_own_line(out):
 	display.lines(['a'])
 	display.message('footer')
 	assert out.getvalue() == 'header\n\na\nfooter\n'
+
+
+def test_end_line_ends_an_open_line_once_and_a_finished_one_not_at_all(out):
+	# the exit hook's: the last line of a command it stopped has no closing line, and the output ends with a newline
+	display = multiCMD._Display()
+	display.end_line()
+	display.lines(['a', 'b'], ends_with_cr=True)
+	assert display.redrawable
+	display.end_line()
+	assert not display.redrawable
+	display.end_line()
+	display.message('footer')
+	assert out.getvalue() == '\na\nb\nfooter\n'
+
+
+def test_end_line_gives_up_on_a_lock_that_stays_held(out, monkeypatch):
+	# a reader stuck in a write to a full stdout holds the lock: the exit does not wait for it for good
+	monkeypatch.setattr(multiCMD, '_EXIT_START_WAIT', 0.05)
+	display = multiCMD._Display()
+	display.lines(['a'])
+	with display.lock:
+		began = time.monotonic()
+		display.end_line()
+		assert 0.04 < time.monotonic() - began < 5
+	assert out.getvalue() == '\na'
+	assert not display.at_line_start
 
 
 def test_redraw_overwrites_the_last_cr_line(out):

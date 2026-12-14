@@ -174,6 +174,32 @@ def test_kill_all_runs_when_the_interpreter_exits(tmp_path):
 	assert pid_gone(child)
 
 
+NEWLINE_PROBE = textwrap.dedent(r"""
+	import sys, time
+	sys.path.insert(0, {root!r})
+	import multiCMD
+	# a shown command that has printed one line and runs on; the program leaves once the line is on screen, and the exit hook
+	# stops the command
+	multiCMD.run_commands([['sh', '-c', 'echo hello; exec sleep 30']], quiet=False, wait_for_return=False)
+	deadline = time.monotonic() + 30
+	while multiCMD._display.at_line_start and time.monotonic() < deadline:
+		time.sleep(0.005)
+""")
+
+
+def test_the_exit_ends_the_last_line_of_a_command_it_stopped_with_a_newline(tmp_path):
+	# what a `while read` loop on the program's output needs: it drops a last line that has no newline. A command that ends once
+	# the exit has begun gets no closing line ( see __run_command ), which used to end that line
+	probe = tmp_path / 'probe.py'
+	probe.write_text(NEWLINE_PROBE.format(root=str(PACKAGE_ROOT)))
+	done = subprocess.run([sys.executable, str(probe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+	assert done.returncode == 0, done.stderr
+	text = done.stdout.decode()
+	# the last line is whole, and nothing follows it
+	assert text.endswith('\nhello\n'), text
+	assert 'Process exited' not in text and done.stderr == b''
+
+
 FORK_PROBE = textwrap.dedent(r"""
 	import os, sys, threading, time
 	sys.path.insert(0, {root!r})
