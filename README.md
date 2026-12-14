@@ -604,7 +604,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   that earlier output among their own; commands they run show as before.
 - Changed: the exit also ends the last line of a command still being read as it began (one whose background child
   still holds its output), where 1.81 ended it only after a kill.
-- Changed: starts waiting behind another for descriptors no longer wake every 0.1 s (about 25 to 35 ms of CPU a second
+- Changed: starts waiting behind another for descriptors no longer wake every 0.1 s (about 20 to 35 ms of CPU a second
   with 500 waiting): a stop, and the start ahead of them leaving, wake them.
 - Changed: a call that stops because its shown command keeps printing into a stdout nobody reads (a program that imports
   multiCMD) stops its running commands at once, where 1.81 did within 0.1 s.

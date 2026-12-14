@@ -568,7 +568,7 @@ def test_a_stop_ends_a_wait_for_descriptors_and_the_task_stays_unfinished(step):
 
 
 # The starts in line behind the one that looks wake for nothing but their turn and their stop ( 1.81: every 0.1 s, about
-# 25 to 35 ms of CPU a second with 500 waiting ). A gate that counts each thread's tries at it stands in for multiCMD's own gate.
+# 20 to 35 ms of CPU a second with 500 waiting ). A gate that counts each thread's tries at it stands in for multiCMD's own gate.
 _IN_LINE = r'''
 class CountingGate:
 	"""multiCMD's gate, counting each thread's tries at it"""
