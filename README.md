@@ -464,7 +464,8 @@ waiting for descriptors, on one of multiCMD's threads fails (-1,
 "not started: the interpreter is exiting") instead of outliving the program. Output of the commands asked for before the
 exit shows while the exit hook stops them, and once the hook has run nothing more of it shows, what a finished command
 left running included; when the hook cut such a command short (one starting, running or still being read), it ends the
-last line with a newline. A command the exit cut or killed prints no failure line, no closing line of dashes and no
+last line with a newline (two cosmetic corners of that last line:
+[limitations](docs/limitations.md#the-exits-last-output-line-in-two-corners)). A command the exit cut or killed prints no failure line, no closing line of dashes and no
 `Process exited` line; tasks record it all. One run from an `atexit` handler after the hook, on the main thread, runs and
 shows as usual, and one of those not waited for can still abort the exit while its output is shown
 ([limitations](docs/limitations.md#a-later-atexit-handlers-commands-can-abort-the-exit)). A program that handles SIGTERM itself, or runs
@@ -601,7 +602,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   ([limitations](docs/limitations.md#a-later-atexit-handlers-commands-can-abort-the-exit)).
 - Changed: a program's own `atexit` handlers that run after multiCMD's (registered before it was imported) no longer see
   that earlier output among their own; commands they run show as before.
-- Changed: starts waiting behind another for descriptors no longer wake every 0.1 s (about 30 to 35 ms of CPU a second
+- Changed: the exit also ends the last line of a command still being read as it began (one whose background child
+  still holds its output), where 1.81 ended it only after a kill.
+- Changed: starts waiting behind another for descriptors no longer wake every 0.1 s (about 25 to 35 ms of CPU a second
   with 500 waiting): a stop, and the start ahead of them leaving, wake them.
 - Changed: a call that stops because its shown command keeps printing into a stdout nobody reads (a program that imports
   multiCMD) stops its running commands at once, where 1.81 did within 0.1 s.

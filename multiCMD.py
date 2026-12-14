@@ -705,7 +705,8 @@ class _Display:
 	def shut_at_exit(self, end_line):
 		'''
 		The exit hook's last step ( internal ): show nothing more of a command asked for before the exit ( _cut ), and, when
-		the exit cut such a command short ( end_line ), end the last line if it is still open, so the output ends with a newline.
+		the exit cut such a command short or an interrupt landed in the hook ( end_line ), end the last line if it is still
+		open, so the output ends with a newline.
 		Shut first: every thread that takes the lock from here on for such a command drops its write, so the lock comes as
 		soon as the one write under way has left stdout. With the lock taken no thread of those commands is inside a write to
 		stdout, and none enters one afterwards: none is there when the interpreter finalizes ( it would be frozen holding the
@@ -2969,7 +2970,8 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 		# no failure line, no closing line of dashes and no 'Process exited' line for a command that ends once the exit has
 		# begun ( the one it cut or killed ): a daemon thread inside a write to stdout or stderr as the interpreter finalizes
 		# is frozen holding the stream's lock, and the interpreter's own last flush then aborts the process. What the command
-		# printed shows until the exit hook shuts the display ( which ends the last line when the exit cut a command short: see
+		# printed shows until the exit hook shuts the display ( which ends the last line when the exit cut a command short
+		# or an interrupt landed in the hook: see
 		# _Display.shut_at_exit ), and its task records the same as ever
 		if not quiet and not _cut_by_exit(task):
 			_display.message('-' * 100, decor, task)

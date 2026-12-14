@@ -543,13 +543,13 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### The exit's last output line in two corners
 - Kind: deferred (1.83)
 - What the operator sees: both are cosmetic. (a) A command whose output was read but whose closing line was not yet written
-  as the exit began leaves stdout ending without a newline, and gets no closing line (1.81 the same). (b) When the exit
-  begins while a command that has ended is still being read (what it left running keeps its output open) and the program
-  wrote its own last line after that command's partial line, the exit adds an empty line after the program's line (1.81 added
-  none there).
+  as the exit began gets no closing line, and when the exit cuts no other command short stdout ends without a newline
+  (1.81 the same). (b) When the exit begins while a command that has ended is still being read (what it left running keeps
+  its output open) and the program wrote its own last line after that command's last shown line, the exit adds an empty
+  line after the program's line (1.81 added none there).
 - Why: (a) between the end of a command's output and its closing line the command is in none of the registries the exit
-  looks at, so the exit does not end its open line, and the closing line is dropped. (b) the display counts a command's partial line as open and does
-  not see the program's own writes.
+  looks at, so the exit does not end its open line for it, and the closing line is dropped. (b) the display writes each line
+  newline first, so it counts the last shown line of a command as open, and it does not see the program's own writes.
 - Plan (1.83): the same design check as the entry above, since both are about what the exit shows last.
 - Revisit when: 1.83.
 - Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review).
