@@ -1,6 +1,7 @@
 import errno
 import io
 import sys
+import threading
 import time
 
 import pytest
@@ -32,30 +33,85 @@ def test_message_starts_on_its_own_line(out):
 	assert out.getvalue() == 'header\n\na\nfooter\n'
 
 
-def test_end_line_ends_an_open_line_once_and_a_finished_one_not_at_all(out):
-	# the exit hook's: the last line of a command it stopped has no closing line, and the output ends with a newline
+def test_shut_at_exit_ends_an_open_line_once_and_a_finished_one_not_at_all(out):
+	# the exit hook's, when it cut a command short: the last line of that command has no closing line, and the output ends
+	# with a newline. ( The lines here are about no command, which a shut display still shows )
 	display = multiCMD._Display()
-	display.end_line()
+	display.shut_at_exit(True)
 	display.lines(['a', 'b'], ends_with_cr=True)
 	assert display.redrawable
-	display.end_line()
+	display.shut_at_exit(True)
 	assert not display.redrawable
-	display.end_line()
+	display.shut_at_exit(True)
 	display.message('footer')
 	assert out.getvalue() == '\na\nb\nfooter\n'
 
 
-def test_end_line_gives_up_on_a_lock_that_stays_held(out, monkeypatch):
-	# a reader stuck in a write to a full stdout holds the lock: the exit does not wait for it for good
+def test_shut_at_exit_leaves_the_line_open_when_the_exit_cut_nothing_short(out):
+	# a line a command a Ctrl-C stopped left open, its caller writing on ( a traceback, a word of its own ): as in 1.81, the
+	# exit adds no newline of its own after what the caller wrote
+	display = multiCMD._Display()
+	display.lines(['hello'])
+	display.shut_at_exit(False)
+	assert out.getvalue() == '\nhello'
+	assert not display.at_line_start and display.shut
+
+
+def test_shut_at_exit_gives_up_on_a_lock_that_stays_held(out, monkeypatch):
+	# a write stuck on a stdout nobody reads holds the lock: the exit does not wait for it for good ( 0.05 s here; the
+	# lower bound leaves room for a clock that ticks coarser than the wait, the upper one for a loaded host )
 	monkeypatch.setattr(multiCMD, '_EXIT_START_WAIT', 0.05)
 	display = multiCMD._Display()
 	display.lines(['a'])
 	with display.lock:
 		began = time.monotonic()
-		display.end_line()
+		display.shut_at_exit(True)
 		assert 0.04 < time.monotonic() - began < 5
 	assert out.getvalue() == '\na'
 	assert not display.at_line_start
+
+
+def test_a_shut_display_shows_nothing_more_of_a_command_asked_for_before_the_exit(out):
+	# 1.81 aborted at exit when a thread showing a command's output was inside a write to stdout as the interpreter
+	# finalized. Once the exit hook has shut the display, a thread other than the main one writes nothing more of a command
+	# asked for before the exit; the main thread's writes, those of a command asked for once the exit began ( from an atexit
+	# handler: _at_exit ) and lines about no command still show
+	display = multiCMD._Display()
+	before, late = multiCMD.Task(['before']), multiCMD.Task(['late'])
+	late._at_exit = True
+	def writes():
+		display.lines(['cut'], task=before)
+		display.message('cut too', task=before)
+		display.lines(['late'], task=late)
+		display.message('late too', task=late)
+		display.message('about no command')
+	display.shut_at_exit(False)
+	thread = threading.Thread(target=writes)
+	thread.start()
+	thread.join()
+	display.lines(['main'], task=before)
+	assert out.getvalue() == '\nlate\nlate too\nabout no command\n\nmain'
+
+
+def test_the_reports_of_join_and_of_a_dry_run_meet_the_same_rule(out):
+	# join()'s report of a command and a dry run's line are about their commands as a command's own lines are: a thread other
+	# than the main one that reports once the exit hook has shut the display ( a daemon thread that was waiting for them )
+	# shows nothing of commands asked for before the exit, and the main thread's reports still show ( 1.81 showed both
+	# whatever the thread: the write the abort at exit needs )
+	executor = multiCMD.AsyncExecutor(max_threads=1, quiet=True)
+	executor.run_commands([[sys.executable, '-c', 'raise SystemExit(3)']])
+	executor.wait()
+	def report():
+		executor.join()
+		multiCMD.run_commands([['dry-run-line']], dry_run=True, quiet=False)
+	multiCMD._display.shut_at_exit(False)
+	thread = threading.Thread(target=report)
+	thread.start()
+	thread.join()
+	assert out.getvalue() == ''
+	report()
+	text = out.getvalue()
+	assert 'failed with return code: 3' in text and 'dry-run-line' in text, text
 
 
 def test_redraw_overwrites_the_last_cr_line(out):

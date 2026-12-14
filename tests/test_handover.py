@@ -11,7 +11,7 @@ import time
 import pytest
 
 import multiCMD
-from conftest import PACKAGE_ROOT, pid_gone
+from conftest import PACKAGE_ROOT, checked_pid, pid_gone
 
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='the exec wrapper runs on POSIX only')
 
@@ -64,7 +64,7 @@ def test_a_stop_inside_popen_runs_nothing(tmp_path, signame, where):
 	left = [pid for pid in started if not pid_gone(pid, wait=3)]
 	for pid in left:
 		try:
-			os.killpg(pid, signal.SIGKILL)
+			os.killpg(checked_pid(pid), signal.SIGKILL)
 		except OSError:
 			pass
 	assert proc.returncode == (130 if signame == 'SIGINT' else 128 + getattr(signal, signame)), proc.stderr

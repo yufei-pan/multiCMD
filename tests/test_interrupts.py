@@ -14,7 +14,7 @@ import _thread
 import pytest
 
 import multiCMD
-from conftest import PACKAGE_ROOT, pid_gone, sigint_main_after
+from conftest import PACKAGE_ROOT, checked_pid, pid_gone, sigint_main_after
 from multiCMD import AsyncExecutor, run_commands
 
 
@@ -186,9 +186,9 @@ def test_a_ctrl_c_while_the_command_starts_loses_it_only_inside_popen(launcher, 
 			inside_popen.extend(left)
 			for pid in left:
 				try:
-					os.killpg(pid, signal.SIGKILL)
+					os.killpg(checked_pid(pid), signal.SIGKILL)
 				except OSError:
-					os.kill(pid, signal.SIGKILL)
+					os.kill(checked_pid(pid), signal.SIGKILL)
 				os.waitpid(pid, 0)
 		else:
 			lost.extend(left)
@@ -198,7 +198,7 @@ def test_a_ctrl_c_while_the_command_starts_loses_it_only_inside_popen(launcher, 
 	for pid in lost:
 		for kill in (os.killpg, os.kill):
 			try:
-				kill(pid, signal.SIGKILL)
+				kill(checked_pid(pid), signal.SIGKILL)
 			except OSError:
 				pass
 	assert described == [], len(inside_popen)
@@ -377,7 +377,7 @@ def test_what_a_programs_handler_raises_into_a_serial_run_stops_the_run(monkeypa
 		pid = int(pidfile.read_text())
 		gone = pid_gone(pid, wait=2)
 		if not gone:
-			os.kill(pid, signal.SIGKILL)
+			os.kill(checked_pid(pid), signal.SIGKILL)
 		assert gone
 	# the next one never started
 	assert tasks[0]._finalized and tasks[1].returncode is None and tasks[1].start_time is None and not tasks[1]._finalized

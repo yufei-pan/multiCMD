@@ -461,10 +461,14 @@ commands on SIGTERM / SIGHUP (unless started with them ignored, as under `nohup`
 has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
 the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued, or
 waiting for descriptors, on one of multiCMD's threads fails (-1,
-"not started: the interpreter is exiting") instead of outliving the program (a command that ends once the exit has begun,
-as one it cut or killed does, prints no failure line, no closing line of dashes and no `Process exited` line, though output it
-was already printing can still show; its task records it); one run from an `atexit`
-handler after that, on the main thread, runs as usual. A program that handles SIGTERM itself, or runs
+"not started: the interpreter is exiting") instead of outliving the program. Output of the commands asked for before the
+exit shows while the exit hook stops them, and once the hook has run nothing more of it shows, what a finished command
+left running included; when the hook cut such a command short (one starting, running or still being read), it ends the
+last line with a newline (two cosmetic corners of that last line:
+[limitations](docs/limitations.md#the-exits-last-output-line-in-two-corners)). A command the exit cut or killed prints no failure line, no closing line of dashes and no
+`Process exited` line; tasks record it all. One run from an `atexit` handler after the hook, on the main thread, runs and
+shows as usual, and one of those not waited for can still abort the exit while its output is shown
+([limitations](docs/limitations.md#a-later-atexit-handlers-commands-can-abort-the-exit)). A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
 handler. A command not seen to exit a second after SIGKILL is no longer tracked; its pid is named on
 stderr, unless quiet. A child made by `os.fork()` stops none of its parent's commands, at its exit or with `kill_all()`;
@@ -586,6 +590,25 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
+## Upgrading to 1.82 from 1.81
+
+- Nothing needs doing.
+- Fix: a program that exited while output of commands it asked for before the exit was still being shown (commands that
+  had just ended, or what one left running) could abort at its very end (exit status 134, `_enter_buffered_busy`), most
+  often behind a slow reader of its stdout. Once the exit hook has run, nothing more of their output is shown (1.81
+  showed what their threads wrote until the interpreter froze them), what a finished command left running included, and
+  when the exit cut one of them short its last line is ended with a newline. Commands that an `atexit` handler running
+  after multiCMD's asks for are not covered: they show, and one not waited for can still abort the exit, as in 1.81
+  ([limitations](docs/limitations.md#a-later-atexit-handlers-commands-can-abort-the-exit)).
+- Changed: a program's own `atexit` handlers that run after multiCMD's (registered before it was imported) no longer see
+  that earlier output among their own; commands they run show as before.
+- Changed: the exit also ends the last line of a command still being read as it began (one whose background child
+  still holds its output), where 1.81 ended it only after a kill.
+- Changed: starts waiting behind another for descriptors no longer wake every 0.1 s (about 20 to 35 ms of CPU a second
+  with 500 waiting): a stop, and the start ahead of them leaving, wake them.
+- Changed: a call that stops because its shown command keeps printing into a stdout nobody reads (a program that imports
+  multiCMD) stops its running commands at once, where 1.81 did within 0.1 s.
+
 ## Upgrading to 1.81 from 1.80
 
 - Nothing needs doing.
@@ -612,9 +635,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   killed, or one whose background child still wrote to its output) prints no failure line, no closing line of dashes and no
   `Process exited with return code` line (1.80 printed them when the command's thread got that far); output it was already printing can still show, and when the exit killed commands it ends the last output line with a
   newline, as those lines did. Its task records the same as before.
-- Known, planned for 1.82 ([docs/limitations.md](docs/limitations.md)): a program that exits while output of commands it
-  started is still being shown (commands that just ended, or what one left running) can abort at its very end (exit
-  status 134, `_enter_buffered_busy`; 1.80 the same).
+- Known in 1.81, fixed in 1.82 (see above, for the commands asked for before the exit): a program that exits while output
+  of commands it started is still being shown (commands that just ended, or what one left running) can abort at its very
+  end (exit status 134, `_enter_buffered_busy`; 1.80 the same).
 
 ## Upgrading to 1.80 from 1.79
 

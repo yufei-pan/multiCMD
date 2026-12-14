@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from conftest import MULTICMD_PY, pid_gone
+from conftest import MULTICMD_PY, checked_pid, pid_gone
 import multiCMD
 
 posix_only = pytest.mark.skipif(os.name != 'posix', reason='SIGPIPE: POSIX only')
@@ -74,7 +74,7 @@ def wait_for_pidfiles(tmp_path, count):
 def kill_leftovers(pids):
 	for pid in pids:
 		try:
-			os.kill(pid, signal.SIGKILL)
+			os.kill(checked_pid(pid), signal.SIGKILL)
 		except OSError:
 			pass
 

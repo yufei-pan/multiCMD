@@ -522,36 +522,34 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-12-13 (C695), not the user's words: option (A), a known limitation with the README
   sentence 1.81 has.
 
-### Output still being shown when the program exits can abort it
-- Kind: deferred (1.82)
-- What the operator sees: a program that exits while output of commands it started is still being shown, from commands
-  the exit does not stop (ones that ended just before it, or what a finished command left running that still writes to
-  its output), can abort at its very end: exit status 134, `Fatal Python error: _enter_buffered_busy: could not acquire
-  lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` (or
-  `name='<stderr>'`). Measured on Python 3.9, 3.11 and 3.14 with 100 commands that each print 2,000 lines and end as the
-  exit begins (with or without one among them that the exit kills), or whose background child prints on: 4 exits in 180
-  (1.80: 3 in 90). Commands the exit killed while they printed did not abort it in 240 exits (1.80: 15 in 60).
-- Why: the exit hook stops the commands still running but waits for none of the threads writing output, so those of a
-  command that ended just before the exit, or of what one left running, run on; a thread that is inside a write to
-  stdout or stderr as the interpreter finalizes is frozen holding the stream's lock, and the interpreter's last flush of
-  that stream aborts the process. 1.81 prints no failure line, no closing line of dashes and no "Process exited" line for
-  a command whose output ends once the exit began (1.80 printed them when its thread got that far), nor the line that
-  says commands wait for descriptors, but output already read is still written.
-- Plan (1.82): its own design check: a bounded wait at exit for the threads still writing output, or a known limitation
-  (which needs the user's OK). The same check decides whether the exit ends the last output line whenever it finds one
-  open: 1.81 ends it only when it killed a command, so a command that ended just before the exit, or a second Ctrl-C
-  during the exit, can leave it open, as 1.80 could.
-- Revisit when: 1.82.
-- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's re-review; 1.80 has it too).
+### A later `atexit` handler's commands can abort the exit
+- Kind: deferred (1.83)
+- What the operator sees: a program with an `atexit` handler registered before `import multiCMD` (so that it runs after
+  multiCMD's exit hook) that runs commands without waiting for them (`wait_for_return=False`) and then pauses while their
+  output is still being shown can abort at its very end: exit status 134, `Fatal Python error: _enter_buffered_busy:
+  could not acquire lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon
+  threads`. 1.81 does the same. Seen with a handler whose command printed about 130 KB and which paused 30 ms, stdout read
+  slowly: 3 of 3 runs on Python 3.11 with 1.82 and with 1.81, 2 of 2 with 1.82 on 3.6 and on 3.14. A handler that does not
+  pause loses such output at the exit, as in 1.81. The abort of commands asked for before the exit is fixed in 1.82.
+- Why: the exit hook shuts the display for the commands asked for before the exit, so their threads are not inside a write
+  as the interpreter finalizes. The commands that the main thread asks for from a later handler show by design (it waits
+  for them, unless it did not ask to), and the threads that show a command it did not wait for can be inside a write as the
+  interpreter finalizes.
+- Plan (1.83): its own design check first: whether the exit can wait for those threads, or drop what they show, without
+  holding up the program or the output of a handler that waits.
+- Revisit when: 1.83.
+- Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review, with the output-end corner below).
 
-### Starts waiting for descriptors wake every 0.1 s
-- Kind: deferred (1.82)
-- What the operator sees: from 1.81 a start that finds no descriptor free waits for another command to end, and looks
-  again in short steps that grow to 0.1 s (1.80 failed such a start at once), so many waiting starts cost CPU for as long as
-  they wait: 300 `sleep 2` under a limit of 48 open files used 4.09 to 4.29 s of CPU in 32 s, against 2.86 to 3.05 s in
-  38 s with `max_threads=16`, where no start waits (two runs each). With about 500 waiting starts: 42 ms of CPU a second.
-- Why: nothing tells a waiting start that a command ended and gave descriptors back, so it looks on a timer.
-- Plan (1.82): wake the waiting starts at a command's end and at a stop, as a command's own wait is woken by the end of its
-  output.
-- Revisit when: 1.82.
-- Noted: 2026-12-13 (a deferral, not asked; found in 1.81's final review).
+### The exit's last output line in two corners
+- Kind: deferred (1.83)
+- What the operator sees: both are cosmetic. (a) A command whose output was read but whose closing line was not yet written
+  as the exit began gets no closing line, and when the exit cuts no other command short stdout ends without a newline
+  (1.81 the same). (b) When the exit begins while a command that has ended is still being read (what it left running keeps
+  its output open) and the program wrote its own last line after that command's last shown line, the exit adds an empty
+  line after the program's line (1.81 added none there).
+- Why: (a) between the end of a command's output and its closing line the command is in none of the registries the exit
+  looks at, so the exit does not end its open line for it, and the closing line is dropped. (b) the display writes each line
+  newline first, so it counts the last shown line of a command as open, and it does not see the program's own writes.
+- Plan (1.83): the same design check as the entry above, since both are about what the exit shows last.
+- Revisit when: 1.83.
+- Noted: 2026-12-14 (a deferral, not asked; found in 1.82's final review).

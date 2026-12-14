@@ -10,7 +10,7 @@ import time
 import pytest
 
 import multiCMD
-from conftest import PACKAGE_ROOT, pid_gone, sigint_main_after
+from conftest import PACKAGE_ROOT, checked_pid, pid_gone, sigint_main_after
 from multiCMD import AsyncExecutor, run_command, run_commands
 
 linux_only = pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
@@ -232,7 +232,18 @@ def test_exit_leaves_alone_what_a_finished_fire_and_forget_command_started(tmp_p
 	try:
 		assert not pid_gone(child, wait=0.5)
 	finally:
-		os.kill(child, signal.SIGKILL)
+		os.kill(checked_pid(child), signal.SIGKILL)
+
+
+@pytest.mark.parametrize('pid', [1, 0, -1, '0', ''])
+def test_a_pid_read_from_a_file_or_a_child_is_signalled_only_when_it_names_one_process(pid):
+	# the tests signal pids their commands wrote to files or printed: 0 would reach the test's own process group, -1 every
+	# process it may signal, 1 init. Such a pid fails the test instead ( an empty file: not a number )
+	with pytest.raises((AssertionError, ValueError)):
+		checked_pid(pid)
+	with pytest.raises((AssertionError, ValueError)):
+		pid_gone(pid)
+	assert checked_pid(' 4242\n') == 4242
 
 
 @pytest.mark.parametrize('exc', [KeyboardInterrupt, RuntimeError], ids=['ctrl-c', 'cannot-start'])
@@ -361,7 +372,7 @@ def test_a_sigterm_handlers_exit_leaves_no_command_running(tmp_path, how):
 	left = [pid for pid in started if not pid_gone(pid, wait=2)]
 	for pid in left:
 		try:
-			os.kill(pid, signal.SIGKILL)
+			os.kill(checked_pid(pid), signal.SIGKILL)
 		except OSError:
 			pass
 	# before ( fdc45b9 ): one more started after the exit hook had looked, and ran on
@@ -477,7 +488,7 @@ def test_a_command_started_as_the_exit_hook_begins_is_still_stopped(tmp_path):
 	left = [pid for pid in started if not pid_gone(pid, wait=2)]
 	for pid in left:
 		try:
-			os.kill(pid, signal.SIGKILL)
+			os.kill(checked_pid(pid), signal.SIGKILL)
 		except OSError:
 			pass
 	# before ( fc0c782 ): all three ran on
@@ -531,7 +542,7 @@ def test_a_ctrl_c_while_the_exit_hook_waits_kills_what_is_still_registered(tmp_p
 		if pid is not None:
 			try:
 				# ( the command and what it started: its own process group )
-				os.killpg(pid, signal.SIGKILL)
+				os.killpg(checked_pid(pid), signal.SIGKILL)
 			except OSError:
 				pass
 
@@ -558,6 +569,6 @@ def test_a_sigterm_handlers_exit_while_a_serial_run_drains_output_stops_what_hol
 	pid = int(pidfile.read_text())
 	gone = pid_gone(pid, wait=2)
 	if not gone:
-		os.kill(pid, signal.SIGKILL)
+		os.kill(checked_pid(pid), signal.SIGKILL)
 	# before ( fc0c782 ): the background sleep ran on
 	assert gone and not multiCMD._draining

@@ -142,8 +142,20 @@ def process_state(pid):
 	return out[:1]
 
 
+def checked_pid(pid):
+	'''
+	pid, which a test read from a file or a child's output and is about to signal ( or ask after, as pid_gone does ), as an int.
+	One of 1 or less fails the test instead: os.kill( 0 ) reaches the test's own process group, -1 every process the test may
+	signal, and 1 is init, which a kill would reach too; a check for 0 or -1 would pass as "gone" ( no process of that pid )
+	'''
+	pid = int(pid)
+	assert pid > 1, f'not signalling pid {pid}: read from a file or a child, it names no single process the test started'
+	return pid
+
+
 def pid_gone(pid, wait=3.0):
-	'''Whether a process has exited within wait seconds ( a zombie counts as exited )'''
+	'''Whether a process has exited within wait seconds ( a zombie counts as exited ); pid as checked_pid takes it'''
+	pid = checked_pid(pid)
 	deadline = time.monotonic() + wait
 	while True:
 		try:
