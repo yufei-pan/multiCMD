@@ -2,19 +2,13 @@
 
 Open work lives here and nowhere else (RULES, "Long work: the progress file"). Edit rows in place, in the commit that changes the work.
 
-State at 2026-12-15: v1.83 is the latest release (2026-12-14). No next version is queued: the two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
+State at 2026-12-21: v1.83 is the latest release (2026-12-14), pinned by cas-toolbox 2026.52.1. No next version is queued: the two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
 
 ## Goal
 - 2026-11-05, for every cas tool: "we improve the cas scripts iteratively. feel free to add scope / tasks if when doing some work, you noticed some other thing that can be improved with cas scripts." (the user; no goal for multiCMD alone is written in the repo)
 - Picks quoted in the repo that shape the countdown: 2026-11-13 "Wait out the countdown" (`input_with_timeout_and_countdown()` gives its default when the countdown ends); 2026-11-14 "Terminal only (Recommended)" (it reads the descriptor itself only at a terminal) and "Read on up to a terminal's line length (Recommended)" (docs/lessons-full.md).
 
 ## Open work
-
-### Full gates passed, waiting for a cas-toolbox roll-up to pin them
-Each row closes when a roll-up pins its version (cas/CLAUDE.md, the Monday roll-up's gate; cas-toolbox 2026.51.1 pins 1.80). Their records: docs/progress/multicmd-gates.md.
-- **1.81's full gate.** State: passed 2026-12-14 at first runs, no RERUN or FAILED line. hpcp 10.04, statblk 1.68 and statbtrfs 0.53 passed with 1.81 installed. Main's CI for its push (run 49183007723) is green; the 3.12 job's first attempt lost its runner, and that cause is written. A roll-up may pin 1.81.
-- **1.82's full gate.** State: passed 2026-12-14 at first runs but one. The EL7 VM's first run failed one test, whose cause is written: the test's own pipe resize on kernel 3.10, fixed in 1.83's tests. hpcp 10.04, statblk 1.68 and statbtrfs 0.53 passed with 1.82 installed. Main's CI for its push (run 49374243086) is green at the first attempt. A roll-up may pin 1.82.
-- **1.83's full gate.** State: passed 2026-12-14 at first runs, no RERUN or FAILED line. hpcp 10.04, statblk 1.68 and statbtrfs 0.53 passed with 1.83 installed. Main's CI for its push (run 49410333578) is green at the first attempt. A roll-up may pin 1.83.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
