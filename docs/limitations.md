@@ -9,6 +9,13 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: EL's stock pip stops being 9, or never.
 - Approved: 2026-11-06, the user chose "Known limitation (Recommended)". The dependents' line: 2026-11-06, the user chose "Extend it (Recommended)".
 
+### On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier
+- Kind: known limitation
+- What the operator sees: on a Mac's usual disk both end with `No such file or directory: .../bin/multicmd`, with pip 26.3 and later on every run; an older pip has removed the file by then, and a second run goes through. Remove the file if it is still there and run the same command again; with `pipx`, uninstall and install; `uv` upgrades as it is. From 1.84 on both go through.
+- Why: those releases install `multicmd` and `multiCMD`, one file on such a disk, and pip's list of the installed files names it twice. Nothing in a new release can change the list of the installed one.
+- Revisit when: pip takes such names for one, or never.
+- Approved: chief's decision C1250, 2026-12-24 (not the user's words); C1263 of the same day, a second wheel for macOS, left this part of it.
+
 ### The `multiCMD` spelling in a venv with a space in its path
 - Kind: known limitation
 - What the operator sees: With pip 10 or later, in a venv whose path has a space or is too long for the kernel's `#!` line, the `multiCMD` spelling does not start (the error varies: "bad interpreter", `import: command not found`), because pip gives a script file a plain `#!` line: use `multicmd`. With pip 9 no spelling starts in such a venv, as in 1.57. uv and system or `--user` installs are not affected.
