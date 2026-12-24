@@ -40,6 +40,10 @@ multicmd
 
 You can also just drop `multiCMD.py` into your project and import it directly.
 
+On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier with `No such file or directory: .../bin/multicmd`.
+Remove that file and run the same command again, once: later releases have a wheel for macOS, with which both go through (`uv`
+needs none of this). On a case-sensitive volume that wheel has no `multiCMD`: use `multicmd`.
+
 ## Command-line usage
 
 ```bash
@@ -596,6 +600,14 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.84 from 1.83
+
+- Nothing needs doing on Linux: the code and its wheel are those of 1.83, but for the version.
+- New: a second wheel, for macOS, without the command file `multiCMD`, so that `pip` can upgrade and uninstall multiCMD there. The
+  upgrade to 1.84 itself needs one file removed by hand, once: see [Install](#install).
+- On a Mac, `pip download multiCMD` fetches that wheel, which Linux refuses: for a Linux host, add
+  `--only-binary=:all: --platform manylinux2014_x86_64`.
 
 ## Upgrading to 1.83 from 1.82
 
