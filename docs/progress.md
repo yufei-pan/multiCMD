@@ -2,7 +2,7 @@
 
 Open work lives here and nowhere else (RULES, "Long work: the progress file"). Edit rows in place, in the commit that changes the work.
 
-State at 2026-12-24: v1.83 is the latest release (2026-12-14), pinned by cas-toolbox 2026.52.1; 1.84 is being made ready (below). The two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
+State at 2026-12-24: v1.84 is the latest release (2026-12-24); cas-toolbox 2026.52.1 pins 1.83. No next version is queued. The two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
 
 ## Goal
 - 2026-11-05, for every cas tool: "we improve the cas scripts iteratively. feel free to add scope / tasks if when doing some work, you noticed some other thing that can be improved with cas scripts." (the user; no goal for multiCMD alone is written in the repo)
@@ -10,8 +10,8 @@ State at 2026-12-24: v1.83 is the latest release (2026-12-14), pinned by cas-too
 
 ## Open work
 
-### multiCMD 1.84 (after 1.83)
-- **A second wheel for macOS, without the command file `multiCMD`,** so that `pip` can upgrade and uninstall multiCMD on a Mac (from pip 26.3 on it cannot: `multicmd` and `multiCMD` are one file on its usual disk). An ordinary release without a change of the code; the build script makes the wheel. State: built (feat/184, abb3372, 2026-12-24), in review, its suites running; then the push request, the release, and its full gate, with hpcp, statblk and statbtrfs beside it, by Sunday 2026-12-27, so that the week-53 roll-up pins it. From: chief's decisions C1263 and C1268, 2026-12-24, not the user's words.
+### multiCMD 1.84's full gate (before a cas-toolbox roll-up pins it)
+- **1.84's full gate.** State: begun 2026-12-24, the day of its release. Left: main's CI for its push (run 51685939253), the EL7 VM on 3.11, the Mac on 3.11 and 3.9.6 with a real upgrade there (1.83 by pip 26.3 and by Apple's pip to 1.84, the file removed once, an uninstall), hpcp, statblk and statbtrfs with 1.84 installed. By Sunday 2026-12-27; if it does not end by then, the week-53 roll-up pins 1.83.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
@@ -31,6 +31,11 @@ The user's rulings on how the cas repos are worked, one line each; a line change
 
 ## Questions waiting for the user
 - Decided questions, and the Calls to confirm of 1.71, are in docs/progress/questions-decided.md (moved there word for word on 2026-12-19). None is open.
+- **Calls to confirm from 1.84 (released 2026-12-24; no answer needed unless you would reverse one):**
+  - (1) Decided by chief, not by you: a second wheel for macOS in this package and in cas-toolbox, multiSSH3 and TSVZ (C1263; to undo: "no second wheel for macOS"), and a release for it alone (C1268). On a Mac's case-sensitive volume the command `multiCMD` is gone with it; `multicmd` stays.
+  - (2) On a Mac `pip` stops once more, at the upgrade to 1.84 itself: README says which file to remove. `uv` upgrades as it is.
+  - (3) The script that uploads your packages has a new step for it, for any package with two command files that differ in case alone; the others go out byte for byte as before.
+  - (4) Adding the wheel to the release 1.83 instead was first decided, then denied by the permission check, and was not tried another way.
 - **Calls to confirm from 1.80 (released 2026-12-13; no answer needed unless you would reverse one):** (1) no pidfd, though the row and the request named it: the design check found an age-scaled step on a lock that a stop and the output's end release reaches your condition on every platform and Python (the pidfd needs Linux 5.3+ with Python 3.9+, one more descriptor per command, and still a wake for a stop). (2) A command's first second takes more CPU than in 1.79 (up to about 1.8 times; on a busy host up to about 1.3 times for its first few seconds), its wakeups the same; it evens out within seconds. (3) Found up to a step later than in 1.79 (at most a 600th of the command's age, at most 0.1 s): an exit while something the command started holds its output open, a stop after stdout's reader quits, `_thread.interrupt_main()`; a real Ctrl-C is as before (checked on Linux). (4) `Task.stop` is now a property: `del task.stop` raises and a `Task` made without `__init__` reads False; no lessons entry (reads, writes, `vars()`, pickles and copies are as in 1.79). (5) The clock behaviour is a known limitation by chief's decision C674; its scope also covers macOS before Python 3.14 (in the build's reading of CPython's source, missed by the question's text, the README line at the tag and the first draft of the notes; fixed in the published notes and on main). (6) The last wording fixes (03996ab, 790d17f) were made by the main session and checked with the suite, not re-read again; the notes were re-read once and its points applied.
 
 ## Closed
