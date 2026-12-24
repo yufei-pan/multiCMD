@@ -2,13 +2,16 @@
 
 Open work lives here and nowhere else (RULES, "Long work: the progress file"). Edit rows in place, in the commit that changes the work.
 
-State at 2026-12-21: v1.83 is the latest release (2026-12-14), pinned by cas-toolbox 2026.52.1. No next version is queued: the two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
+State at 2026-12-24: v1.83 is the latest release (2026-12-14), pinned by cas-toolbox 2026.52.1; 1.84 is being made ready (below). The two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
 
 ## Goal
 - 2026-11-05, for every cas tool: "we improve the cas scripts iteratively. feel free to add scope / tasks if when doing some work, you noticed some other thing that can be improved with cas scripts." (the user; no goal for multiCMD alone is written in the repo)
 - Picks quoted in the repo that shape the countdown: 2026-11-13 "Wait out the countdown" (`input_with_timeout_and_countdown()` gives its default when the countdown ends); 2026-11-14 "Terminal only (Recommended)" (it reads the descriptor itself only at a terminal) and "Read on up to a terminal's line length (Recommended)" (docs/lessons-full.md).
 
 ## Open work
+
+### multiCMD 1.84 (after 1.83)
+- **A second wheel for macOS, without the command file `multiCMD`,** so that `pip` can upgrade and uninstall multiCMD on a Mac (from pip 26.3 on it cannot: `multicmd` and `multiCMD` are one file on its usual disk). An ordinary release without a change of the code; the build script makes the wheel. State: built (feat/184, abb3372, 2026-12-24), in review, its suites running; then the push request, the release, and its full gate, with hpcp, statblk and statbtrfs beside it, by Sunday 2026-12-27, so that the week-53 roll-up pins it. From: chief's decisions C1263 and C1268, 2026-12-24, not the user's words.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
