@@ -3020,7 +3020,7 @@ def _whole_number(word, line):
 			and a last $ or ` where the shell writes on to it: to decimal digits, so that no other number can stand there
 		line: The input line ( str )
 	@returns:
-		str | None: The number, None where the two make none. A blank before a minus sign ( total--3 is no sum to bash ), but no other: p[ 8]
+		str | None: The number, None where the two make none. A blank before a sign ( total--3 is no sum to bash ), but no other: p[ 8]
 			is not p[8] where p has names for keys, and ${v% 8} is not ${v%8}
 	'''
 	line = line.strip(' \t')
@@ -3031,7 +3031,9 @@ def _whole_number(word, line):
 	base, digits = number.groups()
 	try:
 		base = int(base or (16 if 'x' in digits.lower() else 8 if word.startswith('0') else 10))
-		return None if word[-1] in '$`' and base != 10 else str(int(digits, base)).replace('-', ' -')
+		# the sign stays as written, a + too: `100 +5` is a sum only with it
+		sign = ' ' + digits[0] if digits[0] in '+-' else ''
+		return None if word[-1] in '$`' and base != 10 else sign + str(abs(int(digits, base)))
 	except ValueError:
 		return None
 

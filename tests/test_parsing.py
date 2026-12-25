@@ -115,7 +115,7 @@ def test_inside_a_sum_a_line_is_a_whole_number_or_its_command_does_not_run(tmp_p
 	# digits that the template writes next to a line's make one number with them, in every shell; total--3 is an error to bash, and a[0]--3 too
 	sums = [('10#{} + 1', '08', 9), ('10#"{}"', '-3', -3), ('0x{}', 'fF', 255), ('16#{}', 'ff', 255), ('0{}', '644', 420), ('1{} - 100', '08', 8), ('{}00', '08', 800),
 		('{}50', '0', 50), ('{}000', '3 ', 3000), ('{}00', '0x1F', 7936), ('0x{}00', '1F', 7936), ('16#{}00', 'ff', 65280), ('0{}0', '7', 56), ('{}#ff', '16', 255), ('{}0{}', '08', 8008),
-		('v-{}', '-3', 3), ('v +{}', '+3', 3), ('{}-{}', '-3', 0)] + ([('a[0]-{}', '-3', 3)] if shell[0] == 'bash' else [])
+		('v-{}', '-3', 3), ('v +{}', '+3', 3), ('{}-{}', '-3', 0), ('100 {}', '+5', 105), ('100 {}', '-0', 100), ('100 {}00', '+5', 600), ('v+{}', '+5', 5)] + ([('a[0]-{}', '-3', 3)] if shell[0] == 'bash' else [])
 	wrong += [(template, line) for template, line, answer in sums if _ran(shell, 'echo $(( %s ))' % template, line, tmp_path).stdout != f'{answer}\n']
 	# no blank before the number, which would be a part of a key or a pattern
 	wrong += [(template, line) for template, line, answer in [('v=1238; echo $(( ${v%{}} + 1 ))', '8', 124), ('v=00; echo $(( {}$v + {}${v} + 10#{}$(echo 0) ))', '08', 1680)] + ([('declare -A p; p[8]=80; echo $(( p[{}] + ${p[{}]} ))', '08', 160)] if shell[0] == 'bash' else [])
