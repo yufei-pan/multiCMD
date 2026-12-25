@@ -104,18 +104,22 @@ def test_inside_a_sum_a_line_is_a_whole_number_or_its_command_does_not_run(tmp_p
 		if _ran(shell, template, line, tmp_path).stdout.split()[:1] != [f'n={answer}']]
 	# never another number or a 0 in its place, and nothing of the template runs: an error inside the "$( )" alone would leave `rm -rf "/jobs/"`
 	job = 'echo rm -rf "/jobs/$(printf %%06d $(( %s )))"'
-	refused = [(template, '', line) for template in ['echo before; ' + template for template in _SUMS] + [job % '{}']
-		for line in ('x', '3.5', '3 apples', '3[7]', '10-20', '2026-12-25', '1 2', '-', '--3', '0x', 'ff', '1_000', 'a\\tb')]
-	refused += [(job % (before + '{}'), before, line) for before, line in (('10#', 'x'), ('10#', '3 4'), ('10#', ''), ('0x', 'x'), ('2#', '3'), ('1', '-3'))]
-	refused += [('v=1; ' + job % '${v}{}', '}', '3')]
-	for template, before, line in refused:
+	refused = [(template, '{}', line) for template in ['echo before; ' + template for template in _SUMS] + [job % '{}']
+		for line in ('x', '3.5', '3 apples', '3[7]', '10-20', '2026-12-25', '1 2', '-', '--3', '0x', 'ff', '1_000', '3$', 'a\\tb')]
+	refused += [(job % word, word, line) for word, line in (('10#{}', 'x'), ('10#{}', '3 4'), ('10#{}', ''), ('0x{}', 'x'), ('2#{}', '3'), ('1{}', '-3'), ('{}k', '8'), ('{}000', '-'), ('{}{}', '-3'))]
+	refused += [('v=1; ' + job % '${v}{}', '}{}', '3'), ('v=1; ' + job % '$v{}', '$v{}', '3'), ('v=1; ' + job % '0x{}$v', '0x{}$', '1F'), ('v=1; ' + job % '{}`echo 0`', '{}`', '0x1F')]
+	for template, word, line in refused:
 		proc = _ran(shell, template, line, tmp_path)
-		if proc.returncode != 2 or proc.stdout != f'not a whole number, as {{}} inside $(( )) has to be: {before}{line}\n':
+		if proc.returncode != 2 or proc.stdout != f'not a whole number, as {{}} inside $(( )) has to be: {word.replace("{}", line)}\n':
 			wrong.append((template, line, proc.returncode, proc.stdout))
-	# a number that the template begins goes on with the line's, in every shell; total--3 is an error to bash, and a[0]--3 too
+	# digits that the template writes next to a line's make one number with them, in every shell; total--3 is an error to bash, and a[0]--3 too
 	sums = [('10#{} + 1', '08', 9), ('10#"{}"', '-3', -3), ('0x{}', 'fF', 255), ('16#{}', 'ff', 255), ('0{}', '644', 420), ('1{} - 100', '08', 8), ('{}00', '08', 800),
+		('{}50', '0', 50), ('{}000', '3 ', 3000), ('{}00', '0x1F', 7936), ('0x{}00', '1F', 7936), ('16#{}00', 'ff', 65280), ('0{}0', '7', 56), ('{}#ff', '16', 255), ('{}0{}', '08', 8008),
 		('v-{}', '-3', 3), ('v +{}', '+3', 3), ('{}-{}', '-3', 0)] + ([('a[0]-{}', '-3', 3)] if shell[0] == 'bash' else [])
 	wrong += [(template, line) for template, line, answer in sums if _ran(shell, 'echo $(( %s ))' % template, line, tmp_path).stdout != f'{answer}\n']
+	# no blank before the number, which would be a part of a key or a pattern
+	wrong += [(template, line) for template, line, answer in [('v=1238; echo $(( ${v%{}} + 1 ))', '8', 124), ('v=00; echo $(( {}$v + {}${v} + 10#{}$(echo 0) ))', '08', 1680)] + ([('declare -A p; p[8]=80; echo $(( p[{}] + ${p[{}]} ))', '08', 160)] if shell[0] == 'bash' else [])
+		if _ran(shell, template, line, tmp_path).stdout != f'{answer}\n']
 	# beside the sum the line stays as it is, and in a function, whose $1 is its own, the sum has the line's number too
 	assert _ran(shell, 'f() { echo "$1" $(( {} + 1 )); }; f "{}"; f a', '08', tmp_path).stdout == '08 9\na 9\n'
 	assert wrong == []
@@ -124,13 +128,14 @@ def test_inside_a_sum_a_line_is_a_whole_number_or_its_command_does_not_run(tmp_p
 def test_only_the_digits_that_every_shell_reads_are_a_number_in_a_sum():
 	# ( an Arabic-Indic, a fullwidth and a superscript digit: int() takes the first two )
 	for line, number in (('3', '3'), ('\u0663', None), ('\uff13', None), ('\xb2', None), ('3\n', None)):
-		assert multiCMD._whole_number('', line) == number, repr(line)
+		assert multiCMD._whole_number('{}', line) == number, repr(line)
 
 
 def test_shell_template_keeps_the_placeholder_out_of_the_shell_code():
-	# ( but for a number inside $(( )): the pieces of the script around each, and what begins it )
-	assert multiCMD._shell_template('echo $(({}+1)) {} $(( 10#{} ))') == (['echo $(( ', '+1)) "$1" $((  ', ' ))'], ['', '10#'])
-	assert multiCMD._shell_template('echo $(( 10#"{}" + \'{}\' )) "{}"') == (['echo $((  ', ' +  ', ' )) "$1"'], ['10#', ''])
+	# ( but for a number inside $(( )): the pieces of the script around each, and the word it stands in )
+	assert multiCMD._shell_template('echo $(({}+1)) {} $(( 10#{} ))') == (['echo $((', '+1)) "$1" $(( ', ' ))'], ['{}', '10#{}'])
+	assert multiCMD._shell_template('echo $(( 10#"{}" + \'{}\' )) "{}"') == (['echo $(( ', ' + ', ' )) "$1"'], ['10#{}', '{}'])
+	assert multiCMD._shell_template('echo $(( 0x{}00 - "{}"{} ))') == (['echo $(( ', ' - ', ' ))'], ['0x{}00', '{}{}'])
 	assert multiCMD._shell_template('echo $(( $(wc -l < {}) + 1 )) "{}"') == (['echo $(( $(wc -l < "$1") + 1 )) "$1"'], [])
 	assert multiCMD._shell_template('echo {}') == (['echo "$1"'], [])
 	assert multiCMD._shell_template('echo "x{}y"') == (['echo "x$1y"'], [])

@@ -3004,28 +3004,34 @@ def _shell_argv(command):
 
 # a case statement, from its head to an esac ( `echo in case of x; case ...`: from the second )
 _CASE_RX = re.compile(r'(?<![\w$-])case\s(?:(?![\s;]case\s).)+?\sin\s.*?\besac\b', re.S)
-# a {} straight inside $(( )), with what begins its number there ( 10#{}, 0x{}, 1{} ) and quotes of its own ( \" inside "`...`" )
-_IN_SUM_RX = re.compile(r'''([\w#]*)(\\?["']|)\{\}\2''')
+# a {} straight inside $(( )), with what the template writes next to it ( 10#{}, 0x{}00, {}{} ), quotes of its own ( \" inside "`...`" ), and
+# the first character of a $v or $( ) right behind
+_IN_SUM_RX = re.compile(r'''([\w#]*)(\\?["']|)\{\}\2((?:[\w#]|\{\})*)(?=([$`]?))''')
 # what the command of a line that is no number there does before its template begins: an error inside the template would end the
 # innermost $( ) alone, and the rest would run on
 _NO_NUMBER = 'printf "not a whole number, as {} inside \\$(( )) has to be: %s\\n" "$1" >&2; exit 2; '
 
-def _whole_number(before, line):
+def _whole_number(word, line):
 	'''
-	The whole number that a {} straight inside $(( )) stands for, as decimal digits ( internal )
+	The whole number that a {} straight inside $(( )) makes with what is written next to it, as decimal digits ( internal )
 	Read here, so that no shell reads the line itself: to a shell 08 is a bad octal number, x is 0, 10-20 is a sum, and dash has no 10#
 	@params:
-		before: What the template begins the number with: mostly '', or a base or digits ( '10#', '0x', '1'; '0' is octal, as in C )
+		word: The number as the template has it: mostly '{}', or with a base or digits ( '10#{}', '0x{}', '{}000'; '0{}' is octal, as in C ),
+			and a last $ or ` where the shell writes on to it: to decimal digits, so that no other number can stand there
 		line: The input line ( str )
 	@returns:
-		str | None: The number, None where the two make none
+		str | None: The number, None where the two make none. A blank before a minus sign ( total--3 is no sum to bash ), but no other: p[ 8]
+			is not p[8] where p has names for keys, and ${v% 8} is not ${v%8}
 	'''
-	number = re.fullmatch(r'(?:([0-9]+)#)?([ \t]*[+-]?[0-9a-zA-Z]+[ \t]*)', before + line)
-	if not number:
+	line = line.strip(' \t')
+	number = re.fullmatch(r'(?:([0-9]+)#)?([+-]?[0-9a-zA-Z]+)', word.rstrip('$`').replace('{}', line))
+	if not number or not line[-1:].isalnum():
+		# ( the last: a line - is none, though {}000 makes -000 of it )
 		return None
 	base, digits = number.groups()
 	try:
-		return str(int(digits, int(base or (16 if 'x' in digits.lower() else 8 if before.startswith('0') else 10))))
+		base = int(base or (16 if 'x' in digits.lower() else 8 if word.startswith('0') else 10))
+		return None if word[-1] in '$`' and base != 10 else str(int(digits, base)).replace('-', ' -')
 	except ValueError:
 		return None
 
@@ -3041,11 +3047,11 @@ def _shell_template(template):
 		template: The command template ( str )
 	@returns:
 		tuple[list[str], list[str]]: The script for /bin/sh -c, to run with the line as its first positional parameter, in the pieces
-			between those numbers; and what the template begins each number with ( see _whole_number ). Every $(( opens a sum here, as in dash
+			between those numbers; and each number as the template has it ( see _whole_number ). Every $(( opens a sum here, as in dash
 	'''
 	if '{}' not in template:
 		return [template + ' "$1"'], []
-	out, begins = [], []
+	out, words = [], []
 	# the quotes {} sits in: None, "'", '"', or '((' inside $(( )), where the shell splits nothing and dash takes no quotes
 	quote = None
 	# what ends the innermost substitution or parenthesis, and the ( quote, end ) around each open one
@@ -3055,9 +3061,9 @@ def _shell_template(template):
 		in_sum = quote == '((' and _IN_SUM_RX.match(template, i)
 		if in_sum:
 			# ( behind ${v} or $( ) only the shell knows what begins it: with that last character no line makes a number )
-			begins.append(template[i - 1] * (template[i - 1] in '$})`') + in_sum.group(1))
-			# a NUL, which no argument can hold, for the number ( the blank: total-{} with -3 would be total--3, which is no sum to bash )
-			out.append(' \0')
+			words.append(template[i - 1] * (template[i - 1] in '$})`') + in_sum.group(1) + '{}' + in_sum.group(3) + in_sum.group(4))
+			# a NUL, which no argument can hold, for the number
+			out.append('\0')
 			i = in_sum.end()
 			continue
 		if template.startswith('{}', i):
@@ -3096,7 +3102,7 @@ def _shell_template(template):
 			quote = None
 		out.append(char)
 		i += 1
-	return ''.join(out).split('\0'), begins
+	return ''.join(out).split('\0'), words
 
 def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, extra_env=None, pass_fds=(), dry_run=False):
 	'''
@@ -3858,13 +3864,13 @@ def _fill_templates(templates, lines, shell=False):
 		raise ValueError('-a with --shell needs a POSIX shell')
 	commands = []
 	for template in templates:
-		pieces, begins = _shell_template(template) if shell else (None, None)
+		pieces, words = _shell_template(template) if shell else (None, None)
 		argv = None if shell else _split_command(template)
 		for line in lines:
 			if shell:
-				numbers = [_whole_number(before, line) for before in begins]
+				numbers = [_whole_number(word, line) for word in words]
 				if None in numbers:
-					commands.append(['/bin/sh', '-c', _NO_NUMBER + '$1'.join(pieces), 'mcmd', begins[numbers.index(None)] + line])
+					commands.append(['/bin/sh', '-c', _NO_NUMBER + '$1'.join(pieces), 'mcmd', words[numbers.index(None)].replace('{}', line)])
 				else:
 					commands.append(['/bin/sh', '-c', ''.join(piece + number for piece, number in zip(pieces, numbers + [''])), 'mcmd', line])
 			elif any('{}' in arg for arg in argv):

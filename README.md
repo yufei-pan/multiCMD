@@ -215,10 +215,12 @@ With `--shell`, an `-a` line is never pasted into the shell code: it is passed t
 `/bin/sh -c` as `"$1"`, so `{}` may be written bare, as `"{}"` or as `'{}'`, and is one
 argument either way. Only straight inside `$(( ))` it becomes a number, which mcmd reads itself and
 writes in decimal: the line has to be a whole number, as `-3` or `0x1F`, and `08` and `010` are 8
-and 10 (`seq -w`). The command of any other line does not run, says so and exits 2. Whatever else
-reads the argument, or a piece of it, as code or as a sum still does (`eval`, `sh -c`, a command for
-`ssh`, `let` and the shell's other arithmetic, a `$( )` inside `$(( ))`): put only lines you trust
-there. A dry run shows this as `/bin/sh -c 'echo "$1"' mcmd LINE`.
+and 10 (`seq -w`). Digits or a base next to the `{}` belong to its number (`{}000`, `10#{}`);
+right behind a name, `$v` or `$( )` it is none (`${v}{}`). Where there is no whole number, the command
+does not run, says so and exits 2. Whatever else reads the argument, or a piece of it, as code or as
+a sum still does (`eval`, `sh -c`, a command for `ssh`, `let` and the shell's other arithmetic, a
+`$( )` inside `$(( ))`): put only lines you trust there. A dry run shows this as
+`/bin/sh -c 'echo "$1"' mcmd LINE`.
 
 ### Output in parallel runs
 
@@ -606,8 +608,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
   starts a comment, as in a shell script (up to 1.84 it and the words behind it were arguments): quote one that begins an
   argument. With `-p` / `parse=True`, `host[1-0]` now runs on `host1-0`, before on `host`. With `--shell -a`, a `{}` inside
-  `$(( ))` takes whole numbers only, no name and no sum, and a leading 0 no longer makes one octal (`010` is 10, before 8). And an
-  `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
+  `$(( ))` takes whole numbers only, no name and no sum, and none right behind a variable (`${v}{}`); a leading 0 no longer
+  makes one octal (`010` is 10, before 8). And an `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
 - Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
   raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
   after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
