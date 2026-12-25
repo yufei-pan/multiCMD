@@ -1896,9 +1896,9 @@ def _group_alive(proc, pgid):
 		pass
 	return True
 
-def _wait_all(commands, timeout):
+def _wait_all(commands, timeout, groups=False):
 	'''
-	Wait up to timeout seconds in total for commands to exit ( internal )
+	Wait up to timeout seconds in total for commands to exit, with groups for all that is in their process groups too ( internal )
 	@returns:
 		bool: Whether all of them exited
 	'''
@@ -1906,8 +1906,8 @@ def _wait_all(commands, timeout):
 	# ( Popen.wait()'s own loop )
 	delay = 0.0005
 	while True:
-		for proc, _ in commands:
-			if proc.poll() is None:
+		for proc, pgid in commands:
+			if proc.poll() is None or groups and _group_alive(proc, pgid):
 				break
 		else:
 			return True
@@ -1940,7 +1940,7 @@ def _kill_commands(commands, first_signal, quiet=False):
 	Stop commands and everything they started ( internal )
 
 	POSIX: first_signal, 0.01s later SIGTERM and SIGCONT ( a stopped process acts on signals only
-	once continued ), up to 1s for the commands to exit, then SIGKILL for any group that still has
+	once continued ), up to 1s for the commands and what they started to exit, then SIGKILL for any group that still has
 	members and up to 1s more. Every signal goes to the whole process group, and each step goes to
 	every command before waiting, so the total stays near 2s however many commands there are.
 	Windows: terminate(), up to 1s, kill(), up to 1s.
@@ -1981,7 +1981,7 @@ def _kill_commands(commands, first_signal, quiet=False):
 	for proc, pgid in commands:
 		_send(proc, pgid, signal.SIGTERM)
 		_send(proc, pgid, signal.SIGCONT)
-	_wait_all(commands, 1)
+	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
 	for proc, pgid in leftovers:
 		_send(proc, pgid, signal.SIGKILL)

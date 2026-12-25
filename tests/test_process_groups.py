@@ -126,6 +126,14 @@ def test_kill_commands_continues_stopped_commands(launcher):
 	assert proc.poll() is not None
 
 
+def test_a_stop_gives_what_a_shell_started_its_time_to_clean_up(tmp_path):
+	# ( `rsync ... && echo ok` under a shell ) up to 1.84 the job was killed once its shell was gone, about 20 ms after the stop
+	marker = tmp_path / 'cleaned'
+	job = f"trap 'sleep 0.3; touch {marker}; exit' TERM INT; echo ready; while :; do sleep 0.02; done"
+	task = multiCMD.run_command(['sh', '-c', 'sh -c "$1" & wait; :', 'sh', job], timeout=0.5, quiet=True, return_object=True)
+	assert task.returncode == 124 and marker.exists()
+
+
 def test_kill_commands_escalates_to_sigkill(launcher):
 	proc, pgid = multiCMD._spawn(['sh', '-c', 'trap "" INT TERM; echo ready; while :; do sleep 0.1; done'],
 		subprocess.PIPE, subprocess.DEVNULL)
