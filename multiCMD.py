@@ -270,7 +270,7 @@ class CommandError(Exception):
 	'''
 	def __init__(self, tasks, total=None):
 		self.tasks = list(tasks)
-		total = len(self.tasks) if total is None else total
+		self._total = total = len(self.tasks) if total is None else total
 		lines = [f'Commands failed ({len(self.tasks)} of {total}):']
 		for task in self.tasks:
 			line = f'  [rc {task.returncode}] {_quote_command(task.command)}'
@@ -279,6 +279,11 @@ class CommandError(Exception):
 				line += ': ' + last
 			lines.append(line)
 		super().__init__('\n'.join(lines))
+
+	def __reduce__(self):
+		# ( an exception is unpickled from its message alone, which this one is not made from: a worker of a process pool that
+		# raised it left the pool waiting for good )
+		return type(self), (self.tasks, self._total)
 
 class _Call:
 	'''
