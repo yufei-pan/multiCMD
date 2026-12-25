@@ -388,6 +388,14 @@ _START_WAIT = 1
 # comes out of one is what a signal handler of the program's raised on the main thread: an interrupt
 _CANNOT_START = (RuntimeError, MemoryError)
 
+def _refuse_as_python_ends():
+	'''
+	What Python 3.12 and later answer a thread's start with as the interpreter finalizes ( from a __del__, after the atexit handlers ), on
+	every Python ( internal ): before, the thread never ran, and the wait for it never ended
+	'''
+	if sys.is_finalizing():
+		raise RuntimeError("can't create new thread at interpreter shutdown")
+
 def _start_in_helper(thread, done, failed):
 	'''threading.Thread.start( thread ) in a thread no signal handler runs in ( internal, see _Thread.start )'''
 	try:
@@ -435,6 +443,7 @@ class _Thread(threading.Thread):
 		'''
 		if _thread.get_ident() != threading.main_thread().ident:
 			return super().start()
+		_refuse_as_python_ends()
 		done, failed, helper = _Done(), [], []
 		try:
 			helper.extend(map(_thread.start_new_thread, (_start_in_helper,), ((self, done, failed),)))
@@ -489,6 +498,7 @@ class _BareThread:
 		self._pid = os.getpid()
 
 	def start(self):
+		_refuse_as_python_ends()
 		self.ident.extend(map(_thread.start_new_thread, (self._run,), ((),)))
 
 	def _run(self):
@@ -2021,9 +2031,9 @@ def _cut_by_exit(task):
 	and pool threads whose caller gave up waiting, and a program's own daemon threads that call it ), and are frozen once they
 	are done: a command they start then outlives the program. A thread that is not a daemon is joined before the hook runs
 	( by threading, before any atexit handler ): its call has finished by then, or the exit waits for it as it waits for any
-	call that has not returned ( a Ctrl-C ends that wait ). The main thread is the one exiting: a command it runs from an atexit handler, a weakref.finalize
-	callback or a __del__ that runs after the hook ( registered before multiCMD was imported ) runs as it always has,
-	and so do the other commands of a call it makes then ( it is waiting for them, unless it
+	call that has not returned ( a Ctrl-C ends that wait ). The main thread is the one exiting: a command it runs from an atexit handler or a
+	weakref.finalize callback that runs after the hook ( registered before multiCMD was imported ) runs as it always has ( one from a
+	__del__ later still fails: _refuse_as_python_ends ), and so do the other commands of a call it makes then ( it is waiting for them, unless it
 	did not ask to: what it leaves running then is not stopped at exit, as before 1.55, and shows nothing, see
 	_Display.shut_at_exit ).
 	'''
@@ -2994,10 +3004,17 @@ def _shell_argv(command):
 
 # a case statement, from its head to an esac ( `echo in case of x; case ...`: from the second )
 _CASE_RX = re.compile(r'(?<![\w$-])case\s(?:(?![\s;]case\s).)+?\sin\s.*?\besac\b', re.S)
-# a line that can stand inside $(( )), where the shell takes any other text for a sum of its own; and what the command of a line that
-# cannot does before its template begins: an error inside the template would end the innermost $( ) alone, and the rest would run on
-_WHOLE_NUMBER = re.compile(r'[ \t]*[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)[ \t]*')
-_NO_NUMBER = 'echo "not a whole number, as {} inside \\$(( )) has to be: $1" >&2; exit 2; '
+# a line that can stand inside $(( )), where the shell takes any other text for a sum of its own: a whole number, looked at with the three
+# characters that the template has before its {}, as the shell reads them together. A leading 0 makes a number octal ( 08 is none ), but
+# not one that the template begins
+_WHOLE_NUMBER = re.compile(r'''(?sx) (?:
+	(?: .0[xX] | 16\# ) [0-9a-fA-F]+	# 0x{} and 16#{}
+	| .. [\w\#] [0-9]+	# 10#{}, 1{} and name{}
+	| (?: .. [^\w\#] [ \t]* | .. [^\#] [ \t]* [+-] ) (?: 0[xX][0-9a-fA-F]+ | 0[0-7]* | [1-9][0-9]* )
+	) [ \t]*''')
+# and what the command of any other line does before its template begins: an error inside the template would end the innermost $( ) alone,
+# and the rest would run on
+_NO_NUMBER = 'printf "not a whole number to the shell, as {} inside \\$(( )) has to be (zero-padded: 10#{}, in bash): %s\\n" "$1" >&2; exit 2; '
 
 def _shell_template(template):
 	'''
@@ -3009,12 +3026,13 @@ def _shell_template(template):
 	@params:
 		template: The command template ( str )
 	@returns:
-		tuple[str, bool]: The script for /bin/sh -c, to run with the line as its first positional parameter; and whether a {} stands
-			inside $(( )): then only for a line that is a whole number ( _fill_templates ). Every $(( opens a sum here, as in dash
+		tuple[str, list[str]]: The script for /bin/sh -c, to run with the line as its first positional parameter; and the three
+			characters before each {} inside $(( )): with one, it is only for a line that is a whole number there ( _fill_templates ).
+			Every $(( opens a sum here, as in dash
 	'''
 	if '{}' not in template:
-		return template + ' "$1"', False
-	out, in_sum = [], False
+		return template + ' "$1"', []
+	out, in_sums = [], []
 	# the quotes {} sits in: None, "'", '"', or '((' inside $(( )), where the shell splits nothing and dash takes no quotes
 	quote = None
 	# what ends the innermost substitution or parenthesis, and the ( quote, end ) around each open one
@@ -3023,7 +3041,8 @@ def _shell_template(template):
 	while i < len(template):
 		if template.startswith('{}', i):
 			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
-			in_sum = in_sum or quote == '(('
+			if quote == '((':
+				in_sums.append(template[i - 3:i])
 			i += 2
 			continue
 		char = template[i]
@@ -3058,7 +3077,7 @@ def _shell_template(template):
 			quote = None
 		out.append(char)
 		i += 1
-	return ''.join(out), in_sum
+	return ''.join(out), in_sums
 
 def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, extra_env=None, pass_fds=(), dry_run=False):
 	'''
@@ -3806,7 +3825,7 @@ def _fill_templates(templates, lines, shell=False):
 	The line is substituted after the template is split into arguments, so it always stays one
 	argument; a template without {} gets the line as its last argument. In shell mode the line is
 	never put into the shell code: it is passed as "$1" to /bin/sh -c ( see _shell_template ). Where a template
-	has a {} inside $(( )), the command of a line that is no whole number only says so and exits 2.
+	has a {} inside $(( )), the command of a line that is no whole number to the shell there only says so and exits 2.
 	@params:
 		templates: The command templates ( list[str] )
 		lines: The input lines ( list[str] )
@@ -3820,11 +3839,12 @@ def _fill_templates(templates, lines, shell=False):
 		raise ValueError('-a with --shell needs a POSIX shell')
 	commands = []
 	for template in templates:
-		script, in_sum = _shell_template(template) if shell else (None, False)
+		script, in_sums = _shell_template(template) if shell else (None, [])
 		argv = None if shell else _split_command(template)
 		for line in lines:
 			if shell:
-				commands.append(['/bin/sh', '-c', _NO_NUMBER + script if in_sum and not _WHOLE_NUMBER.fullmatch(line) else script, 'mcmd', line])
+				fits = all(_WHOLE_NUMBER.fullmatch(before + line) for before in in_sums)
+				commands.append(['/bin/sh', '-c', script if fits else _NO_NUMBER + script, 'mcmd', line])
 			elif any('{}' in arg for arg in argv):
 				commands.append([arg.replace('{}', line) for arg in argv])
 			else:

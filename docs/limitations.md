@@ -90,10 +90,11 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### A handler's `RuntimeError` or `MemoryError` just before a command's thread exists counts as a failed start
 - Kind: known limitation
 - What the operator sees: a program's own signal handler raises a `RuntimeError` or a `MemoryError`, which is also what a thread
-  that cannot start raises, in the microsecond before the C call that makes a command's thread. The command is recorded as -1
-  (a pool says "started 7 of 8 threads" and runs on with the others; a fire-and-forget batch starts the others), the commands
-  after it go on, and the exception is not raised: 2 of 4,000 aimed at the first 1.5 ms of a serial call, on Python 3.11 and
-  3.14 each. Any other exception, and these once the call is made, is raised as an interrupt.
+  that cannot start raises, in the microsecond before the C call that makes a command's thread. A serial call records the command
+  as -1 and goes on with the next, a fire-and-forget batch records it and starts the others, and a pool only loses a worker (it
+  says "started 7 of 8 threads", and the rest run every command). The exception is not raised: 2 of 4,000 aimed at the first
+  1.5 ms of a serial call, on Python 3.11 and 3.14 each. Any other exception, and these once the call is made, is raised as an
+  interrupt.
 - Why: telling them apart took about 50 lines that read every installed handler and search the traceback for its code, with a
   blind spot of their own; none of our tools installs such a handler.
 - Revisit when: someone hits it.
@@ -105,9 +106,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: a command's exec hangs (its file is on a mount that stopped answering; before Python 3.11, the file of
   the Python that runs multiCMD), and a Ctrl-C, a signal to `mcmd` or the exit stops its call. The call ends: a Ctrl-C is
-  raised after up to 5 s, a second one at once, and `mcmd` is gone a second later. The command is not stopped: once the mount
-  answers it can still run, with nobody waiting for it. Up to 1.84 a serial call on Python 3.11 and later was deaf to a
-  Ctrl-C until then.
+  raised after up to 5 s, a second one at once, and `mcmd` is gone a second after that: about 6 s after a first Ctrl-C or signal.
+  The command is not stopped: once the mount answers it can still run, with nobody waiting for it. Up to 1.84 a serial call on
+  Python 3.11 and later was deaf to a Ctrl-C until then.
 - Why: `Popen` returns, and so tells the process's number, only once the exec is over; until then there is nothing to signal.
   Knowing it sooner takes a helper process of our own for each command.
 - Revisit when: someone hits it, or Python tells the number before the exec is over.
@@ -116,8 +117,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### After a stop, `mcmd` stays while nobody takes its stdout
 - Kind: deferred, for 1.86
 - What the operator sees: `mcmd`'s stdout is a full pipe or a terminal that takes nothing (a pager left on its first page,
-  Ctrl-S), and a Ctrl-C, SIGTERM or SIGHUP stops it. Its commands are gone within 0.02 s, but `mcmd` itself ends only once its
-  stdout is read or closed (`kill -9` ends it). 1.84 the same.
+  Ctrl-S), and a Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops it. Its commands are gone within 0.02 s, but `mcmd` itself ends only
+  once its stdout is read or closed (`kill -9` ends it). 1.84 the same (its `Ctrl-\` ended `mcmd` at once, and its commands ran on).
 - Why: a thread of its own is inside a write to that stdout, and Python's last flush as it exits waits for that write. The
   cure is small: where the display's lock is not free within 1 s, flush stderr and leave by `os._exit()` with the status.
 - Revisit when: 1.86 is built.

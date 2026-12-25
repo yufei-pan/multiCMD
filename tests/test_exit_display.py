@@ -456,3 +456,25 @@ def test_an_exit_between_a_commands_output_and_its_closing_lines_ends_the_line()
 	code, out, err = result
 	assert code == 0, err
 	assert out.endswith(b'\nhi\n') and b'Process exited' not in out, out
+
+
+# A command from an object's __del__ as the interpreter finalizes, after every atexit handler ( what it needs is bound to the method, as
+# the names of a module may be gone by then )
+_FROM_A_DEL = r'''
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+class Cleanup:
+	def __del__(self, run=multiCMD.run_commands, write=os.write, options=eval(sys.argv[2]), path=sys.argv[3]):
+		tasks = run([['touch', path]] * 2, quiet=True, return_object=True, **options)
+		write(1, repr([task.returncode for task in tasks]).encode())
+keep = Cleanup()
+'''
+
+
+@pytest.mark.parametrize('options', [{}, {'max_threads': 2}, {'wait_for_return': False}], ids=['serial', 'pool', 'not waited for'])
+def test_a_command_from_a_del_as_the_interpreter_ends_fails_and_the_program_ends(tmp_path, options):
+	# no thread runs then: Python 3.12 and later refuse to start one, and before that the program waited for it for good
+	result = _run_program(_FROM_A_DEL, (repr(options), str(tmp_path / 'ran')))
+	assert result is not None, 'the program did not end'
+	assert result[:2] == (0, b'[-1, -1]') and not (tmp_path / 'ran').exists(), result
