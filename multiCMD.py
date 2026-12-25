@@ -3583,7 +3583,7 @@ _EXIT_STATUS_HELP = '''exit status:
   N      one command: its own exit code ( killed by signal S: 128+S )
   N      several commands: how many failed, capped at 101
   2      usage error
-  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP )
+  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP / SIGQUIT )
   141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )'''
 
 def _exit_status(tasks):
@@ -3600,7 +3600,7 @@ def _exit_status(tasks):
 
 def _install_cli_signal_handlers():
 	'''
-	Make SIGTERM / SIGHUP stop the commands too, and terminal reads fail in every command ( internal )
+	Make SIGTERM / SIGHUP / SIGQUIT ( Ctrl-\\ ) stop the commands too, and terminal reads fail in every command ( internal )
 	The commands run in process groups of their own, so signals sent to mcmd's group ( e.g. by
 	`timeout`, or a closed terminal ) would not reach them. A signal mcmd was started with
 	ignored stays ignored: `nohup mcmd ...` must keep its commands running when the session ends.
@@ -3622,7 +3622,7 @@ def _install_cli_signal_handlers():
 		sys.exit(128 + signum)
 	if hasattr(signal, 'SIGCHLD'):
 		signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-	for name in ('SIGTERM', 'SIGHUP'):
+	for name in ('SIGTERM', 'SIGHUP', 'SIGQUIT'):
 		signum = getattr(signal, name, None)
 		if signum is not None and signal.getsignal(signum) != signal.SIG_IGN:
 			signal.signal(signum, handler)

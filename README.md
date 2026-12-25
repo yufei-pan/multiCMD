@@ -99,7 +99,7 @@ exit status:
   N      one command: its own exit code ( killed by signal S: 128+S )
   N      several commands: how many failed, capped at 101
   2      usage error
-  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP )
+  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP / SIGQUIT )
   141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )
 ```
 
@@ -193,7 +193,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | Exactly one command (after `-p` expansion and input files) | its own exit code; killed by signal N → `128+N` |
 | Several commands | the number that failed, capped at `101` |
 | Usage error (bad option, unbalanced quote, no commands) | `2` |
-| Ctrl-C | `130` (`128+N` after SIGTERM / SIGHUP) |
+| Ctrl-C | `130` (`128+N` after SIGTERM / SIGHUP / SIGQUIT, a Ctrl-\\) |
 | stdout has no reader (`mcmd ... \| head`) | ended by SIGPIPE, which a shell reports as `141`; `1` on Windows |
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
@@ -624,6 +624,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   Python form, `PosixPath('a')`, as it did for any other object that is no number; those are now what `str()` makes of them.
 - Fix: a stop (Ctrl-C, a timeout, `stop()`) gives everything a command started up to 1 s to end, as it gives the command. Up to
   1.84 what a shell had started was killed as soon as the shell itself was gone, some 20 ms on.
+- Fix: Ctrl-\\ stops `mcmd`'s commands too (131). Up to 1.84 it ended `mcmd` alone, and they ran on.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
 - Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without

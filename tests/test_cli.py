@@ -160,12 +160,12 @@ def test_sigterm_stops_the_commands():
 
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
 @pytest.mark.parametrize('options, running', [([], 1), (['-m', '2'], 2)], ids=['serial', 'pool'])
-@pytest.mark.parametrize('signame', ['SIGTERM', 'SIGHUP'])
+@pytest.mark.parametrize('signame', ['SIGTERM', 'SIGHUP', 'SIGQUIT'])
 def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, signame):
 	# as `timeout`, a scheduler or a service manager stops mcmd. The first command ignores the signal, so that its stop takes the
 	# second until SIGKILL; under -m 2 the worker of the other one, which dies at once, went on to the queue meanwhile and ran
 	# all of it ( 1.84 )
-	slow = f"sh -c 'trap \"\" INT TERM HUP; echo hello; echo $$ > {tmp_path}/pid1; while :; do sleep 0.05; done'"
+	slow = f"sh -c 'trap \"\" INT TERM HUP QUIT; echo hello; echo $$ > {tmp_path}/pid1; while :; do sleep 0.05; done'"
 	quick = f"sh -c 'echo hello; echo $$ > {tmp_path}/pid2; exec sleep 30'"
 	queued = [f'touch {tmp_path}/ran{i}' for i in range(3)]
 	proc = _start_cli(*options, *[slow, quick][:running], *queued)
