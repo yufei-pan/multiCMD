@@ -393,8 +393,8 @@ def test_kill_all_says_nothing_of_a_command_a_quiet_run_started(monkeypatch, cap
 
 def test_every_registry_entry_holds_a_real_process_group_id_or_none(launcher, monkeypatch):
 	# ( the incident of 2026-10-23: a prototype stored a "grouped" flag where the group id belongs, and killpg(True, sig)
-	# is kill(-1, sig), every process the user may signal ) whatever multiCMD registers, as a command starts, drains, or
-	# is stopped after a Ctrl-C, holds the command's pid as its group id, or None
+	# is kill(-1, sig), every process the user may signal ) whatever multiCMD registers, as a command starts or drains,
+	# holds the command's pid as its group id, or None
 	seen = []
 	class Watched(dict):
 		def __setitem__(self, proc, pgid):
@@ -410,17 +410,6 @@ def test_every_registry_entry_holds_a_real_process_group_id_or_none(launcher, mo
 	ex = multiCMD.AsyncExecutor(max_threads=2, quiet=True)
 	ex.run_commands([['true']] * 2)
 	ex.wait()
-	# a Ctrl-C before the registration ( the handler registers it ), and one that cuts the stop short ( re-registered )
-	real_register, real_stop = multiCMD._register, multiCMD._stop_command
-	for what in ('register', 'stop'):
-		def interrupt(*args, **kwargs):
-			raise KeyboardInterrupt
-		monkeypatch.setattr(multiCMD, '_register' if what == 'register' else '_stop_command', interrupt)
-		with pytest.raises(KeyboardInterrupt):
-			multiCMD.run_command(['sleep', '5'], timeout=0.2, quiet=True)
-		monkeypatch.setattr(multiCMD, '_register', real_register)
-		monkeypatch.setattr(multiCMD, '_stop_command', real_stop)
-		multiCMD.kill_all(signal.SIGKILL)
 	assert len(seen) >= 10
 	bad = [(proc.pid, pgid) for proc, pgid in seen if not (pgid is None or (type(pgid) is int and pgid > 1 and pgid == proc.pid))]
 	assert bad == []

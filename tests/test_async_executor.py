@@ -958,7 +958,7 @@ def _interrupt_handlers(names=None):
 
 
 # the functions whose stop handler stops the commands a waiting call waits for, and the instructions that return
-_WAITING_CALLS = ('wait', 'join', 'stop', 'join_threads', '_run_pool')
+_WAITING_CALLS = ('wait', 'join', 'stop', 'join_threads', '_run_workers')
 _RETURNS = ('RETURN_VALUE', 'RETURN_CONST')
 
 
@@ -1074,9 +1074,10 @@ def _waiting_call(case, made):
 	'''
 	For a case of the step test, with its commands started: ( the call, the tasks it waits for that run, how to clean up, the
 	step helper's options ). An executor's or the fire-and-forget threads' running command beside one that finished, two
-	running ones for stop(), or a pool's three commands, two at a time, made by the call into made ( see the test )
+	running ones for stop(), or a pool's three commands, two at a time, or a serial run's one, made by the call into made ( see
+	the test )
 	'''
-	if case == 'pool':
+	if case in ('pool', 'serial'):
 		del made[:]
 		def clean_up():
 			# ( a pool left running by an interrupt that got past its handler: its workers end once their commands do )
@@ -1086,6 +1087,9 @@ def _waiting_call(case, made):
 			_until(lambda: not any(isinstance(thread, multiCMD._Thread) and thread.is_alive() for thread in threading.enumerate()))
 		# its steps from the pool's first one, and once it polls, its poll's own steps until the third _join call ( polls=2 ) has
 		# returned: the steps up to the first poll and two ways back of the loop, at a CI's cost
+		if case == 'serial':
+			return (lambda: run_commands([['sleep', '30']], quiet=True), made, clean_up,
+				{'start': multiCMD._run_serial.__code__, 'polls': 2})
 		return (lambda: run_commands([['sleep', '30']] * 3, max_threads=2, quiet=True), made, clean_up,
 			{'start': multiCMD._run_pool.__code__, 'polls': 2})
 	if case.startswith('join_threads'):
@@ -1129,7 +1133,7 @@ def _waiting_call(case, made):
 	return call, running, lambda: ex.stop(timeout=10), {}
 
 
-@pytest.mark.parametrize('case', ['wait()', 'wait(threads=)', 'join()', 'stop()', 'join_threads()', 'join_threads(threads)', 'pool'])
+@pytest.mark.parametrize('case', ['wait()', 'wait(threads=)', 'join()', 'stop()', 'join_threads()', 'join_threads(threads)', 'pool', 'serial'])
 def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_stop_handler_on(monkeypatch, case):
 	# one run per step of the call ( timeout=0 ), with a KeyboardInterrupt forced at that step. From the first step under the stop
 	# handler of a waiting call to the call's return, the interrupt must come out with every command it waits for asked to stop
@@ -1143,9 +1147,9 @@ def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_sto
 	# commands asked to stop and the rest not, which a Ctrl-C before or after the call never does. Where a step is, not its
 	# number, says what is asserted: the steps of a call vary a little from run to run
 	handlers = _interrupt_handlers(_WAITING_CALLS)
-	# the tasks a pool's call makes ( _build_tasks makes every call's )
+	# the tasks a pool's or a serial call makes ( _build_tasks makes every call's )
 	made = []
-	if case == 'pool':
+	if case in ('pool', 'serial'):
 		real_build = multiCMD._build_tasks
 		monkeypatch.setattr(multiCMD, '_build_tasks', lambda *args, **kwargs: (lambda tasks: (made.extend(tasks), tasks)[1])(
 			real_build(*args, **kwargs)))
@@ -1174,8 +1178,8 @@ def test_a_ctrl_c_at_any_step_of_a_waiting_call_stops_every_command_from_its_sto
 			monkeypatch.setattr(multiCMD._display, 'lock', threading.Lock())
 		interrupted, where, entered, stopped, partly = run(at)
 		if not interrupted:
-			# ( the pool waits for good: its steps end with its polls, never with the call )
-			assert (interrupted is None) == (case == 'pool'), (case, at)
+			# ( these two wait for good: their steps end with their polls, never with the call )
+			assert (interrupted is None) == (case in ('pool', 'serial')), (case, at)
 			break
 		(on, returning, place), = where
 		assert not partly, (case, at, place)
@@ -1559,11 +1563,10 @@ def test_a_second_ctrl_c_during_the_stop_gets_out_at_once(monkeypatch, how):
 				multiCMD.run_commands([['sleep', '30']] * 2, max_threads=2 if how == 'pool' else 1, quiet=True)
 		# not after the 5 s the stop may take ( nor 5 s more per press )
 		assert time.monotonic() - start < 3
+		assert isinstance(info.value.__context__, KeyboardInterrupt)
 		if how == 'serial':
-			# the command is sent SIGTERM, and stays registered for kill_all() and the exit hook
+			# its thread goes on with the stop, and the command stays registered until it is dead
 			assert len(multiCMD._live_procs) == 1
-		else:
-			assert isinstance(info.value.__context__, KeyboardInterrupt)
 	finally:
 		release.set()
 		ex.stop(timeout=10)
@@ -1571,9 +1574,7 @@ def test_a_second_ctrl_c_during_the_stop_gets_out_at_once(monkeypatch, how):
 			# the call's other commands are skipped, never started
 			assert ex.runningThreads == [] and [task.returncode for task in tasks[1:]] == [None, None]
 		multiCMD.join_threads(timeout=10)
-		if how == 'serial':
-			multiCMD.kill_all()
-	# the pool's workers, which nothing here can join, finish the stop once released
+	# the pool's workers and the serial run's, which nothing here can join, finish the stop once released
 	deadline = time.monotonic() + 10
 	while multiCMD._live_procs and time.monotonic() < deadline:
 		time.sleep(0.02)

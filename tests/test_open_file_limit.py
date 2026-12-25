@@ -248,7 +248,7 @@ launcher, pty = args[0], args[1] == 'pty'
 multiCMD._HAS_PROCESS_GROUP = launcher == 'native'
 import shutil
 results = []
-# room for nothing, for part of a start ( the pty, the hand-over pipe, /dev/null, the output pipes, Popen's error pipe ),
+# room for nothing, for part of a start ( the pty, /dev/null, the output pipes, Popen's error pipe ),
 # and for a whole one
 for room in range(0, 13):
 	for command in (['true'], [shutil.which('true')]):
@@ -265,12 +265,14 @@ report(results=results)
 '''
 
 
+@pytest.mark.skipif(not multiCMD._STARTS_MAY_WAIT and sys.version_info < (3, 9),
+	reason='a thread ends by pthread_exit here, and libgcc_s.so.1 cannot be loaded ahead: glibc aborts the process, as for 1.80')
 @pytest.mark.parametrize('pty', ['pipes', 'pty'])
 @pytest.mark.parametrize('launcher', ['native', 'wrapper'])
 def test_a_start_that_finds_no_descriptor_and_nothing_to_wait_for_fails_at_once(launcher, pty):
 	if launcher == 'native' and sys.version_info < (3, 11):
 		pytest.skip('Popen(process_group=) needs Python 3.11+')
-	# a serial run, on the main thread, with no other command of multiCMD's: nothing would give a descriptor back
+	# a serial run, with no other command of multiCMD's: nothing would give a descriptor back
 	out, err = run_child(_ROOMS, launcher, pty)
 	for room, command, code, first_line, on_pty, took, unchanged in out['results']:
 		case = (room, command, code, first_line)
@@ -331,10 +333,10 @@ report(results=results)
 def test_a_look_for_free_descriptors_closes_what_it_opened_wherever_it_fails():
 	out, _ = run_child(_LOOK)
 	for wrapper, room, free, unchanged in out['results']:
-		# A start holds 7 descriptors at most ( Popen's /dev/null, its two output pipes and its error pipe ) and the exec
-		# wrapper's hand-over pipe 2 more: the look wants one descriptor more than that, 8 and 10. Literals, so that a wrong
-		# _START_PIPES fails here and not only as a livelock of the starts under _ROOMS
-		assert free == (room >= (10 if wrapper else 8)), (wrapper, room, free)
+		# A start holds 7 descriptors at most ( Popen's /dev/null, its two output pipes and its error pipe ), through the exec
+		# wrapper too: the look wants one more than that. A literal, so that a wrong _START_PIPES fails here and not only as a
+		# livelock of the starts under _ROOMS
+		assert free == (room >= 8), (wrapper, room, free)
 		assert unchanged, (wrapper, room)
 
 
@@ -353,31 +355,6 @@ def test_a_look_for_free_descriptors_finds_none_in_either_table(monkeypatch, err
 		raise OSError(error, os.strerror(error))
 	monkeypatch.setattr(os, 'pipe', pipe)
 	assert not multiCMD._descriptors_free()
-
-
-_HANDOVER = r'''
-# the exec wrapper's hand-over pipe, where the program has closed 0, 1 and 2: the pipe's ends are numbered from 0, and the
-# read end is moved up past 2 by a dup each, which meets the limit with only those three free
-sys.stdout, sys.stderr = os.fdopen(os.dup(1), 'w'), os.fdopen(os.dup(2), 'w')
-held = hold_all_but(0)
-for fd in (0, 1, 2):
-	os.close(fd)
-before = open_fds()
-try:
-	multiCMD._handover_pipe()
-except OSError as e:
-	error = e.errno
-else:
-	error = None
-report(error=error, left_open=sorted(set(open_fds()) - set(before)))
-'''
-
-
-def test_the_handover_pipe_leaves_nothing_open_when_it_meets_the_limit():
-	out, _ = run_child(_HANDOVER)
-	assert out['error'] == errno.EMFILE
-	# 1.80: its two ends, and the ones it moved on from, stayed open
-	assert out['left_open'] == []
 
 
 _ENFILE = r'''
@@ -489,11 +466,11 @@ class RecordingGate:
 	def locked(self):
 		return self.lock.locked()
 gate = multiCMD._fd_gate = RecordingGate()
-# five commands give back 10 descriptors as they end: room for a look ( 8, or 10 with the exec wrapper )
+# five commands give back 10 descriptors as they end: room for a look ( 8 )
 first = multiCMD.run_commands([['sleep', '1.5']] * 5, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
 wait_until(lambda: all(task.start_time for task in first))
 held = hold_all_but(1)
-# on a thread it meets the limit and holds the gate as it waits; the main thread's serial start then waits beside it
+# it meets the limit and holds the gate as it waits; the main thread's serial start then queues behind it, on its own thread
 behind = multiCMD.run_commands([['true']], quiet=True, return_object=True, wait_for_return=False)[0]
 wait_until(lambda: gate.locked())
 serial = multiCMD.run_command(['true'], quiet=True, return_object=True)
@@ -520,7 +497,7 @@ def test_a_start_waits_behind_running_commands_and_the_main_thread_takes_no_gate
 		assert began + 1.0 <= start < ended + 1
 	# both starts waited ( one that looks again when a start on another thread took its room first waits once more: not pinned )
 	assert out['waited'] >= 2
-	# the main thread looks for itself: a Ctrl-C there could leave a lock held
+	# never on the main thread: a Ctrl-C there could leave a lock held
 	assert out['main'] == 0 and out['others'] >= 1
 
 
@@ -814,7 +791,7 @@ report(may_wait=multiCMD._STARTS_MAY_WAIT, codes=[task.returncode for task in ta
 @before_3_14
 @pytest.mark.parametrize('mode', ['serial', 'thread', 'foreign'])
 def test_without_the_load_no_start_waits_for_descriptors(mode):
-	if mode != 'serial' and sys.version_info < (3, 9):
+	if sys.version_info < (3, 9):
 		pytest.skip('a thread ends by pthread_exit here: with every descriptor taken glibc aborts the process, as for 1.80')
 	out, _ = run_child(_NO_LOAD, mode, before="sys.modules['_ctypes'] = None\n")
 	assert out['may_wait'] is False
@@ -1165,8 +1142,8 @@ def spawn_meeting_the_limit_twice(argv, *more, **kwargs):
 		no_room_until[0] = time.monotonic() + 0.1
 		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 	return spawn(argv, *more, **kwargs)
-def descriptors_free_later(pipes=None):
-	return time.monotonic() >= no_room_until[0] and descriptors_free(pipes)
+def descriptors_free_later(*pipes):
+	return time.monotonic() >= no_room_until[0] and descriptors_free(*pipes)
 multiCMD._spawn = spawn_meeting_the_limit_twice
 multiCMD._descriptors_free = descriptors_free_later
 # ( another command that runs for 2 s: the start's two waits take 0.2 s and its steps, so the command still runs when it

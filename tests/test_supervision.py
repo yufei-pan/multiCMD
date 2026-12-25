@@ -246,27 +246,22 @@ def test_a_pid_read_from_a_file_or_a_child_is_signalled_only_when_it_names_one_p
 	assert checked_pid(' 4242\n') == 4242
 
 
-@pytest.mark.parametrize('exc', [KeyboardInterrupt, RuntimeError], ids=['ctrl-c', 'cannot-start'])
-def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch, exc):
-	real_start = multiCMD._Reader.start
+def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch):
+	real_start = multiCMD._BareThread.start
 	count = [0]
 	def start(self):
 		if self._target is multiCMD._read_stream:
 			count[0] += 1
 			if count[0] == 2:
-				raise exc("can't start new thread")
+				raise RuntimeError("can't start new thread")
 		real_start(self)
-	monkeypatch.setattr(multiCMD._Reader, 'start', start)
+	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
 	procs = []
 	real_register = multiCMD._register
 	monkeypatch.setattr(multiCMD, '_register', lambda proc, pgid: (procs.append(proc), real_register(proc, pgid)))
 	try:
-		if exc is KeyboardInterrupt:
-			with pytest.raises(KeyboardInterrupt):
-				run_command(['sleep', '30'], quiet=True)
-		else:
-			task = run_command(['sleep', '30'], quiet=True, return_object=True)
-			assert task.returncode == -1 and task._error and "can't start new thread" in task.stderr[0]
+		task = run_command(['sleep', '30'], quiet=True, return_object=True)
+		assert task.returncode == -1 and task._error and "can't start new thread" in task.stderr[0]
 		assert not multiCMD._live_procs
 		assert procs and procs[0].poll() is not None
 	finally:
@@ -297,23 +292,18 @@ def test_a_command_that_exits_just_past_the_inactivity_timeout_keeps_its_exit_co
 	assert (task.returncode, task.stdout, task.stderr) == (3, ['hi'], [])
 
 
-@pytest.mark.parametrize('exc', [KeyboardInterrupt, RuntimeError], ids=['ctrl-c', 'failure'])
-def test_a_ctrl_c_or_a_failure_right_after_the_spawn_still_stops_the_command(monkeypatch, exc):
+def test_a_failure_right_after_the_spawn_still_stops_the_command(monkeypatch):
 	# between _spawn() returning and the readers starting: before the fix the command ran on, unread and registered
 	procs = []
 	real_register = multiCMD._register
 	def register(proc, pgid):
 		procs.append(proc)
 		real_register(proc, pgid)
-		raise exc('right after the spawn')
+		raise RuntimeError('right after the spawn')
 	monkeypatch.setattr(multiCMD, '_register', register)
 	try:
-		if exc is KeyboardInterrupt:
-			with pytest.raises(KeyboardInterrupt):
-				run_command(['sleep', '30'], quiet=True)
-		else:
-			task = run_command(['sleep', '30'], quiet=True, return_object=True)
-			assert task.returncode == -1 and task._error and 'right after the spawn' in task.stderr[0]
+		task = run_command(['sleep', '30'], quiet=True, return_object=True)
+		assert task.returncode == -1 and task._error and 'right after the spawn' in task.stderr[0]
 		assert not multiCMD._live_procs
 		assert procs and procs[0].poll() is not None
 		assert procs[0].stdout.closed and procs[0].stderr.closed

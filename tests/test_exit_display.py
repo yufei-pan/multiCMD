@@ -195,19 +195,19 @@ _CLI_COMMAND = "sh -c 'echo hello; sleep 30'"
 
 @pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
 @pytest.mark.parametrize('case, tail', [
-	# mcmd, one command ( on the main thread ), and two at once ( a pool, whose commands' closing lines show )
-	('cli1', 'hello\nInterrupted\n'),
+	# mcmd, one command, and two at once ( a pool ): the closing lines of what the Ctrl-C stopped, then mcmd's word
+	('cli1', 'Process exited with return code -2\n\nInterrupted\n'),
 	('cli2', 'Process exited with return code -2\n\nInterrupted\n'),
-	# a program that lets the interrupt out: the traceback ( on stderr ) follows the open line
+	# a program that lets the interrupt out: the traceback ( on stderr ) follows them
 	('lib1', 'KeyboardInterrupt\n'),
 	('lib2', 'KeyboardInterrupt\n'),
-	# a program that catches it and prints a word of its own on the open line
-	('libc', 'hellostopped\n'),
+	# a program that catches it and prints a word of its own
+	('libc', 'Process exited with return code -2\nstopped\n'),
 ])
-def test_a_ctrl_c_leaves_the_screen_as_1_81_did(case, tail):
-	# A command a Ctrl-C stopped leaves its line open, and its caller writes on: the exit adds no empty line after that ( an
-	# exit that ended the line whenever it found one open did so in four of the design check's five cases ). The tails are
-	# 1.81's. stdout and stderr on one pipe, as a terminal shows them
+def test_what_a_ctrl_c_leaves_on_the_screen(case, tail):
+	# The exit adds no empty line after what the caller of a stopped command writes. Up to 1.84 a serial run's command left its
+	# line open and showed no closing lines ( `hellostopped` ), where a pool's showed them. stdout and stderr on one pipe, as a
+	# terminal shows them
 	if case.startswith('cli'):
 		argv = [sys.executable, str(MULTICMD_PY)] + (['-m', '2', _CLI_COMMAND, _CLI_COMMAND] if case == 'cli2' else [_CLI_COMMAND])
 	else:
@@ -248,8 +248,8 @@ def test_a_ctrl_c_leaves_the_screen_as_1_81_did(case, tail):
 	assert proc.returncode != 0
 	assert text.endswith(tail) and not text.endswith('\n\n'), text[-300:]
 	if case == 'lib1':
-		# the open line and then the traceback, with nothing between
-		assert 'helloTraceback' in text, text[-300:]
+		# the closing lines and then the traceback, with nothing between
+		assert 'return code -2\nTraceback' in text, text[-300:]
 
 
 # ---- commands run from an atexit handler that comes after multiCMD's
@@ -383,8 +383,9 @@ def test_commands_a_later_atexit_handler_asks_for_do_not_abort_the_exit(mode, sl
 	assert None not in results, results
 	for code, out, err in results:
 		assert code == 0, (code, err, out[-300:])
-		# ( the line a Ctrl-C stopped is left open, as the tails above )
-		assert out.endswith(b'\n' + _ESCAPED_LINE if mode == 'ctrlc' else b'\n'), out[-300:]
+		# ( after a Ctrl-C the command's closing lines, or a last line of the child's that its reader held as they were written )
+		assert out.endswith(b'\n') or mode == 'ctrlc' and out.endswith(b'\n' + _ESCAPED_LINE), out[-300:]
+		assert mode != 'ctrlc' or b'\nProcess exited with return code -' in out, out[-300:]
 
 
 # A later handler's calls that no longer show their commands live: an executor's, waited for or not ( a dry run through it

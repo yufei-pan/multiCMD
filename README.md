@@ -489,30 +489,15 @@ it stops its own.
 multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP handlers and ignores SIGTTIN / SIGTTOU,
 nothing else). What your handler raises while a call waits for its commands is handled as a Ctrl-C.
 
-A command is registered from the moment `Popen` returns it. Before Python 3.11 the exec wrapper runs
-the command only once it is registered, so a Ctrl-C that Python raises inside `Popen` as a serial run
-starts a command keeps that command from running at all; on 3.11+ such a Ctrl-C (a window of some
-50-70 µs per start) can leave it running, unknown to `kill_all()`. Two Ctrl-Cs microseconds apart can leave a command running, still registered, until
-`kill_all()` or the exit stops it. On Python 3.6-3.9, which raise a Ctrl-C at nearly any instruction,
-even one at a few points between the steps of a run can leave its command registered but not signalled.
-On Python 3.6-3.9 and 3.14 a Ctrl-C at the wrong instruction of a `with` on a C-level lock can leave it held: one of
-`threading`'s, in your program's own code, can hang the program as its threads end (CPython's own; multiCMD starts
-its threads where no handler runs), and one of multiCMD's (an `AsyncExecutor`'s queue, the live output) hangs that
-executor, or the next call that is not quiet, if the program keeps going.
-A Python-level primitive such as `threading.Semaphore` or `Condition` is reached on every Python, 3.10 to 3.13
-included: if your program passes its own `Semaphore` as `sem=` to a serial `run_command()` or `run_commands()` on the
-main thread, and keeps going after it catches a Ctrl-C, the Ctrl-C can lose a permit (with `Semaphore(1)` the next
-call waits for ever) or leave the semaphore's internal lock held (every later `acquire()` or `release()` of it blocks,
-on any thread). Measured at 0.02 to 0.42 % of the Ctrl-Cs that land during a 0.2 to 5 ms command, and the same in
-1.59. In the first milliseconds of a fire-and-forget batch (`wait_for_return=False`) a first Ctrl-C can also be
-dropped, about 1 in 700 of those that land there on 3.12 and 3.14 (1.59: 1 in 1,400, and it hung on 3.14): Python
-ignores an exception raised in a weakref callback and prints "Exception ignored", the program goes on, and the next
-Ctrl-C works. A serial run can drop one too, in `Popen`'s cleanup (`Popen.__del__`) of a command that has finished (12 of
-about 6,000 aimed Ctrl-Cs with 1.60, 3 with 1.61): the same message, and the next Ctrl-C works. On Python 3.6-3.10 a
-Ctrl-C that arrives as a command starts waits for the exec wrapper's `Popen`, normally about 1 ms (2-5 ms at p99); if the
-exec of the Python binary itself hangs (a venv on an NFS mount that stopped answering), it does nothing until the mount
-answers.
-For programs that use `AsyncExecutor` (no cas tool does): a `wait()` on another thread can return before a command
+Python raises a Ctrl-C on the main thread only, and no command starts or runs there: a call runs its commands on
+threads of multiCMD's, one at a time too, and waits. So a Ctrl-C lands in the wait, never in the middle of a start.
+
+In the first milliseconds of a fire-and-forget batch (`wait_for_return=False`) a first Ctrl-C can be dropped, about 1 in 700
+of those that land there on 3.12 and 3.14: Python ignores an exception raised in a weakref callback and prints "Exception
+ignored", the program goes on, and the next Ctrl-C works.
+For programs that use `AsyncExecutor` (no cas tool does): on Python 3.6-3.9 and 3.14 a Ctrl-C at one instruction of its
+`run_commands()` or `cleanup()` can leave its lock held, which hangs that executor if the program keeps going; a `wait()` on
+another thread can return before a command
 another thread's `run_commands()` is still starting; a signal handler that calls the executor while its own thread is inside
 it waits for good; a call's commands can wait behind an earlier call's command whose own semaphore is busy; and an executor
 busy at a `fork()` runs nothing in the child.
@@ -601,6 +586,38 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.85 from 1.84
+
+- Nothing needs doing.
+- Fix: a Ctrl-C, or what your own signal handler raises, can no longer lose, orphan or jam a command of a serial run
+  (`run_command()`, or `run_commands()` with `max_threads=1`). A serial call now runs its commands on
+  threads of multiCMD's and only waits, as a pool's always did, so a Ctrl-C never lands inside a start. An ordinary
+  exception of your handler (a `TimeoutError` from SIGALRM, say) is always raised, too.
+- Changed: a shown command that a Ctrl-C stops in a serial run now ends with its closing line of dashes and its
+  `Process exited` line, as in a pool.
+- Changed: a Ctrl-C while a serial call waits for your own busy `sem=`, or while a command's exec hangs (a dead mount), is
+  raised after up to 5 s, as in a pool; a second one is raised at once. Your `sem=` is taken on another thread: an `RLock`
+  that the caller already holds now blocks the call.
+- A serial call costs one more thread start a command, 0.05 to 0.09 ms of CPU: a `true` took 0.58 ms against 0.51 on a quiet
+  host (Python 3.14). Pools cost what they did.
+- Fix: after a SIGTERM or SIGHUP, `mcmd -m N` starts no queued command any more. Up to 1.84 it went on to the queue while the
+  running commands were stopped, and short ones ran to their end.
+- Fix: `mcmd` sets its stdout and stderr back to blocking as it starts, so a pipe or terminal that another program left
+  non-blocking no longer loses its output.
+- Fix: a shown command is no longer killed as silent (`Timeout!`) while your own stdout takes nothing for the length of the
+  timeout.
+- Fix: with `-p` / `parse=True`, a range that counts down (`rm -rf job[5-1]`) no longer runs the command without the bracket
+  (`rm -rf job`). It names nothing: that command is left out, a line on stderr says so, and `mcmd` counts it as one that failed.
+- Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
+  name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
+  first line.
+- Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
+  arguments. Quote a `#` that begins an argument, as in a shell script.
+- Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
+- Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
+- Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without
+  `_ctypes`, starts now wait for descriptors as on any other.
 
 ## Upgrading to 1.84 from 1.83
 

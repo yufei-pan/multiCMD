@@ -420,6 +420,24 @@ def test_no_command_is_started_after_stdout_was_found_closed(monkeypatch, kwargs
 	assert len(begun) == running
 
 
+@posix_only
+def test_the_pipe_is_asked_before_each_command_of_a_quiet_serial_run(monkeypatch):
+	# commands that end sooner than a step of the main thread's wait ( 0.1 s ): the pipe is asked between them, so that the
+	# run ends with its reader and not with its last command
+	begun = []
+	real = multiCMD._execute
+	monkeypatch.setattr(multiCMD, '_execute', lambda task, *args, **kwargs: (begun.append(task), real(task, *args, **kwargs))[1])
+	class QuitsAtTheThird:
+		'''A watch that finds the reader gone once three commands have begun'''
+		def poll(self, timeout):
+			return [(1, multiCMD._READER_QUIT)] if len(begun) == 3 else []
+	multiCMD._display.cli = True
+	multiCMD._display.watch = QuitsAtTheThird()
+	with pytest.raises(BrokenPipeError):
+		multiCMD.run_commands([['true']] * 30, quiet=True)
+	assert len(begun) == 3
+
+
 # main() in this process: _end_by_closed_stdout is replaced first, it would end the test run itself
 
 

@@ -411,29 +411,41 @@ def _voluntary_switches(tid):
 	raise AssertionError('no voluntary_ctxt_switches line')
 
 
-@linux_only
-@pytest.mark.slow
-def test_a_long_running_command_wakes_its_wait_about_10_times_a_second(monkeypatch):
-	# the 0.1 s cap is reached at 0.6 s here, not 60 s ( the rule's own steps are tested above ), so the count takes seconds.
-	# A serial run waits on this, the main, thread, whose id is the process's; each wait that blocks is one voluntary
-	# context switch
-	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 6)
-	main, samples = os.getpid(), []
+def _wait_rate(monkeypatch, command, first, last):
+	'''
+	The wakeups a second of a command's _watch, on the thread the command runs on, and of the main thread's wait for that
+	thread, from first to last seconds after the start: each wait that blocks is one voluntary context switch
+	'''
+	tids, samples = [os.getpid()], []
+	real_watch = multiCMD._watch
+	def watch(*args):
+		# ( Python 3.6 and 3.7 have no get_native_id )
+		tids.append(getattr(threading, 'get_native_id', lambda: int(os.path.basename(os.readlink('/proc/thread-self'))))())
+		return real_watch(*args)
+	monkeypatch.setattr(multiCMD, '_watch', watch)
 	def sample():
-		for at in (1.0, 3.0):
+		for at in (first, last):
 			time.sleep(max(0, start + at - time.monotonic()))
-			samples.append((time.monotonic(), _voluntary_switches(main)))
+			samples.append((time.monotonic(), [_voluntary_switches(tid) for tid in tids]))
 	start = time.monotonic()
 	sampler = threading.Thread(target=sample)
 	sampler.start()
-	run_command(['sleep', '3.5'], quiet=True)
+	assert run_command(command, quiet=True, return_code_only=True) == 0
 	sampler.join()
-	(t1, s1), (t2, s2) = samples
-	rate = (s2 - s1) / (t2 - t1)
+	(t1, main1, watch1), (t2, main2, watch2) = [(at, *switches) for at, switches in samples]
+	return (watch2 - watch1) / (t2 - t1), (main2 - main1) / (t2 - t1)
+
+
+@linux_only
+@pytest.mark.slow
+def test_a_long_running_command_wakes_its_wait_about_10_times_a_second(monkeypatch):
+	# the 0.1 s cap is reached at 0.6 s here, not 60 s ( the rule's own steps are tested above ), so the count takes seconds
+	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 6)
+	rate, main = _wait_rate(monkeypatch, ['sleep', '3.5'], 1.0, 3.0)
 	# 10 expected ( 1.79: about 590 ): 9.5 to 10.0 in 30 runs on Python 3.6, 3.11 and 3.14 with 16 busy loops beside the test.
 	# At most 12: a wake may also wait for the GIL, as the sampler wakes, once more for each ( 1 a second over this window ).
 	# At least 8: a cap of 0.15 s would give 6.7 ( 6.5 to 7.0 in 3 runs ), and a late wake adds a few ms to a step, not 25
-	assert 8 <= rate <= 12, rate
+	assert 8 <= rate <= 12 and main <= 24, (rate, main)
 
 
 @linux_only
@@ -444,18 +456,6 @@ def test_after_an_output_stream_ends_the_wait_wakes_10_times_a_second_again(monk
 	# 0.2 to 1.2 s after the close its wait wakes 10 times a second, where 1.80 started its steps over from the close
 	# ( a 20th of 0.2 to 1.2 s: about 36 wakeups in that second )
 	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 20)
-	main, samples = os.getpid(), []
-	def sample():
-		for at in (2.7, 3.7):
-			time.sleep(max(0, start + at - time.monotonic()))
-			samples.append((time.monotonic(), _voluntary_switches(main)))
-	start = time.monotonic()
-	sampler = threading.Thread(target=sample)
-	sampler.start()
-	task = run_command(['sh', '-c', 'sleep 2.5; exec 2>&-; sleep 2'], quiet=True, return_object=True)
-	sampler.join()
-	assert task.returncode == 0
-	(t1, s1), (t2, s2) = samples
-	rate = (s2 - s1) / (t2 - t1)
+	rate, _ = _wait_rate(monkeypatch, ['sh', '-c', 'sleep 2.5; exec 2>&-; sleep 2'], 2.7, 3.7)
 	# the bounds of the test above, for the same reasons
 	assert 8 <= rate <= 12, rate
