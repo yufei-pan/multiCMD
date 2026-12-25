@@ -10,8 +10,8 @@ State at 2026-12-24: v1.84 is the latest release (2026-12-24); cas-toolbox 2026.
 
 ## Open work
 
-### multiCMD 1.84's full gate (before a cas-toolbox roll-up pins it)
-- **1.84's full gate.** State: begun 2026-12-24, the day of its release. Done, at first runs: main's CI for its push (run 51685939253), green in all five jobs at the first attempt. Left: the EL7 VM on 3.11, the Mac on 3.11 and 3.9.6 with a real upgrade there (1.83 by pip 26.3 and by Apple's pip to 1.84, the file removed once, an uninstall), hpcp, statblk and statbtrfs with 1.84 installed. By Sunday 2026-12-27; if it does not end by then, the week-53 roll-up pins 1.83.
+### Full gate passed, waiting for a cas-toolbox roll-up to pin it
+- **1.84's full gate.** State: passed 2026-12-24 at first runs, no RERUN or FAILED line: main's CI, the EL7 VM on 3.11, the Mac on 3.11 and 3.9.6 with a real upgrade there by three pips, `uv` and `pipx`, and hpcp, statblk and statbtrfs with 1.84 installed. A roll-up may pin 1.84; the row closes when one does. The record: docs/progress/multicmd-gates.md.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
