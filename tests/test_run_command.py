@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 
@@ -12,6 +13,17 @@ def test_echo_stdout_list():
 
 def test_string_command_form():
 	assert run_command("echo hello", quiet=True) == ["hello"]
+
+
+def test_a_path_and_bytes_in_a_list_are_the_path_they_stand_for(tmp_path):
+	# up to 1.84 the command got their repr: `rm -f` of a Path returned 0 and the file stayed
+	kept, gone = tmp_path / 'kept', tmp_path / 'gone'
+	kept.touch()
+	gone.touch()
+	assert run_command(['rm', '-f', gone], quiet=True, return_code_only=True) == 0
+	assert [path.name for path in tmp_path.iterdir()] == ['kept']
+	assert run_command(['ls', os.fsencode(str(kept)), kept], quiet=True) == [str(kept)] * 2
+	assert run_command(['printf', '%s|', 1, 2.5, None, True], quiet=True) == ['1|2.5|None|True|']
 
 
 def test_dry_run_empty():

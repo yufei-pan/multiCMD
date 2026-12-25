@@ -3154,10 +3154,7 @@ def __format_command(command,expand = False,shell = False,variables = None):
 	elif hasattr(command,'__iter__'):
 		sanitized_command = []
 		for field in command:
-			if isinstance(field,str):
-				sanitized_command.append(field)
-			else:
-				sanitized_command.append(repr(field))
+			sanitized_command.append(os.fsdecode(field) if isinstance(field, (str, bytes, os.PathLike)) else str(field))
 		if not expand:
 			commands = [sanitized_command]
 		else:

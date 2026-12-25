@@ -620,6 +620,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
   arguments. Quote a `#` that begins an argument, as in a shell script.
 - Fix: `mcmd` started by a program that ignores SIGCHLD reported every failed command as succeeded.
+- Fix: a `pathlib.Path` or bytes argument in a command given as a list is the path it stands for. Up to 1.84 the command got its
+  Python form, `PosixPath('a')`, as it did for any other object that is no number; those are now what `str()` makes of them.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
 - Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without
