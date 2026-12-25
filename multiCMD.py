@@ -1674,6 +1674,23 @@ def _spawn(argv, stdout, stderr, env=None, explicit=False, pass_fds=()):
 		raise PermissionError(failure.errno, failure.strerror, command)
 	raise _ExecRefused(failure.errno, failure.strerror, command)
 
+def _close_what_popen_left(error):
+	'''
+	Close what Popen before Python 3.11.4 leaves open when it finds no descriptor for its next pipe ( internal; later ones
+	close it ): /dev/null and the stdout pipe, which only the frame of its _get_handles that error came out of still names
+	'''
+	tb = error.__traceback__
+	while tb is not None and not (tb.tb_frame.f_code.co_name == '_get_handles' and tb.tb_frame.f_globals is vars(subprocess)):
+		tb = tb.tb_next
+	if tb is not None:
+		left = tb.tb_frame.f_locals
+		fds = [left['self'].__dict__.pop('_devnull', -1)]
+		if left['stdout'] == subprocess.PIPE:
+			fds += [left['c2pread'], left['c2pwrite']]
+		for fd in fds:
+			if fd != -1:
+				os.close(fd)
+
 def _spawn_process(argv, stdout, stderr, env=None, explicit=False, executable=None, pass_fds=()):
 	'''
 	Start a command in a process group of its own ( internal )
@@ -1735,6 +1752,10 @@ def _spawn_process(argv, stdout, stderr, env=None, explicit=False, executable=No
 			# its Python starts with SIGINT blocked, and unblocks it ( 'u' ) unless the caller had it blocked ( see _PGROUP_EXEC )
 			argv = [sys.executable, '-I', '-S', '-c', _PGROUP_EXEC, count, '-' if signal.SIGINT in old_mask else 'u'] + list(argv)
 		proc = subprocess.Popen(argv, **kwargs)
+	except OSError as e:
+		if sys.version_info < (3, 11, 4):
+			_close_what_popen_left(e)
+		raise
 	finally:
 		signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 	return proc, proc.pid if wrapped or _HAS_PROCESS_GROUP else None
@@ -2663,8 +2684,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	is stopped and the caller records it ( -1 ). Always on a thread of multiCMD's ( _run_serial, _run_pool ... ), where no
 	signal handler runs: an interrupt ( a Ctrl-C ) reaches it as the task's stop, never as an exception.
 	An open-file limit met before the command exists ( EMFILE, from the pty or Popen; nothing opens a
-	descriptor after that ) leaves nothing of multiCMD's open ( Popen before Python 3.11 keeps what it opened before the pipe
-	that failed ): _start, which calls this, waits for descriptors and calls it again.
+	descriptor after that ) leaves nothing open: _start, which calls this, waits for descriptors and calls it again.
 
 	@params:
 		task: The Task

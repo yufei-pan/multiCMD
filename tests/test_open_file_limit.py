@@ -45,29 +45,6 @@ _HEAD = r'''
 import json, os, resource, subprocess, sys, threading, time
 root, limit, args = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
-if sys.version_info < (3, 11):
-	# Popen before 3.11 keeps what its _get_handles opened before the pipe that failed ( 3.11 closes it ): closed here as
-	# 3.11 does, so that what a case finds left open is multiCMD's own. The leak is Popen's, not multiCMD's: a start that
-	# fails for good leaves at most one more of it than 1.80's did, and a run of many starts far fewer ( 3 to 4 left open
-	# against 13 and 463 in 1,000 )
-	_get_handles = subprocess.Popen._get_handles
-	def _closing_get_handles(self, stdin, stdout, stderr):
-		try:
-			return _get_handles(self, stdin, stdout, stderr)
-		except OSError:
-			tb = sys.exc_info()[2]
-			while tb is not None and tb.tb_frame.f_code is not _get_handles.__code__:
-				tb = tb.tb_next
-			if tb is not None:
-				names = {'p2c': stdin, 'c2p': stdout, 'err': stderr}
-				fds = [tb.tb_frame.f_locals.get(name + end, -1) for name in names if names[name] == subprocess.PIPE
-					for end in ('read', 'write')]
-				fds.append(self.__dict__.pop('_devnull', -1))
-				for fd in fds:
-					if fd != -1:
-						os.close(fd)
-			raise
-	subprocess.Popen._get_handles = _closing_get_handles
 '''
 
 _IMPORT = r'''

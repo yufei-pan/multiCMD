@@ -377,20 +377,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-12-13 (C695), not the user's words: option (A), a known limitation with the README
   sentence 1.81 has. Narrowed in 1.85: a Python without `_ctypes` loads the library too.
 
-### Before Python 3.11, a start that fails at the open-file limit leaves descriptors open
-- Kind: known limitation
-- What the operator sees: on Python 3.6 to 3.10, a start that fails inside `subprocess.Popen` because no descriptor is
-  free leaves some of the descriptors Popen opened for it (`/dev/null`, pipes) open, so a program that keeps starting
-  commands at the limit loses more each time and later starts fail too. Measured under a limit of 40 with starts fed
-  without pause: after 5 s, 20 to 26 left open on 3.9 and 3.10, 3 on 3.11; on 3.6 over 20 s, 15,997 of 16,860 commands
-  ended -1 `Too many open files`. The same in 1.80 (39 left open after 6 s on 3.9), 1.81 and 1.82. A few hundred
-  commands under a limit of 1,024, which wait from 1.81, are not affected.
-- Why: the descriptors are Popen's own, and Python 3.11 closes them on that failure; multiCMD never holds them, so a fix
-  would be a copy of Popen's start for old Pythons.
-- Revisit when: a site reports it on a Python before 3.11.
-- Approved: chief's decision, 2026-12-14 (C728), not the user's words: option (A), a known limitation with one README
-  line for Python before 3.11.
-
 ### An empty line after the program's own last line, when the exit cut a command short
 - Kind: known limitation
 - What the operator sees: when the exit cuts a shown command short (one starting, running or still being read as the
