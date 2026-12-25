@@ -2975,8 +2975,9 @@ def _shell_argv(command):
 def _shell_template(template):
 	'''
 	Turn a shell command template into a script that takes its input line as "$1" ( internal )
-	Each {} is replaced to suit where it sits, so the line is never parsed as shell code:
-	unquoted -> "$1", inside double quotes -> $1, inside single quotes -> '"$1"'.
+	Each {} is replaced to suit where it sits, so the line is one argument and never parsed as shell code:
+	unquoted -> "$1", inside double quotes or $(( )) -> $1, inside single quotes -> '"$1"'. A $( ), a ( ) and backticks have
+	quotes of their own, whatever they stand in.
 	A template without {} gets "$1" as its last argument.
 	@params:
 		template: The command template ( str )
@@ -2986,20 +2987,40 @@ def _shell_template(template):
 	if '{}' not in template:
 		return template + ' "$1"'
 	out = []
-	quote = None  # None: unquoted; "'" or '"': inside those quotes
+	# the quotes {} sits in: None, "'", '"', or '((' inside $(( )), where the shell splits nothing and dash takes no quotes
+	quote = None
+	# what ends the innermost substitution or parenthesis, and the ( quote, end ) around each open one
+	end, outer = None, []
 	i = 0
 	while i < len(template):
 		if template.startswith('{}', i):
-			out.append('"$1"' if quote is None else '$1' if quote == '"' else '\'"$1"\'')
+			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
 			i += 2
 			continue
 		char = template[i]
-		if char == '\\' and quote != "'" and i + 1 < len(template):
-			out.append(template[i:i + 2])
-			i += 2
-			continue
-		if quote is None and char in '\'"':
-			quote = char
+		if quote != "'":
+			if char == '\\' and i + 1 < len(template):
+				if end == '`' and template[i + 1] == '"' and outer[-1][0] == '"':
+					# inside "`...`" the shell takes \" for a quote
+					quote = None if quote == '"' else '"'
+				out.append(template[i:i + 2])
+				i += 2
+				continue
+			if template.startswith('$((', i):
+				outer += [(quote, end), ('((', ')')]
+				quote, end = '((', ')'
+				out.append('$((')
+				i += 3
+				continue
+			if char == end and quote in (None, '(('):
+				quote, end = outer.pop()
+			elif char == '`' or char == '(' and (quote != '"' or out and out[-1] == '$'):
+				outer.append((quote, end))
+				quote, end = '((' if quote == '((' and char == '(' and out[-1] != '$' else None, '`' if char == '`' else ')'
+			elif quote is None and char in '\'"':
+				quote = char
+			elif char == quote:
+				quote = None
 		elif char == quote:
 			quote = None
 		out.append(char)

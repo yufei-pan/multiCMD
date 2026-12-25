@@ -608,8 +608,11 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   non-blocking no longer loses its output.
 - Fix: a shown command is no longer killed as silent (`Timeout!`) while your own stdout takes nothing for the length of the
   timeout.
-- Fix: with `-p` / `parse=True`, a range that counts down (`rm -rf job[5-1]`) no longer runs the command without the bracket
-  (`rm -rf job`). It names nothing: that command is left out, a line on stderr says so, and `mcmd` counts it as one that failed.
+- Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`: read as a
+  range, its end comes before its start) stays the text it is. Up to 1.84 it was dropped, and the command ran without it
+  (`rm -rf run[10-5]` as `rm -rf run`).
+- Fix: with `--shell -a`, the line is one argument wherever `{}` stands in the template: inside `"$( ... )"` and backticks too,
+  where 1.84 split it at its blanks, and in `$(( {} + 1 ))`.
 - Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
   name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
   first line.

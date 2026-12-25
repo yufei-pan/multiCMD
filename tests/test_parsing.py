@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+
 import pytest
 
 import multiCMD
@@ -51,6 +54,34 @@ def test_shell_mode_refuses_argument_lists_for_cmd_exe(monkeypatch):
 	with pytest.raises(ValueError, match='POSIX shell'):
 		multiCMD._shell_argv(['echo', 'a&calc'])
 	assert multiCMD._shell_argv('echo hi')[-2:] == ['/c', 'echo hi']
+
+
+# where a {} can stand in a shell template: each prints the line it gets between < and >
+_TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'echo "$(printf "<%s>" "{}")"', 'echo "$(printf "<%s>" {})"',
+	"echo \"$(printf '<%s>' '{}')\"", 'echo "x$(printf "%s" "$(printf "<%s>" "{}")")y"', '(printf "<%s>" "{}")', 'x=$(printf "<%s>" "{}"); echo "$x"',
+	'echo "(" "<{}>"', 'echo "a)b" "<{}>"', 'echo "$((1+2)) <{}>"', 'echo "`printf \\"<%s>\\" {}`"', 'echo "`printf \\"<%s>\\" \\"{}\\"`"',
+	'echo `printf "<%s>" {}` >/dev/null; printf "<%s>" {}', 'echo "\\$( <{}>"', 'echo \\( "<{}>" \\)',
+	'for i in $(echo 1); do printf "<%s>" "$(printf %s {})"; done', 'case x in x) printf "<%s>" {};; esac',
+	'echo "$(case x in (x) printf "<%s>" {};; esac)"', '{ printf "<%s>" {}; } | cat', 'echo "$(printf "<%s>" {}; echo "$((2*3))")" {}',
+	'f() { printf "<%s>" "$1"; }; f {}']
+# and inside $(( )), where the line is a number and dash and busybox take no quotes
+_SUMS = ['echo "n=$(( {} + 1 ))"', 'echo n=$(( {} + 1 ))', 'echo "n=$(( ({} + 1) * 1 ))"', 'echo "n=$(( $(echo {}) + 1 ))"']
+
+
+@pytest.mark.parametrize('shell', [['dash'], ['bash', '--posix'], ['busybox', 'sh'], ['sh']], ids=lambda shell: shell[0])
+def test_a_line_stays_one_argument_wherever_its_placeholder_stands(tmp_path, shell):
+	# up to 1.84 a {} inside "$( )" or backticks was split into words, and `$(( {} + 1 ))` failed outside quotes in dash
+	if shutil.which(shell[0]) is None:
+		pytest.skip('no ' + shell[0])
+	for name in ('a', 'b'):
+		(tmp_path / name).touch()
+	def out(template, line):
+		return subprocess.run(shell + ['-c', multiCMD._shell_template(template), 'mcmd', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+			cwd=str(tmp_path), universal_newlines=True, timeout=30).stdout
+	lines = ['two  words', '*', "it's", 'a "b" c', 'a;b|c', '$HOME `id`', '-n', 'x)y(z']
+	wrong = [(template, line) for template in _TEMPLATES for line in lines if f'<{line}>' not in out(template, line)]
+	wrong += [(template, '3') for template in _SUMS if out(template, '3') != 'n=4\n']
+	assert wrong == []
 
 
 def test_shell_template_keeps_the_placeholder_out_of_the_shell_code():
