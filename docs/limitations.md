@@ -4,10 +4,10 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 
 ### pip 9 cannot upgrade from or uninstall 1.57 and earlier
 - Kind: known limitation
-- What the operator sees: With pip 9, the pip of EL7 and EL8 (`pip3 --version`), upgrading from 1.57 or earlier and `pip3 uninstall multiCMD` of those releases stop with `configparser.DuplicateOptionError: ... option 'multicmd' in section 'console_scripts' already exists`, and nothing changes: the installed release keeps working. Run `pip3 install -U pip` once, then upgrade or uninstall. With `--user` the same happens, except that `pip3 install --user -U multiCMD` with no version does not stop: it installs the new release, which works, and leaves the old release's metadata behind. `pip3 list` then shows the old release after `pip3 uninstall multiCMD`, and the next uninstall stops with that error. To avoid this, run `pip3 install --user -U pip` once first. If it has already happened, run that, run `pip3 uninstall multiCMD` until it says multiCMD is not installed, and install again. Without `--user`, with multiCMD 1.57 or earlier installed, `pip3 install -U hpcp`, `statblk` or `statbtrfs` stops the same way once a newer multiCMD is out, because pip 9 upgrades dependencies too. `pip3 install -U --no-deps hpcp` gets past it.
+- What the operator sees: With pip 9, the pip of EL7 and EL8 (`pip3 --version`), upgrading from 1.57 or earlier and `pip3 uninstall multiCMD` of those releases stop with `configparser.DuplicateOptionError: ... option 'multicmd' in section 'console_scripts' already exists`, and nothing changes: the installed release keeps working. Run `pip3 install -U pip` once, then upgrade or uninstall. With `--user` the same happens, except that `pip3 install --user -U multiCMD` with no version does not stop: it installs the new release, which works, and leaves the old release's metadata behind. `pip3 list` then shows the old release after `pip3 uninstall multiCMD`, and the next uninstall stops with that error. To avoid this, run `pip3 install --user -U pip` once first. If it has already happened, run that, run `pip3 uninstall multiCMD` until it says multiCMD is not installed, and install again.
 - Why: pip 9 parses the installed release's `entry_points.txt` with a parser that folds case, and those releases list `multiCMD` and `multicmd`. Nothing in a new release can change the old metadata. 1.58 and later have no such pair.
 - Revisit when: EL's stock pip stops being 9, or never.
-- Approved: 2026-11-06, the user chose "Known limitation (Recommended)". The dependents' line: 2026-11-06, the user chose "Extend it (Recommended)".
+- Approved: 2026-11-06, the user chose "Known limitation (Recommended)". (The line on hpcp, statblk and statbtrfs went: from 9.89, 1.62 and 0.45 on they require no multiCMD.)
 
 ### On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier
 - Kind: known limitation
@@ -35,28 +35,17 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-10-23, the user chose "Simple design (Recommended)" and "Drop _settle (Recommended)", for a gap of a few
   microseconds; narrowed since.
 
-### join_threads() on another thread can return before a batch still starting
+### A `join_threads()` or an executor's `wait()` on another thread can return before commands still starting
 - Kind: known limitation
-- What the operator sees: while one thread's `run_commands(..., wait_for_return=False)` is still starting its
-  batch, a `join_threads()` on a different thread can return before the threads not started yet, which then run
-  their commands after it returned. Called on the same thread once the batch call has returned (as statblk
-  does), it waits for every command.
-- Why: waiting for threads not started yet took the claim/abandon machinery and `_start_threads` (about 120
-  code lines and 370 test lines).
-- Revisit when: a program needs a cross-thread join while a batch starts.
-- Approved: 2026-10-23, the user chose "Simplify, keep pool retry (Recommended)".
-
-### An executor's `wait()` on another thread can return before a command still starting
-- Kind: known limitation
-- What the operator sees: with two threads using one `AsyncExecutor`, one calling `run_commands()` while the
-  other is in `wait()`, the `wait()` can return before a command whose thread was tracked but not yet started
-  has finished (a probe: returned at 2.00 s with it running, on 1.73 and 1.75). One thread using the executor,
-  or a `wait()` after the call returns, waits for every command.
-- Why: waiting for threads not started yet is the machinery dropped for `join_threads()` (the entry above); the
-  same trade holds here.
-- Revisit when: a program needs a cross-thread `wait()` while another thread queues.
-- Approved: chief's decision, 2026-11-30 (C318), not the user's words: option (a), a known limitation beside the
-  approved `join_threads()` entry.
+- What the operator sees: while one thread is still inside `run_commands(..., wait_for_return=False)`, or inside an
+  `AsyncExecutor`'s `run_commands()`, a `join_threads()` or that executor's `wait()` on a different thread can return before
+  the commands whose threads have not started yet, which then run on. Once the call that starts them has returned, both wait
+  for every command, on any thread (statblk joins so).
+- Why: waiting for threads not started yet took the claim/abandon machinery (about 120 code lines and 370 test lines), and a
+  join that races the call it waits for has to be ordered by the program in any case.
+- Revisit when: a program needs to join on one thread while another starts commands.
+- Approved: `join_threads()`: 2026-10-23, the user chose "Simplify, keep pool retry (Recommended)". The executor's `wait()`:
+  chief's decision, 2026-11-30 (C318), not the user's words.
 
 ### A Ctrl-C as an executor's lock is taken or released can leave it held
 - Kind: known limitation
@@ -92,55 +81,28 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it, or CPython stops ignoring an exception in a weakref callback.
 - Approved: 2026-11-11, the user chose "Release; note it (Recommended)".
 
-### Under ksh93 on Linux, a reader that quit is found by the next write
+### Where stdout's pipe is not asked, a reader that quit is found only by a failed write
 - Kind: known limitation
-- What the operator sees: on Linux, ksh93 builds its pipelines from `socketpair()`, so in `mcmd ... | head` run from ksh93
-  `mcmd`'s stdout is a socket, which 1.62 does not ask (only a pipe is). A reader that quits while the commands print nothing
-  stops nothing until the next write, or until the commands end, as in 1.61: with ksh 93u+m on Debian 13,
-  `mcmd 'sleep 3' | head -1` ended by SIGPIPE after 3.04 s and `mcmd -q 'sleep 3' | sleep 0.3` ended 0 after 3.05 s (bash,
-  dash, zsh, mksh and busybox on Linux, and macOS's ksh, give a pipe: those end at once). A write that finds the reader
-  gone still ends the run, as in 1.61. The README says so in one clause. EL7 and EL8 ship ksh-20120801, from the same AT&T
-  code: whether it does the same is not checked.
-- Why: asking a socket on Linux too would bring back a platform-by-kind branch in `_watch_stdout`, the kind that made the
-  first poll stop jobs it should not (a hung-up terminal, a half-closed socket on macOS), for one shell's pipes.
-- Revisit when: ksh93 on Linux builds its pipelines from pipes, or a run is reported that this left running.
-- Approved: 2026-11-12, the user chose "Known limitation + README clause (Recommended)".
-
-### On Windows, a reader that quit is found by the next write
-- Kind: known limitation
-- What the operator sees: on Windows `mcmd 'long-quiet-command' | head -1` runs until the command prints again or ends. A
-  command that keeps printing is stopped at its next line (`mcmd` ends 1, with an empty stderr). On Linux and macOS `mcmd`
-  asks the pipe as it waits and stops at once (not under ksh93 on Linux, whose pipelines are sockets: see the entry above).
-  This is 1.62's behaviour, which the README says ("When stdout fails" and "Upgrading to 1.62").
-- Why: Windows has no cheap way to ask a pipe whether its reader is still there (`PeekNamedPipe` through `ctypes` would be
-  the route, testable only on GitHub's Windows runner). cas runs on Linux HPC hosts.
-- Revisit when: a Windows user hits it.
-- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". The user did not ask for it explicitly; it was
-  found in 1.63.
-
-### A program that imports multiCMD learns that its reader quit only from a failed write
-- Kind: known limitation
-- What the operator sees: a program that shows its commands (not quiet) with its stdout on a pipe, under `prog | head -1`,
-  acts on the reader quitting only when a command's output keeps coming: the library does not ask the pipe, as `mcmd` does.
-  A shown command that prints nothing more (`tail -f` of a log that has gone idle, a `sleep`) runs until its output keeps
-  coming or it ends (unless another command of its call goes on printing: a call stops as one), and a call whose commands
-  all print nothing returns normally; the program stays until then. 1.63 stopped such a command once any write of
-  multiCMD's found the reader gone (the next command's header, a progress bar on another thread, another call's output),
-  and its call raised `BrokenPipeError`; 1.62's library raised at its next write. `mcmd 'tail -f log' | head -1` in the
-  same place ends at once on Linux and macOS (on Windows, and under ksh93 on Linux, `mcmd` too learns it from a failed
-  write); the README's "When stdout fails" says so.
-  Output with no line end (`ping -f`, a `printf .` loop) is never written, so a command already running when the
-  reader quit does not find it gone by itself: it runs until it ends a line, ends, or another write of multiCMD's finds
-  the reader gone (another command's line, a progress bar), and then stops as any output that keeps coming.
-- Why: stopping it needs either the pipe poll in the library (asking a stdout the library does not own, with one poll
-  object per shown call and per thread, handed down to every wait; declined 2026-11-12) or a stop on somebody else's failed
-  write, the global flag whose timing caused 1.63's bugs: a fan-out of shown calls over the program's threads ran for
-  ever, and a cleanup was skipped when it was the first to meet the quit.
-- Revisit when: someone hits it.
-- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". Reworded 2026-11-13 for 1.64's rule: the user chose
-  "Reword the KL (Recommended)". Widened 2026-11-13 to output with no line end: the user chose "Known limitation
-  (Recommended)". Narrowed 2026-11-13 (another write of multiCMD's that finds the reader gone stops it): the main session's
-  call.
+- What the operator sees: on Linux and macOS `mcmd` asks its stdout's pipe as it waits, so `mcmd 'sleep 3' | head -1` ends as
+  its reader does. In three places nothing asks, and commands that print nothing more run on after the reader quit, until
+  they print again or end:
+  - `mcmd` run from ksh93 on Linux, which builds its pipelines from `socketpair()` (ksh 93u+m on Debian 13: 3.04 s for that
+    line). bash, dash, zsh, mksh and busybox on Linux, and macOS's ksh, give a pipe; the ksh-20120801 of EL7 and EL8 is not
+    checked.
+  - `mcmd` on Windows, which ends 1 with an empty stderr once a write finds the reader gone.
+  - A program that imports multiCMD, under `prog | head -1`. A shown command (not quiet) is stopped, and its call raises
+    `BrokenPipeError`, only when its output keeps coming after the quit; one that prints nothing more (`tail -f` of a log that
+    has gone idle, a `sleep`) runs until it does or ends, unless another command of its call goes on printing: a call stops as
+    one. A call whose commands all print nothing returns normally. Output with no line end (`ping -f`, a `printf .` loop) is
+    not written before its line ends, so by itself it does not find the reader gone.
+- Why: a socket can answer the poll as if its reader had quit while it still reads (macOS), and a rule by platform and kind is
+  what made the first poll stop jobs it should not. Windows has no cheap way to ask (`PeekNamedPipe` through `ctypes`, testable
+  only on GitHub's Windows runner). The library does not ask a stdout it does not own, and stopping a command on somebody
+  else's failed write is the global flag whose timing caused 1.63's bugs.
+- Revisit when: someone hits one of them, or ksh93 on Linux builds its pipelines from pipes.
+- Approved: 2026-11-12, the user chose "Known limitation + README clause (Recommended)" for ksh93 and "Known limitation
+  (Recommended)" for Windows and for the library (Windows not asked for by the user, found in 1.63). The library's part,
+  2026-11-13: "Reword the KL (Recommended)" for 1.64's rule, and "Known limitation (Recommended)" for output with no line end.
 
 ### With stdout and stderr on the same dead target, the line that says the output was lost is lost too
 - Kind: known limitation

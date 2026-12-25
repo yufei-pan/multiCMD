@@ -1018,8 +1018,8 @@ class AsyncExecutor:
 		@returns:
 			list: The Task Object of the commands ( list[Task] )
 		'''
-		if timeout is ...:
-			timeout = self.timeout
+		# ( read as run_commands() reads it: None is 0, and what is no number is refused before anything runs )
+		timeout = float((self.timeout if timeout is ... else timeout) or 0)
 		# a max_threads given to the call is a limit of the call's own ( None: not given ); without one, the object default is
 		# the limit of a call that has no semaphore, and no limit of the call's own beside a semaphore
 		own_limit = max_threads is not ... and max_threads is not None
@@ -2769,6 +2769,10 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	if reason is None:
 		# the command exited, but something it started may still hold its output open: keep reading, while a stop, the
 		# inactivity timeout or kill_all() can still end it ( tracked as draining before it leaves the live registry )
+		if pgid is not None and not _group_alive(proc, pgid):
+			# nothing of its group is left, so what holds its output open has left it: nothing to signal, and from now on the
+			# system may give the number to another process
+			pgid = None
 		_draining[proc] = pgid
 		_unregister(proc)
 		task.returncode = proc.poll()
@@ -3162,7 +3166,8 @@ def ping(hosts,timeout=1,max_threads=0,quiet=True,dry_run=False,with_stdErr=Fals
 		wait_for_return: Whether to wait for the return of the command
 
 	@returns:
-		None | int | list[str] | Task: The output of the command
+		bool | None | int | list[str] | Task: Whether the host answered ( None: not known, a dry run or a call that does not wait ),
+			or with return_true_false=False the output of the command
 	'''
 	# Windows ping counts with -n
 	count = '-c' if _IS_POSIX else '-n'
@@ -3178,10 +3183,9 @@ def ping(hosts,timeout=1,max_threads=0,quiet=True,dry_run=False,with_stdErr=Fals
 						dry_run=dry_run, with_stdErr=with_stdErr, return_code_only=return_code_only, 
 						return_object=return_object,wait_for_return=wait_for_return)
 	if return_true_false:
-		if single_host:
-			return not results[0]
-		else:
-			return [not result for result in results]
+		# None, not known, stays None: a dry run, or a call that does not wait
+		answers = [None if result is None else not result for result in results]
+		return answers[0] if single_host else answers
 	else:
 		if single_host:
 			return results[0]
@@ -3425,6 +3429,8 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 	# a call refused for its max_threads ( not a whole number, as AsyncExecutor reads it ) runs no sudo -v, so it is read
 	# before _build_tasks
 	max_threads = _limit(max_threads)
+	# ( None, subprocess's word for no timeout, is 0; what is no number is refused here too )
+	timeout = float(timeout or 0)
 	tasks = _build_tasks(commands, parse=parse, use_sudo=use_sudo, shell=shell, env=env, extra_env=extra_env, pass_fds=pass_fds,
 		dry_run=dry_run)
 	# run the tasks with max_threads. if max_threads is 0 ( no limit ), use the number of commands

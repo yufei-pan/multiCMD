@@ -220,10 +220,10 @@
 - Lesson: a watchdog on what another process does asks for that process's state before it acts, not for the time since its own side last looked.
 
 ## 2026-12-25 multiCMD: `timeout` is read at the call; `ping()` says True only for an answer
-- Changed: `run_commands()`, `run_command()` and `AsyncExecutor` read `timeout` before anything runs: None is no timeout, as for `subprocess`, a number in a string counts, and anything else is a ValueError or TypeError. `ping()` returns whether the return code is 0, so a host is False where none is known (a dry run, a call that does not wait).
+- Changed: `run_commands()`, `run_command()` and `AsyncExecutor` read `timeout` before anything runs: None is no timeout, as for `subprocess`, a number in a string counts, and anything else is a ValueError or TypeError. `ping()` returns None for a host of which nothing is known (a dry run, a call that does not wait).
 - Why we had to change: a wrong `timeout` was met at the first look at the running command. A serial call killed the command and raised; in a pool each worker died of it and the call returned as if it had run. `ping()` negated the return code, and `not None` is True.
 - Original design was wrong because: `max_threads` has been read at the call since 2026-11-29, and `timeout` beside it was not; and a missing return code was taken for 0.
-- Lesson: read every argument of a call before its first effect, and compare a result with the value that means success, so that "not known" is never a success.
+- Lesson: read every argument of a call before its first effect, and keep "not known" apart from both answers.
 
 ## 2026-12-25 multiCMD: with -p, what names nothing stays as it is written
 - Changed: with `-p` / `parse=True`, a part of a bracket that names nothing (read as a range, its end comes before its start: `[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`; or an expression that gives an empty list) stays the text it is. Before, it was dropped, and the command was made without it.

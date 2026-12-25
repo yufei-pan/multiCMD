@@ -173,6 +173,24 @@ LEAVES_A_BACKGROUND_JOB = ['sh', '-c', 'sleep 30 & echo $!']
 
 @linux_only
 @pytest.mark.slow
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='needs setsid')
+def test_a_group_with_nothing_left_in_it_is_never_signalled(monkeypatch, tmp_path):
+	# the command exits, and what it left holding its output is in a session of its own: the command's group is empty, and its
+	# number may be another process's by the time the timeout is due. Up to 1.84 that number was sent the stop's signals
+	sent = []
+	real = os.killpg
+	monkeypatch.setattr(os, 'killpg', lambda pgid, sig: (sent.append(sig), real(pgid, sig))[1])
+	# ( the shell exits once the child is in its session )
+	task = run_command(['sh', '-c', 'setsid sh -c "$1" sh "$0" & until [ -e "$0" ]; do sleep 0.02; done', str(tmp_path / 'left'),
+		'echo $$; : > "$1"; exec sleep 5'], timeout=1, quiet=True, return_object=True)
+	left = checked_pid(task.stdout[0])
+	try:
+		assert task.returncode == 124
+		assert not multiCMD._draining and [sig for sig in sent if sig] == []
+	finally:
+		os.kill(left, signal.SIGKILL)
+
+
 def test_timeout_reaches_what_a_finished_command_left_running():
 	start = time.monotonic()
 	task = run_command(LEAVES_A_BACKGROUND_JOB, timeout=1, quiet=True, return_object=True)
