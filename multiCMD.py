@@ -1400,9 +1400,11 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 		if task._finalized:
 			return
 		texts = [line.decode('utf-8', errors='backslashreplace') for line in lines]
-		if replace_first:
-			target.pop()
-		target.extend(texts)
+		if not _display.cli:
+			# ( mcmd only shows them: it keeps none, however much a command prints )
+			if replace_first:
+				target.pop()
+			target.extend(texts)
 		if not quiet:
 			_display.lines(texts, decor, replace_first, ends_with_cr, task)
 	def settle():

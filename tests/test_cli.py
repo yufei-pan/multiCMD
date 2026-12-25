@@ -90,6 +90,21 @@ def test_a_parent_that_ignores_sigchld_changes_no_exit_status():
 		assert proc.returncode == status, args
 
 
+def test_mcmd_keeps_no_output_in_memory(monkeypatch, capfd):
+	# it shows it and is done with it: up to 1.84 each line stayed in its task until mcmd ended ( 183 MB for 23 MB of output )
+	made = []
+	real = multiCMD.run_commands
+	monkeypatch.setattr(multiCMD, 'run_commands', lambda *args, **kwargs: (made.extend(real(*args, **kwargs)), made)[1])
+	monkeypatch.setattr(multiCMD, '_install_cli_signal_handlers', lambda: None)
+	monkeypatch.setattr(sys, 'argv', ['mcmd', '--no-pty', "printf 'a\\nb\\rc\\n'", 'sh -c "echo d >&2; exit 3"'])
+	assert multiCMD.main() == 1
+	out = capfd.readouterr().out
+	assert '\na' in out and '\rc' in out and '\nd' in out
+	assert [(task.returncode, task.stdout, task.stderr) for task in made] == [(0, [], []), (3, [], [])]
+	# a library's calls after it keep theirs
+	assert real([['echo', 'x']], quiet=True) == [['x']]
+
+
 def test_exit_status_failure_count_is_capped_at_101():
 	assert run_cli(['-q', '-m', '0', '-p', 'false [1-105]'], timeout=120).returncode == 101
 

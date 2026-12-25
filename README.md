@@ -625,6 +625,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: a stop (Ctrl-C, a timeout, `stop()`) gives everything a command started up to 1 s to end, as it gives the command. Up to
   1.84 what a shell had started was killed as soon as the shell itself was gone, some 20 ms on.
 - Fix: Ctrl-\\ stops `mcmd`'s commands too (131). Up to 1.84 it ended `mcmd` alone, and they ran on.
+- Fix: `mcmd` no longer keeps the whole output of its commands in memory until it ends.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
 - Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without
