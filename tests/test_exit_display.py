@@ -177,7 +177,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import multiCMD
 case = sys.argv[2]
-command = ['sh', '-c', 'echo hello; sleep 30']
+command = ['sh', '-c', 'echo hello; exec sleep 30']
 try:
 	if case == 'lib2':
 		multiCMD.run_commands([command, command], quiet=False, max_threads=2)
@@ -190,7 +190,8 @@ except KeyboardInterrupt:
 	sys.exit(1)
 '''
 
-_CLI_COMMAND = "sh -c 'echo hello; sleep 30'"
+# ( exec: a bash that is /bin/sh and waits for a child can die of the stop's SIGTERM, 10 ms after its SIGINT )
+_CLI_COMMAND = "sh -c 'echo hello; exec sleep 30'"
 
 
 @pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')

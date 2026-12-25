@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+from fractions import Fraction
 
 import pytest
 
@@ -23,7 +24,7 @@ def test_a_path_and_bytes_in_a_list_are_the_path_they_stand_for(tmp_path):
 	assert run_command(['rm', '-f', gone], quiet=True, return_code_only=True) == 0
 	assert [path.name for path in tmp_path.iterdir()] == ['kept']
 	assert run_command(['ls', os.fsencode(str(kept)), kept], quiet=True) == [str(kept)] * 2
-	assert run_command(['printf', '%s|', 1, 2.5, None, True], quiet=True) == ['1|2.5|None|True|']
+	assert run_command(['printf', '%s|', 1, 2.5, None, True, Fraction(1, 2)], quiet=True) == ['1|2.5|None|True|1/2|']
 
 
 def test_dry_run_empty():
@@ -66,7 +67,6 @@ def test_timeout_silent_command():
 	assert task.stderr and task.stderr[-1].strip().startswith("Timeout!")
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize('how', ['serial', 'pool', 'fire-and-forget', 'executor'])
 def test_a_timeout_that_is_no_number_is_refused_before_anything_runs_and_none_is_no_timeout(tmp_path, how):
 	# up to 1.84 it was met at the first look at the running command: a serial call killed the command and raised TypeError, and a
@@ -89,6 +89,7 @@ def test_a_timeout_that_is_no_number_is_refused_before_anything_runs_and_none_is
 	assert run(None) == run('5') == [0] * 3
 
 
+@pytest.mark.slow
 def test_timeout_returncode_preserved_after_sigint_handler_stderr():
 	task = run_command(
 		[

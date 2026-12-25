@@ -335,10 +335,12 @@ def test_a_stdout_that_stalls_is_not_the_commands_silence(lines):
 
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='sets the size of a pipe')
 def test_a_command_that_is_silent_times_out_while_stdout_stalls():
-	# one that printed its last long before the timeout, beside one whose lines hold up the display
-	proc = subprocess.run([sys.executable, '-c', _STALLED.replace('[sys.argv[2:]] * 2', "[sys.argv[2:], ['sleep', '30']]"), str(MULTICMD_PY.parent),
+	# one that prints nothing, beside one whose lines hold up the display: within its 1 s and the kill, not after the 3 s stall
+	script = _STALLED.replace('[sys.argv[2:]] * 2', "[sys.argv[2:], ['sleep', '30']]")
+	script = script.replace('print([', 'print(tasks[1].end_time - tasks[1].start_time < 2.5, [')
+	proc = subprocess.run([sys.executable, '-c', script, str(MULTICMD_PY.parent),
 		'sh', '-c', 'yes %s | head -n 700' % ('x' * 50)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
-	assert proc.stdout.strip() == '[0, 124] [700, 0] True', (proc.stdout, proc.stderr)
+	assert proc.stdout.strip() == 'True [0, 124] [700, 0] True', (proc.stdout, proc.stderr)
 
 
 @posix_only

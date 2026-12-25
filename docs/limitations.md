@@ -26,10 +26,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### A second Ctrl-C microseconds after the first
 - Kind: known limitation
 - What the operator sees: the second of two interrupts (Ctrl-Cs, or a Ctrl-C and a signal handler's exception) lands
-  before the one step that tells the call's commands to stop, about a microsecond after the first. The program that
+  before the one step that tells the call's commands to stop, a few microseconds after the first. The program that
   catches it and goes on then has them still running, registered, and a pool's or an executor's queued ones starting,
-  until `kill_all()` or its exit. One that lands any later only ends the wait for the stop (up to 5 s), which goes on
-  without it. Read from the code, not measured.
+  until `kill_all()` or its exit (what a finished command left running: until `kill_all()`). Of 4,000 pairs up to 0.3 ms
+  apart, sent as a serial command started, 62 left it so on Python 3.14 and 76 on 3.11 (1.85). One that lands any later
+  only ends the wait for the stop (up to 5 s), which goes on without it; where the program then exits, its exit hook
+  finishes the stop.
 - Why: covering it took `_settle` and about 1,500 test lines, for a gap no person can double-tap into.
 - Revisit when: someone hits it, for example a program that sends signals in bursts.
 - Approved: 2026-10-23, the user chose "Simple design (Recommended)" and "Drop _settle (Recommended)", for a gap of a few
@@ -47,16 +49,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: `join_threads()`: 2026-10-23, the user chose "Simplify, keep pool retry (Recommended)". The executor's `wait()`:
   chief's decision, 2026-11-30 (C318), not the user's words.
 
-### A Ctrl-C as an executor's lock is taken or released can leave it held
+### A Ctrl-C as a lock is taken or released on the main thread can leave it held
 - Kind: known limitation
-- What the operator sees: in a program that uses `AsyncExecutor` and keeps going after it catches a Ctrl-C (an interactive
-  prompt, say), on Python 3.6 - 3.9 and 3.14, one that lands on one instruction of a `with lock:` in the executor's
-  `run_commands()` or `cleanup()` can leave that lock held: its queued commands never start and a later `run_commands()` or
-  `cleanup()` on it blocks, and so does `wait()` if its dispatcher was running. One in the report of `join()`, or in the lines
-  of a dry run, can leave the live output's lock held: the next call that is not quiet then hangs at its first output line,
-  and commands still running are no longer read. Nothing is orphaned, and the exit does not hang. Measured in 1.56 with real
-  signals aimed at the executor's locked region: about 60% of those interrupts left the lock held on 3.14, 0.2 - 0.5% on
-  3.6 - 3.9, none on 3.10 and 3.12. No cas tool uses `AsyncExecutor`.
+- What the operator sees: in a program that keeps going after it catches a Ctrl-C (an interactive prompt, say), on Python
+  3.6 - 3.9 and 3.14, one that lands on one instruction of a `with lock:` on the main thread can leave that lock held.
+  - In an `AsyncExecutor`'s `run_commands()` or `cleanup()`: its queued commands never start and a later `run_commands()` or
+    `cleanup()` on it blocks, and so does `wait()` if its dispatcher was running.
+  - As `run_commands(dry_run=True)` writes its lines, or in the report of an executor's `join()`: the live output's lock is
+    held, the next call that is not quiet hangs at its first output line, and commands still running are no longer read.
+
+  Nothing is orphaned, and the exit does not hang. Measured in 1.56 with real signals aimed at the executor's locked region:
+  about 60% of those interrupts left the lock held on 3.14, 0.2 - 0.5% on 3.6 - 3.9, none on 3.10 and 3.12. No cas tool uses
+  `AsyncExecutor`.
 - Why: writing the acquire and `try` out by hand leaves the same gap on 3.14; only lock-free structures would
   close it, which is new machinery for a one-instruction window in a microsecond call.
 - Revisit when: someone hits it, or CPython moves the signal check out of the gap.
@@ -71,8 +75,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   with every command still running. The next Ctrl-C works. CPython ignores an exception raised inside a weakref
   callback, and `threading` keeps every `Thread` in a `WeakSet` (`threading._dangling`), whose callback runs on the
   main thread when a finished thread is freed there. Measured in 1.60 with stops at random moments in the first 4 ms of
-  an 8-command batch: 0.15 % dropped on 3.12 and 3.14 (15,000 stops each), 1 to 3 of 1,500 on 3.6 and 3.13, 53 of 1,500
-  on the free-threaded 3.13t. Calls that wait for their commands dropped none.
+  an 8-command batch: 0.15 % dropped on 3.12 and 3.14 (15,000 stops each), 1 and 2 of 1,500 on 3.6 and 3.13, 53 of 1,500
+  on the free-threaded 3.13t. Pools dropped none.
 - Why: 1.60's helper that starts a thread allocates a few objects on the main thread at each start, so the cyclic garbage
   collection that frees finished fire-and-forget threads (each points at its `Task` and the `Task` at it) often runs
   there, with the `WeakSet` callbacks it sets off. Keeping that garbage off the main thread means breaking the documented
@@ -80,6 +84,20 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   that land in those few ms, with the next one working.
 - Revisit when: someone hits it, or CPython stops ignoring an exception in a weakref callback.
 - Approved: 2026-11-11, the user chose "Release; note it (Recommended)".
+
+### A handler's `RuntimeError` or `MemoryError` just before a command's thread exists counts as a failed start
+- Kind: known limitation
+- What the operator sees: a program's own signal handler raises a `RuntimeError` or a `MemoryError`, which is also what a thread
+  that cannot start raises, in the microsecond before the C call that makes a command's thread. The command is recorded as -1
+  (a pool says "started 7 of 8 threads" and runs on with the others), the commands after it go on, and the exception is not
+  raised: 2 of 4,000 aimed at the first 1.5 ms of a serial call, on Python 3.11 and 3.14 each. Any other exception, and
+  these once the call is made, is raised as an interrupt.
+- Why: telling them apart took about 50 lines that read every installed handler and search the traceback for its code, with a
+  blind spot of their own; none of our tools installs such a handler.
+- Revisit when: someone hits it.
+- Approved: 2026-10-23, the user asked "will this happen? what's the cost of keeping?", then chose "Drop it (Recommended)";
+  2026-11-11, "Fix now, note the rest (Recommended)", for the starts of a pool and of a fire-and-forget batch. Both for any
+  exception and the whole of a start, some 100 µs; narrowed in 1.85.
 
 ### Where stdout's pipe is not asked, a reader that quit is found only by a failed write
 - Kind: known limitation
@@ -102,7 +120,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits one of them, or ksh93 on Linux builds its pipelines from pipes.
 - Approved: 2026-11-12, the user chose "Known limitation + README clause (Recommended)" for ksh93 and "Known limitation
   (Recommended)" for Windows and for the library (Windows not asked for by the user, found in 1.63). The library's part,
-  2026-11-13: "Reword the KL (Recommended)" for 1.64's rule, and "Known limitation (Recommended)" for output with no line end.
+  2026-11-13: "Reword the KL (Recommended)" for 1.64's rule, and "Known limitation (Recommended)" for output with no line end;
+  narrowed the same day (another write of multiCMD's that finds the reader gone stops it): the main session's call.
 
 ### With stdout and stderr on the same dead target, the line that says the output was lost is lost too
 - Kind: known limitation
@@ -132,7 +151,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it.
 - Approved: 2026-11-12, the user chose "Known limitation (Recommended)", for `mcmd` too. Widened 2026-11-12 (a reader that
   quits after the EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask
-  for it, it was found in 1.63. Narrowed since: `mcmd` sets its own to blocking.
+  for it, it was found in 1.63. Widened 2026-11-13 to `mcmd` on a socket stdout: the user chose "Approve the sentence
+  (Recommended)". Narrowed since: `mcmd` sets its own to blocking.
 
 ### A program that read part of a line at a terminal itself keeps the rest of it
 - Kind: known limitation
@@ -329,16 +349,22 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   monotonic clock.
 - Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
 
-### Without `libgcc_s.so.1`, a start that meets the open-file limit fails at once, as in 1.80
+### On a Python without `_ctypes`, a start that meets the open-file limit fails at once, as in 1.80
 - Kind: known limitation
-- What the operator sees: on glibc with a Python before 3.14, on a system without `libgcc_s.so.1` (a stripped container
-  image), no start waits for descriptors: past the open-file limit the extra commands fail at once with -1 and
-  `Too many open files`, and on Python 3.6 to 3.8 a thread that ends with every descriptor taken can abort the process,
-  both as in 1.80 (from 1.85 the thread of a serial call too). musl, macOS and Python 3.14 and later need no such library.
-- Why: waiting without the library loaded aborted the process at exit in 236 of 240 exits, where 1.80 aborted none.
-- Revisit when: a site reports such a system.
+- What the operator sees: from 1.81 a start that meets the open-file limit waits for descriptors, which on glibc with a
+  Python before 3.14 needs `libgcc_s.so.1` loaded at import, through `_ctypes`. Where `_ctypes` or that library is
+  missing (a Python built without the libffi headers lacks `_ctypes`; `python3 -c "import _ctypes"` with no output means
+  it has it), no start waits: past the limit the extra commands fail at once with -1 and `Too many open files`, as in
+  1.80 (measured on glibc 2.17, 2.31 and 2.41), and on Python 3.6 to 3.8 a thread that ends with every descriptor taken
+  can abort the process, also as in 1.80 (from 1.85 the thread of a serial call too). musl, macOS and Python 3.14 and later
+  need no load, and starts wait.
+- Why: the load needs `_ctypes` (or a C extension of our own, against the single-file rule), and waiting without the
+  load aborted the process at exit in 236 of 240 exits, where 1.80 aborted none. `_imp.create_dynamic()` can load it too,
+  tried for 1.85 and dropped: it takes a path, so it loads the system's own past `LD_LIBRARY_PATH`, and on a node with a newer
+  gcc module a C++ extension imported later could then miss the symbol versions it needs.
+- Revisit when: a site reports such a Python.
 - Approved: chief's decision, 2026-12-13 (C695), not the user's words: option (A), a known limitation with the README
-  sentence 1.81 has. Narrowed in 1.85: a Python without `_ctypes` loads the library too.
+  sentence 1.81 has.
 
 ### An empty line after the program's own last line, when the exit cut a command short
 - Kind: known limitation

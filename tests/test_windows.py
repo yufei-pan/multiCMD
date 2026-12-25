@@ -130,7 +130,7 @@ def test_input_countdown_on_msvcrt_does_not_ask_a_missing_stdin(monkeypatch, fak
 
 
 def test_posix_only_modules_are_imported_lazily():
-	tree = ast.parse((PACKAGE_ROOT / 'multiCMD.py').read_text())
+	tree = ast.parse((PACKAGE_ROOT / 'multiCMD.py').read_bytes())
 	top_level = set()
 	for node in tree.body:
 		if isinstance(node, ast.Import):

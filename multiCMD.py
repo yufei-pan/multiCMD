@@ -33,7 +33,7 @@ from pprint import pformat
 # descriptor of the process taken, as while starts wait for descriptors. Python 3.6 to 3.8 call it at every thread's end, and
 # Python before 3.14 for a daemon thread that wakes once the interpreter finalizes ( 3.9 to 3.12 abort there ). Loaded here,
 # while a descriptor is free, it is there for every thread, the program's own too. Through _ctypes, not ctypes: about 0.5 ms
-# against 3 to 4. Where it is needed and cannot be loaded ( glibc, but no such library ) no start waits for
+# against 3 to 4. Where it is needed and cannot be loaded ( glibc, but no _ctypes or no such library ) no start waits for
 # descriptors: one that meets the open-file limit fails at once, as in 1.80 ( see _start ), so that no thread of ours waits
 # on when the program exits. Where it is not needed ( no glibc: musl, macOS ) starts wait for descriptors whether it loaded or not
 _STARTS_MAY_WAIT = True
@@ -42,17 +42,11 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 		import _ctypes
 		_ctypes.dlopen('libgcc_s.so.1')
 	except Exception:
-		# no _ctypes ( a Python built without the libffi headers ): the call that loads extension modules loads the library too,
-		# from the system's own library directory ( glibc fills in $LIB: lib64, lib/x86_64-linux-gnu ). It is no module, so the
-		# call raises, that it has no PyInit_ function, but Python unloads nothing it loaded so
 		try:
-			import _imp
-			_imp.create_dynamic(argparse.Namespace(name='libgcc_s', origin='/$LIB/libgcc_s.so.1'))
-		except Exception as e:
-			try:
-				_STARTS_MAY_WAIT = 'PyInit_' in str(e) or not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
-			except (AttributeError, OSError, ValueError):
-				pass
+			# ( glibc says so without ctypes, which may be what is missing )
+			_STARTS_MAY_WAIT = not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+		except (AttributeError, OSError, ValueError):
+			pass
 
 #%% global vars
 version = '1.84'
@@ -161,7 +155,7 @@ _watching = {}
 # kill_all() and the exit hook.
 # set once the "cannot use a pty" warning has been printed
 _PTY_WARNED = False
-# set by the exit hook: from then on a thread other than the main one starts no command asked for before it, and one
+# set by the exit hook, and by mcmd's signal handler before it stops the commands: from then on no command asked for before starts, and one
 # that started meanwhile stops ( see _kill_running_at_exit and _cut_by_exit )
 _exiting = False
 
@@ -369,15 +363,15 @@ class _Done:
 		if self._released.setdefault('by', mine) is mine:
 			self._wake.release()
 
-	def wait(self, timeout=None):
+	def wait(self, timeout=None, longest=0.1):
 		'''
-		Wait until it is set, up to timeout seconds ( None: for as long as it takes ), in 0.1 s steps
+		Wait until it is set, up to timeout seconds ( None: for as long as it takes ), in steps of at most longest seconds
 		@returns:
 			bool: Whether it is set
 		'''
 		deadline = None if timeout is None else time.monotonic() + timeout
 		while not self.flag:
-			step = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
+			step = longest if deadline is None else min(longest, deadline - time.monotonic())
 			if step <= 0:
 				return False
 			if self._wake.acquire(True, step):
@@ -476,41 +470,38 @@ class _Thread(threading.Thread):
 
 class _BareThread:
 	'''
-	A thread started by one C call, _thread.start_new_thread ( internal ): each command of a serial run runs on one
-	( _run_serial ), and a command's output readers are two. Its start takes no threading lock in the calling thread and waits
+	A thread started by one C call, _thread.start_new_thread ( internal ): each command of a serial run on the main
+	thread runs on one ( _run_serial ), and a command's output readers are two. Its start takes no threading lock in the calling thread and waits
 	on nothing there: threading.Thread.start() takes _active_limbo_lock and waits on the new thread's _started Event, and a Ctrl-C that
 	Python raised inside it on the main thread left either held, and every later thread start blocked. Nor is there a
-	Thread object to free there, whose weakref callback would drop a Ctrl-C. done and _started are
-	_Done ( no interrupt jams them ); is_alive() and join() go by them, as _Thread's do. Not in threading.enumerate(), and
+	Thread object to free there, whose weakref callback would drop a Ctrl-C. ident holds its number once it is started, stored by C as
+	in _Thread.start: whatever a signal's handler raises as the C call returns finds the thread started, as it is. done is a _Done ( no
+	interrupt jams it ); is_alive() and join() go by the two. Not in threading.enumerate(), and
 	threading's trace, profile and excepthook do not reach it: an exception its target raises is reported by Python's
 	hook for a thread it started ( sys.unraisablehook from 3.8 ). Detached: its stack goes when it ends.
 	'''
-	__slots__ = ('_target', '_args', 'done', '_started', '_pid')
+	__slots__ = ('_target', '_args', 'done', 'ident', '_pid')
 
 	def __init__(self, target, args=()):
 		self._target, self._args = target, args
-		self.done = _Done()
-		self._started = _Done()
+		self.done, self.ident = _Done(), []
 		# ( in a child forked meanwhile only the forking thread exists )
 		self._pid = os.getpid()
 
 	def start(self):
-		_thread.start_new_thread(self._run, ())
-		# ( the thread sets it too, first thing: a stop that lands right here leaves it to the thread )
-		self._started.set()
+		self.ident.extend(map(_thread.start_new_thread, (self._run,), ((),)))
 
 	def _run(self):
-		self._started.set()
 		try:
 			self._target(*self._args)
 		finally:
 			self.done.set()
 
 	def is_alive(self):
-		return self._started.flag and not self.done.flag and self._pid == os.getpid()
+		return bool(self.ident) and not self.done.flag and self._pid == os.getpid()
 
 	def join(self, timeout=None):
-		if self._pid == os.getpid() and self._started.flag:
+		if self._pid == os.getpid() and self.ident:
 			self.done.wait(timeout)
 
 def _any_alive(threads):
@@ -1401,12 +1392,14 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 		decor: ( prefix, color start, color end ) for displayed lines
 		quiet: Whether to skip showing the lines
 	'''
+	# mcmd only shows its commands' lines, and keeps none, however much they print ( asked once: a reader that a second Ctrl-C
+	# leaves behind can outlive main() )
+	keep = not _display.cli
 	def emit(lines, replace_first, ends_with_cr):
 		if task._finalized:
 			return
 		texts = [line.decode('utf-8', errors='backslashreplace') for line in lines]
-		if not _display.cli:
-			# ( mcmd only shows them: it keeps none, however much a command prints )
+		if keep:
 			if replace_first:
 				target.pop()
 			target.extend(texts)
@@ -1686,8 +1679,9 @@ def _spawn(argv, stdout, stderr, env=None, explicit=False, pass_fds=()):
 
 def _close_what_popen_left(error):
 	'''
-	Close what Popen before Python 3.11.4 leaves open when it finds no descriptor for its next pipe ( internal; later ones
-	close it ): /dev/null and the stdout pipe, which only the frame of its _get_handles that error came out of still names
+	Close what Popen before Python 3.11.4 leaves open when it finds no descriptor for its next pipe ( internal; one with an
+	_on_error_fd_closer closes it itself ): /dev/null and the stdout pipe, which only the frame of its _get_handles that error
+	came out of still names
 	'''
 	tb = error.__traceback__
 	while tb is not None and not (tb.tb_frame.f_code.co_name == '_get_handles' and tb.tb_frame.f_globals is vars(subprocess)):
@@ -1755,7 +1749,7 @@ def _spawn_process(argv, stdout, stderr, env=None, explicit=False, executable=No
 			kwargs['env'] = dict(_snapshot(os.environb, drop_empty=True))
 			kwargs['env'].update((os.fsencode(_ENV_VAR + str(i)), entry) for i, entry in enumerate(entries))
 			count = str(len(entries))
-	# ( this thread's own mask, on a thread of multiCMD's: no signal handler runs here, so no interrupt lands between these )
+	# ( this thread's own mask. It is never the main one: no signal handler runs here, so no interrupt lands between these )
 	old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _TTY_SIGNALS | {signal.SIGINT} if wrapped else _TTY_SIGNALS)
 	try:
 		if wrapped:
@@ -1763,7 +1757,7 @@ def _spawn_process(argv, stdout, stderr, env=None, explicit=False, executable=No
 			argv = [sys.executable, '-I', '-S', '-c', _PGROUP_EXEC, count, '-' if signal.SIGINT in old_mask else 'u'] + list(argv)
 		proc = subprocess.Popen(argv, **kwargs)
 	except OSError as e:
-		if sys.version_info < (3, 11, 4):
+		if not hasattr(subprocess.Popen, '_on_error_fd_closer'):
 			_close_what_popen_left(e)
 		raise
 	finally:
@@ -2021,7 +2015,8 @@ def kill_all(sig=None):
 
 def _cut_by_exit(task):
 	'''
-	Whether the exit hook keeps task's command from running ( internal ): it has begun, and the command was asked for before it
+	Whether the exit hook, or mcmd's signal handler, keeps task's command from running ( internal ): it has begun, and the command was
+	asked for before it
 	Daemon threads still run while the exit hook and the atexit handlers after it do ( multiCMD's own fire-and-forget, executor
 	and pool threads whose caller gave up waiting, and a program's own daemon threads that call it ), and are frozen once they
 	are done: a command they start then outlives the program. A thread that is not a daemon is joined before the hook runs
@@ -2067,8 +2062,8 @@ def _kill_running_at_exit():
 	try:
 		return _kill_registered()
 	except BaseException:
-		# nothing stops the commands after the hook: what is still registered is killed now, with no more waiting
-		for proc, pgid in _live_procs.copy().items():
+		# nothing stops the commands after the hook: what is still to be stopped is killed now, with no more waiting
+		for proc, pgid in _killed_at_exit():
 			if _IS_POSIX:
 				_send(proc, pgid, signal.SIGKILL)
 			elif proc.poll() is None:
@@ -2078,6 +2073,13 @@ def _kill_running_at_exit():
 					pass
 		_display.shut_at_exit(True)
 		raise
+
+def _killed_at_exit():
+	'''
+	What the exit stops, as ( Popen, process group id ) pairs ( internal ): the commands still running, and what a finished one
+	left running that its call was told to stop, where a second Ctrl-C ended the wait for that stop
+	'''
+	return list(_live_procs.copy().items()) + [command for command in _draining.copy().items() if _stops(command[0]._multicmd_task)]
 
 def _kill_registered():
 	'''The exit hook's work, with no stop handler of its own ( internal, see _kill_running_at_exit )'''
@@ -2093,7 +2095,7 @@ def _kill_registered():
 		time.sleep(0.005)
 	killed = set()
 	while True:
-		commands = [(proc, pgid) for proc, pgid in _live_procs.copy().items() if proc not in killed]
+		commands = [(proc, pgid) for proc, pgid in _killed_at_exit() if proc not in killed]
 		if not commands:
 			break
 		killed.update(proc for proc, _ in commands)
@@ -2245,9 +2247,12 @@ def _silent(task, timeout, streams):
 	while its output, or the end of it, waits to be read ( the clock starts anew ), and where this look comes late itself, as
 	after a stop and a continue of the program, only a step later: a reader may hold what it has just read and not said so yet
 	'''
-	if time.monotonic() - task._last_output > timeout + _WATCH_STEP and not _output_waits(streams):
+	# ( one answer: output found waiting is output, though its reader takes it the next moment and has not said so yet )
+	waits = _output_waits(streams)
+	if not waits and time.monotonic() - task._last_output > timeout + _WATCH_STEP:
 		time.sleep(_WATCH_STEP)
-	if _output_waits(streams):
+		waits = _output_waits(streams)
+	if waits:
 		task._last_output = time.monotonic()
 	return time.monotonic() - task._last_output > timeout
 
@@ -2440,18 +2445,18 @@ def _start(task, timeout, quiet, decor, use_pty):
 	is needed ahead and could not be loaded ( _STARTS_MAY_WAIT, see the top ) no start waits: one that meets the open-file
 	limit fails at once, as in 1.80. A command that ran gets its closing lines here, before it leaves _executing.
 	@returns:
-		bool: False when the task was stopped while it waited: it never started
+		bool: False when the task was stopped before it started
 	'''
 	wait = _fd_gate.locked()
 	last = False
 	while True:
 		if wait:
-			free = _await_descriptors(task, quiet)
-			if _cut_by_exit(task):
-				raise RuntimeError('not started: the interpreter is exiting')
-			if free is None:
-				return False
-			last = not free
+			last = not _await_descriptors(task, quiet)
+		if _cut_by_exit(task):
+			raise RuntimeError('not started: the interpreter is exiting')
+		# ( asked last: a stop that came while the command's header waited for a stdout that takes nothing starts nothing more )
+		if _stops(task):
+			return False
 		try:
 			_executing[task] = None
 			_execute(task, timeout, quiet, decor, use_pty)
@@ -2725,7 +2730,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	leaves the live registry as soon as it is reaped, so kill_all() never touches what it left
 	running in the background on purpose.
 	Sets task.returncode ( 124 after a timeout ), start_time and end_time. An exception is a failure of multiCMD's: the command
-	is stopped and the caller records it ( -1 ). Always on a thread of multiCMD's ( _run_serial, _run_pool ... ), where no
+	is stopped and the caller records it ( -1 ). Never on the main thread ( _run_serial, _run_pool ... ): no
 	signal handler runs: an interrupt ( a Ctrl-C ) reaches it as the task's stop, never as an exception.
 	An open-file limit met before the command exists ( EMFILE, from the pty or Popen; nothing opens a
 	descriptor after that ) leaves nothing open: _start, which calls this, waits for descriptors and calls it again.
@@ -2759,8 +2764,8 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		else:
 			proc, pgid = _spawn(task.command, subprocess.PIPE, subprocess.PIPE, _child_env(task), explicit, task._pass_fds)
 			streams = [(proc.stdout, task.stdout), (proc.stderr, task.stderr)]
-		# ( for kill_all() and the exit hook, which know no quiet of their own: see _give_up_on )
-		proc._multicmd_quiet = quiet
+		# ( for kill_all() and the exit hook, which know no quiet and no task of their own: see _give_up_on and _killed_at_exit )
+		proc._multicmd_quiet, proc._multicmd_task = quiet, task
 		_register(proc, pgid)
 		_starting.pop(task, None)
 		if _cut_by_exit(task):
@@ -2782,7 +2787,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		if proc is not None:
 			# a failure of multiCMD's as it started: a reader that cannot start, say. A reader closes its own stream
 			for i, (stream, _) in enumerate(streams):
-				if i >= len(readers) or not readers[i]._started.is_set():
+				if i >= len(readers) or not readers[i].ident:
 					stream.close()
 			_stop_command(proc, pgid, quiet)
 			_join_all(readers, 1)
@@ -2848,7 +2853,7 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 			# as it was: that is the caller's request ), like a skipped queued command
 			task._env = task._extra_env = None
 			return task.stdout + task.stderr if with_stdErr else task.stdout
-		# whether it was stopped while it waited for descriptors
+		# whether it was stopped before it started, past the look above ( see _start )
 		skipped = False
 		# whether it could not start ( 127, 126, -1 ): its closing lines are written here ( one that ran had them in _start )
 		failed = False
@@ -2865,14 +2870,11 @@ def __run_command(task,sem, timeout=60, quiet=False,dry_run=False,with_stdErr=Fa
 			if not quiet:
 				_display.message('Running command: ' + _quote_command(task.command), decor, task)
 				_display.message('-' * 100, decor, task)
-			if _reader_quit():
-				# mcmd: one of those writes found the reader gone ( it raises nothing, in any thread ): skipped as at the top,
-				# unfinished ( the finally below marks it finalized, which nothing reads for a task skipped so ). In a program
-				# that imports multiCMD a header that fails stops nothing: the command runs, and stops if its output keeps coming
-				return task.stdout + task.stderr if with_stdErr else task.stdout
 			if not _start(task, timeout, quiet, decor, use_pty):
-				# stopped while it waited for descriptors: skipped as at the top, unfinished ( not finalized below: an
-				# executor's join() reports it skipped, as it does a queued one )
+				# stopped while its header was written or while it waited for descriptors: skipped as at the top, unfinished
+				# ( not finalized below: an executor's join() reports it skipped, as it does a queued one ). So is one of mcmd's
+				# whose header found the reader gone; in a program that imports multiCMD such a command runs, and stops if its
+				# output keeps coming
 				skipped = True
 				return task.stdout + task.stderr if with_stdErr else task.stdout
 		except Exception as e:
@@ -2990,12 +2992,15 @@ def _shell_argv(command):
 		raise ValueError(f'shell mode on this system needs a command string, not an argument list ( a POSIX shell is required ): {command!r}')
 	return [os.environ.get('COMSPEC', 'cmd.exe'), '/c', command]
 
+# a case statement, from its head to an esac
+_CASE_RX = re.compile(r'(?<![\w$-])case\s.+?\sin\s.*?\besac\b', re.S)
+
 def _shell_template(template):
 	'''
 	Turn a shell command template into a script that takes its input line as "$1" ( internal )
-	Each {} is replaced to suit where it sits, so the line is one argument and never parsed as shell code:
-	unquoted -> "$1", inside double quotes or $(( )) -> $1, inside single quotes -> '"$1"'. A $( ), a ( ) and backticks have
-	quotes of their own, whatever they stand in.
+	Each {} is replaced to suit where it sits, so the line is one argument and never part of the script's own code:
+	unquoted -> "$1", inside double quotes -> $1, inside single quotes -> '"$1"', inside $(( )) the number it is. A $( ), a ( ),
+	backticks and a case have quotes of their own, whatever they stand in. ( What reads the argument as code still does: see README )
 	A template without {} gets "$1" as its last argument.
 	@params:
 		template: The command template ( str )
@@ -3012,14 +3017,15 @@ def _shell_template(template):
 	i = 0
 	while i < len(template):
 		if template.startswith('{}', i):
-			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
+			# ( in a sum the line is a number, and what stands behind a [ is no part of one )
+			out.append({None: '"$1"', "'": '\'"$1"\'', '((': '${1%%[[]*}'}.get(quote, '$1'))
 			i += 2
 			continue
 		char = template[i]
 		if quote != "'":
 			if char == '\\' and i + 1 < len(template):
-				if end == '`' and template[i + 1] == '"' and outer[-1][0] == '"':
-					# inside "`...`" the shell takes \" for a quote
+				if template[i + 1] == '"' and any(inside[1] == '`' and around[0] == '"' for around, inside in zip(outer, outer[1:] + [(quote, end)])):
+					# anywhere inside "`...`" the shell takes \" for a quote
 					quote = None if quote == '"' else '"'
 				out.append(template[i:i + 2])
 				i += 2
@@ -3030,7 +3036,11 @@ def _shell_template(template):
 				out.append('$((')
 				i += 3
 				continue
-			if char == end and quote in (None, '(('):
+			if quote is None and _CASE_RX.match(template, i):
+				# to its esac: until then a ) ends a pattern, not what the case stands in
+				outer.append((quote, end))
+				end = 'esac'
+			elif char == end and quote in (None, '((') or quote is None and end == 'esac' and template.startswith(end, i):
 				quote, end = outer.pop()
 			elif char == '`' or char == '(' and (quote != '"' or out and out[-1] == '$'):
 				outer.append((quote, end))
@@ -3268,12 +3278,15 @@ def _run_pool(tasks, decors, sem, timeout, quiet, dry_run, max_threads, use_pty=
 
 def _run_serial(tasks, decors, sem, timeout, quiet, use_pty):
 	'''
-	Run tasks one at a time ( internal ), each on a thread of its own while the caller only waits, as it does for a pool. Python
-	runs a signal's handler on the main thread only, so no Ctrl-C lands inside Popen, a lock, a semaphore or a finalizer of a
-	run: it lands in the wait, which stops the command and is raised on, and the commands after it never start ( their tasks,
-	never returned, need no mark ). A thread for each command, not one for the call: the next command starts only once the
-	main thread is back from a signal's handler, so one that calls kill_all() and exits starts nothing more
+	Run tasks one at a time ( internal ): on the main thread each on a thread of its own while the caller only waits, as it does
+	for a pool. Python runs a signal's handler on the main thread only, so no Ctrl-C lands inside Popen, a lock, a semaphore or a
+	finalizer of a run: it lands in the wait, which stops the command and is raised on, and the commands after it never start ( their
+	tasks, never returned, need no mark ). A thread for each command, not one for the call: the next command starts only once the
+	main thread is back from a signal's handler, so one that calls kill_all() and exits starts nothing more. On any other thread,
+	where no handler runs, the commands run right there: another thread would guard nothing, and on a busy host it waits for a CPU
+	as long as a short command takes
 	'''
+	main = _thread.get_ident() == threading.main_thread().ident
 	raised = []
 	def run(task, decor):
 		try:
@@ -3286,7 +3299,10 @@ def _run_serial(tasks, decors, sem, timeout, quiet, use_pty):
 			# the call stops ( see _Display ), and run_commands raises. ( Asked before each start: mcmd's wait asks its pipe only
 			# once a command has run for 0.1 s )
 			return
-		_run_workers([_BareThread(run, (task, decor))], [task], quiet)
+		if main:
+			_run_workers([_BareThread(run, (task, decor))], [task], quiet)
+		else:
+			run(task, decor)
 		if raised:
 			raise raised[0]
 
@@ -3316,7 +3332,7 @@ def _start_and_join(workers, tasks, quiet):
 		try:
 			thread.start()
 		except _CANNOT_START as e:
-			if thread._started.is_set():
+			if thread.ident:
 				# it runs: what a signal handler raised while the main thread waited for its start ( see _Thread.start )
 				# is an interrupt, not a thread that cannot start
 				raise
@@ -3336,11 +3352,28 @@ def _start_and_join(workers, tasks, quiet):
 	if error is not None and not quiet:
 		# commands that must run at the same time may then wait on each other for good: say so
 		_write_error(f'multiCMD: started {len(running)} of {len(workers)} threads: {error}')
+	began, main = time.monotonic(), _thread.get_ident() == threading.main_thread().ident
 	for thread in running:
-		while not _join(thread, 0.1):
+		while thread.is_alive():
+			step = _call_step(time.monotonic() - began, main)
+			thread.done.wait(step, step)
 			# mcmd: the main thread asks the pipe poll here ( a reader that quit while the commands print nothing ); each
 			# worker stops its own command and skips its starts on what the poll or a write found ( _stops )
 			_reader_quit()
+		_join(thread, 0.1)
+
+def _call_step(age, main):
+	'''
+	How long a call's own thread, age seconds into its wait, waits before it looks again ( internal ). Its commands' end wakes it, and
+	on Linux a signal does: what a step finds on the main thread is _thread.interrupt_main(), so it grows as _watch's do, a 600th of
+	the age, to 1 s ( _START_WAIT's bound ). mcmd asks its stdout's pipe each 0.1 s, and macOS and Windows run a signal's handler only
+	once the wait is over. Another thread has nothing to look for
+	'''
+	if not main:
+		return 1
+	if _display.watch is not None or not sys.platform.startswith('linux'):
+		return _WATCH_STEP
+	return min(max(_WATCH_STEP, age / _WATCH_SHARE), 1)
 
 def _end_call_at_exit(tasks):
 	'''
@@ -3524,6 +3557,17 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 			_join_all(threads, 5)
 			raise
 	else:
+		if not quiet and not _display.lock.locked():
+			# a signal handler's call can come as the main thread waits in a write of its own to a stdout that takes nothing. No other
+			# thread writes there before that write goes on, which waits for this call: its commands run quiet. ( Not asked while a
+			# reader of ours writes: a flush would wait behind it, deaf to a Ctrl-C )
+			try:
+				sys.stdout.flush()
+			except RuntimeError:
+				# ( 'reentrant call inside <_io.BufferedWriter ...>' )
+				quiet = True
+			except Exception:
+				pass
 		# one call under the try ( from Python 3.12 a loop's way back directly under a try can lie outside it )
 		try:
 			if max_threads > 1:
@@ -3734,19 +3778,17 @@ def _summary(tasks, show_all=False):
 def _read_input(path):
 	'''
 	The lines of an input file without their line endings ( '-' reads stdin ) ( internal ): a line ends at a newline and nowhere
-	else, so that a name with a carriage return or a form feed in it stays the name it is. Where every line ends with a carriage
-	return and a newline, the file is one from Windows, and neither is part of the line; nor is a byte-order mark at the start.
-	A file with no newline at all has its lines end at carriage returns ( an old Mac's ). Bytes that are no text reach the
-	command as they are
+	else, so that a name with a carriage return or a form feed in it stays the name it is. A carriage return right before the
+	newline belongs to the line's end, line by line ( a file from Windows that got a line on Linux has both kinds ), and a
+	byte-order mark at the start to no line. A file with no newline at all has its lines end at carriage returns ( an old Mac's ).
+	Bytes that are no text reach the command as they are
 	'''
 	# ( not sys.stdin, which makes a newline of every carriage return )
 	with open(0 if path == '-' else path, newline='', errors='surrogateescape', closefd=path != '-') as f:
-		text = f.read()
-	lines = (text[1:] if text.startswith('\ufeff') else text).split('\n' if '\n' in text else '\r')
-	last = lines.pop()
-	if lines and all(line.endswith('\r') for line in lines):
-		lines = [line[:-1] for line in lines]
-	return lines + [last] if last else lines
+		# ( the mark as this locale reads it: three characters where that is ASCII, as for Python 3.6 in a cron job )
+		text, mark = f.read(), b'\xef\xbb\xbf'.decode(f.encoding, 'surrogateescape')
+	lines = re.split('\r?\n' if '\n' in text else '\r', text[len(mark):] if text.startswith(mark) else text)
+	return lines if lines[-1] else lines[:-1]
 
 def _fill_templates(templates, lines, shell=False):
 	'''

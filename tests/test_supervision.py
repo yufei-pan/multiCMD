@@ -171,7 +171,6 @@ def test_pipelines_stop_when_the_reader_goes_away(launcher):
 LEAVES_A_BACKGROUND_JOB = ['sh', '-c', 'sleep 30 & echo $!']
 
 
-@linux_only
 @pytest.mark.slow
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='needs setsid')
 def test_a_group_with_nothing_left_in_it_is_never_signalled(monkeypatch, tmp_path):
@@ -182,7 +181,7 @@ def test_a_group_with_nothing_left_in_it_is_never_signalled(monkeypatch, tmp_pat
 	monkeypatch.setattr(os, 'killpg', lambda pgid, sig: (sent.append(sig), real(pgid, sig))[1])
 	# ( the shell exits once the child is in its session )
 	task = run_command(['sh', '-c', 'setsid sh -c "$1" sh "$0" & until [ -e "$0" ]; do sleep 0.02; done', str(tmp_path / 'left'),
-		'echo $$; : > "$1"; exec sleep 5'], timeout=1, quiet=True, return_object=True)
+		'echo $$; : > "$1"; exec sleep 30'], timeout=3, quiet=True, return_object=True)
 	left = checked_pid(task.stdout[0])
 	try:
 		assert task.returncode == 124
@@ -191,6 +190,8 @@ def test_a_group_with_nothing_left_in_it_is_never_signalled(monkeypatch, tmp_pat
 		os.kill(left, signal.SIGKILL)
 
 
+@linux_only
+@pytest.mark.slow
 def test_timeout_reaches_what_a_finished_command_left_running():
 	start = time.monotonic()
 	task = run_command(LEAVES_A_BACKGROUND_JOB, timeout=1, quiet=True, return_object=True)
@@ -286,6 +287,20 @@ def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch):
 		multiCMD.kill_all(signal.SIGKILL)
 
 
+def test_a_serial_command_whose_thread_cannot_start_fails_and_the_next_is_tried(monkeypatch, capfd):
+	real_start = multiCMD._BareThread.start
+	count = [0]
+	def start(self):
+		if self._target is not multiCMD._read_stream:
+			count[0] += 1
+			if count[0] <= 2:
+				raise RuntimeError("can't start new thread")
+		real_start(self)
+	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
+	assert run_commands([['true']] * 3, quiet=False, return_code_only=True) == [-1, -1, 0]
+	assert capfd.readouterr().err.count("cannot start a thread to run it: can't start new thread") == 2
+
+
 def test_a_command_that_exits_just_past_the_inactivity_timeout_keeps_its_exit_code(monkeypatch):
 	# it exits after the threshold but before _watch() looks again: its output ends a moment later
 	real_watch, real_read, real_join = multiCMD._watch, multiCMD._read_stream, multiCMD._join
@@ -352,7 +367,9 @@ def sender():
 	os.kill(os.getpid(), signal.SIGTERM)
 threading.Thread(target=sender, daemon=True).start()
 commands = [['sleep', '30']] * 20
-if how == 'join_threads':
+if how == 'serial':
+	multiCMD.run_commands(commands, quiet=True)
+elif how == 'join_threads':
 	multiCMD.run_commands(commands, quiet=True, wait_for_return=False)
 	multiCMD.join_threads()
 elif how == 'executor':
@@ -367,7 +384,7 @@ else:
 
 
 @pytest.mark.skipif(not hasattr(signal, 'SIGTERM') or os.name == 'nt', reason='POSIX signals')
-@pytest.mark.parametrize('how', ['join_threads', 'executor', 'its own wait'])
+@pytest.mark.parametrize('how', ['serial', 'join_threads', 'executor', 'its own wait'])
 def test_a_sigterm_handlers_exit_leaves_no_command_running(tmp_path, how):
 	# a program's SIGTERM handler calls kill_all() and
 	# sys.exit(): join_threads() and AsyncExecutor.wait() stopped the commands only on KeyboardInterrupt, so on that
@@ -385,8 +402,9 @@ def test_a_sigterm_handlers_exit_leaves_no_command_running(tmp_path, how):
 			pass
 	# before ( fdc45b9 ): one more started after the exit hook had looked, and ran on
 	assert started and left == [], (started, proc.stderr)
-	# and no more start once the exit hook has begun ( without that check, all 20 started, each killed in turn )
-	assert len(started) <= 5, started
+	# and no more start once the exit hook has begun ( without that check, all 20 started, each killed in turn ). A serial call
+	# starts none while the handler stops the running one: its next command waits for the main thread
+	assert len(started) <= (1 if how == 'serial' else 5), started
 
 
 _LATE_AT_EXIT = r'''

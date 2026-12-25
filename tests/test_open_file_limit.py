@@ -28,8 +28,8 @@ def _glibc():
 		return False
 
 
-# Where glibc needs libgcc_s.so.1 loaded ahead ( Python before 3.14 ) and multiCMD could not load it ( a system
-# without it ), no start waits for descriptors: one that meets the limit fails at once, as in 1.80 ( see multiCMD's top ). The
+# Where glibc needs libgcc_s.so.1 loaded ahead ( Python before 3.14 ) and multiCMD could not load it ( a Python built without
+# _ctypes ), no start waits for descriptors: one that meets the limit fails at once, as in 1.80 ( see multiCMD's top ). The
 # tests of the wait skip there; test_without_the_load_no_start_waits_for_descriptors runs its own case
 needs_wait = pytest.mark.skipif(not multiCMD._STARTS_MAY_WAIT, reason='libgcc_s.so.1 cannot be loaded ahead here: no start waits')
 # the tests of the load itself: only on glibc, and not on Python 3.14, where multiCMD loads nothing ahead ( its threads did not
@@ -293,36 +293,33 @@ def test_commands_on_threads_fail_at_once_when_the_program_holds_every_descripto
 
 _LOOK = r'''
 results = []
-for wrapper in (False, True):
-	multiCMD._HAS_PROCESS_GROUP = not wrapper
-	for room in range(0, 14):
-		held = hold_all_but(room)
-		before = open_fds()
-		free = multiCMD._descriptors_free()
-		after = open_fds()
-		for fd in held:
-			os.close(fd)
-		results.append([wrapper, room, free, after == before])
+for room in range(0, 14):
+	held = hold_all_but(room)
+	before = open_fds()
+	free = multiCMD._descriptors_free()
+	after = open_fds()
+	for fd in held:
+		os.close(fd)
+	results.append([room, free, after == before])
 report(results=results)
 '''
 
 
 def test_a_look_for_free_descriptors_closes_what_it_opened_wherever_it_fails():
 	out, _ = run_child(_LOOK)
-	for wrapper, room, free, unchanged in out['results']:
+	for room, free, unchanged in out['results']:
 		# A start holds 7 descriptors at most ( Popen's /dev/null, its two output pipes and its error pipe ), through the exec
 		# wrapper too: the look wants one more than that. A literal, so that a wrong _START_PIPES fails here and not only as a
 		# livelock of the starts under _ROOMS
-		assert free == (room >= 8), (wrapper, room, free)
-		assert unchanged, (wrapper, room)
+		assert free == (room >= 8), (room, free)
+		assert unchanged, room
 
 
-def test_a_look_for_free_descriptors_lets_a_handler_exception_through(monkeypatch):
-	# TimeoutError, the program's own timeout say, is an OSError: it is not a lack of descriptors
+def test_a_look_for_free_descriptors_raises_what_is_no_lack_of_them(monkeypatch):
 	def pipe():
-		raise TimeoutError('the program own timeout')
+		raise OSError(errno.EPERM, os.strerror(errno.EPERM))
 	monkeypatch.setattr(os, 'pipe', pipe)
-	with pytest.raises(TimeoutError):
+	with pytest.raises(PermissionError):
 		multiCMD._descriptors_free()
 
 
@@ -698,15 +695,10 @@ report(waited=len(waits))
 '''
 
 
-# blocked before the import, as in a Python built without it ( no libffi headers )
-_NO_CTYPES = "import sys\nsys.modules['_ctypes'] = None\n"
-
-
 @needs_wait
-@pytest.mark.parametrize('mode, before', [('quiet', ''), ('loud', ''), ('foreign', ''), ('foreign', _NO_CTYPES)],
-	ids=['quiet', 'loud', 'foreign', 'foreign, no _ctypes'])
-def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(mode, before):
-	out, _ = run_child(_EXIT_WAITING, mode, before=before)
+@pytest.mark.parametrize('mode', ['quiet', 'loud', 'foreign'])
+def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(mode):
+	out, _ = run_child(_EXIT_WAITING, mode)
 	assert out['waited'] == 1
 
 
@@ -724,28 +716,15 @@ print(before, mapped(), multiCMD._STARTS_MAY_WAIT)
 
 @on_glibc
 @before_3_14
-@pytest.mark.parametrize('before', ['', _NO_CTYPES], ids=['_ctypes', 'no _ctypes'])
-def test_importing_multicmd_loads_libgcc_s_while_a_descriptor_is_free(before):
-	# ( 1.84 and before loaded it through _ctypes alone )
-	proc = subprocess.run([sys.executable, '-I', '-c', before + _MAPPED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE,
-		universal_newlines=True, timeout=60)
+def test_importing_multicmd_loads_libgcc_s_while_a_descriptor_is_free():
+	pytest.importorskip('_ctypes')
+	proc = subprocess.run([sys.executable, '-I', '-c', _MAPPED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE, universal_newlines=True,
+		timeout=60)
 	# loaded, so starts may wait
 	assert proc.stdout.split() == ['False', 'True', 'True']
 
 
-# as on a system with no libgcc_s.so.1
-_NO_LIBGCC = _NO_CTYPES + r'''
-import _imp
-_create_dynamic = _imp.create_dynamic
-def _create_no_libgcc(spec, *more):
-	if spec.name == 'libgcc_s':
-		raise ImportError('libgcc_s.so.1: cannot open shared object file')
-	return _create_dynamic(spec, *more)
-_imp.create_dynamic = _create_no_libgcc
-'''
-
-
-# libgcc_s.so.1 is not loaded ahead, so no start may wait for
+# _ctypes blocked before the import, as in a Python built without it: libgcc_s.so.1 is not loaded ahead, so no start may wait for
 # descriptors. The program holds every descriptor and something that would give some back is under way ( a fake entry in
 # _executing, as in the exit tests ): a start that waited would wait on, and abort the process as it exits ( 1.81's build did,
 # in the thread cases ). Here a start fails at once, -1, as in 1.80
@@ -756,7 +735,7 @@ held = hold_all_but(0)
 begun = time.monotonic()
 tasks = []
 if mode == 'serial':
-	# ( a start that waits is ended by the alarm, which raises into it )
+	# ( a start that waits is ended by the alarm, which raises into the wait for it, and stops it )
 	import signal
 	def handler(signum, frame):
 		raise TimeoutError('the start waited')
@@ -788,7 +767,7 @@ report(may_wait=multiCMD._STARTS_MAY_WAIT, codes=[task.returncode for task in ta
 def test_without_the_load_no_start_waits_for_descriptors(mode):
 	if sys.version_info < (3, 9):
 		pytest.skip('a thread ends by pthread_exit here: with every descriptor taken glibc aborts the process, as for 1.80')
-	out, _ = run_child(_NO_LOAD, mode, before=_NO_LIBGCC)
+	out, _ = run_child(_NO_LOAD, mode, before="sys.modules['_ctypes'] = None\n")
 	assert out['may_wait'] is False
 	assert out['codes'] == [-1] * (3 if mode == 'thread' else 1), out
 	assert all(os.strerror(errno.EMFILE) in line for line in out['lines'])
@@ -803,9 +782,9 @@ report(may_wait=multiCMD._STARTS_MAY_WAIT)
 
 
 @pytest.mark.skipif(_glibc() and sys.version_info < (3, 14), reason='glibc with a Python that needs libgcc_s.so.1 loaded ahead')
-def test_where_no_load_is_needed_a_missing_library_changes_nothing():
+def test_where_no_load_is_needed_a_missing_ctypes_changes_nothing():
 	# musl and macOS have no libgcc_s.so.1 to load for a thread's end, and Python 3.14 ends threads without pthread_exit
-	out, _ = run_child(_NO_LOAD_NEEDED, before=_NO_LIBGCC)
+	out, _ = run_child(_NO_LOAD_NEEDED, before="sys.modules['_ctypes'] = None\n")
 	assert out['may_wait'] is True
 
 
@@ -901,7 +880,7 @@ report(result=result, raised=raised)
 
 @needs_wait
 def test_a_programs_own_handler_exception_during_a_wait_for_descriptors_is_raised():
-	# a serial run on the main thread waits for the room that another command gives back, with 1.7 s to go
+	# a serial run waits, on the thread of its command, for the room that another command gives back, with 1.7 s to go
 	out, _ = run_child(_ALARM)
 	# 1.81's build recorded it as the start's failure ( -1, with the message ), and the alarm was gone
 	assert out['result'] is None, out

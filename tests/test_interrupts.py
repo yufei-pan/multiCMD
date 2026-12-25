@@ -2,6 +2,7 @@
 A Ctrl-C ( or what a program's signal handler raises ) while multiCMD starts, runs and stops commands: it is raised,
 and the commands are stopped, or left registered for kill_all() and the exit hook
 '''
+import io
 import os
 import re
 import signal
@@ -178,8 +179,15 @@ def test_a_second_ctrl_c_right_after_the_first_finds_every_command_told_to_stop(
 	monkeypatch.setattr(multiCMD, '_wake', wake)
 	ex = AsyncExecutor(max_threads=2, quiet=True)
 	commands = [['sleep', '30']] * 3
+	def first():
+		# once both commands are waited for, however long their starts take
+		deadline = time.monotonic() + 20
+		while len(multiCMD._watching) < 2 and time.monotonic() < deadline:
+			time.sleep(0.01)
+		signal.pthread_kill(main, signal.SIGINT)
+	threading.Thread(target=first, daemon=True).start()
 	try:
-		with pytest.raises(KeyboardInterrupt, match='the second one'), sigint_main_after(0.5):
+		with pytest.raises(KeyboardInterrupt, match='the second one'):
 			if how == 'pool':
 				run_commands(commands, max_threads=2, quiet=True)
 			else:
@@ -219,6 +227,127 @@ def test_what_a_handler_raises_before_the_thread_exists_is_an_interrupt(monkeypa
 		run_commands([['sleep', '5']] * 3, max_threads=1 if how == 'serial' else 3, quiet=True, wait_for_return=how != 'fire-and-forget')
 	assert time.monotonic() - begun < 4 and not multiCMD._live_procs
 	assert not any(task._error for task in tasks) and [task.start_time for task in tasks[1:]] == [None, None]
+
+
+def test_a_handlers_runtime_error_as_a_commands_thread_starts_is_an_interrupt(monkeypatch):
+	# a failed start raises RuntimeError too. One that a handler raises as the C call that made the thread returns finds the
+	# thread there: it is raised on, and the command is stopped. ( Python calls a profile function right there )
+	tasks = _builds(monkeypatch)
+	start = multiCMD._BareThread.start.__code__
+	def profile(frame, event, arg):
+		if event == 'c_return' and frame.f_code is start and arg.__name__ in ('start_new_thread', 'extend'):
+			sys.setprofile(None)
+			raise RuntimeError("the program's own")
+	sys.setprofile(profile)
+	try:
+		with pytest.raises(RuntimeError, match="the program's own"):
+			run_commands([['sleep', '5']] * 2, quiet=True)
+	finally:
+		sys.setprofile(None)
+	assert not multiCMD._live_procs and not any(task._error for task in tasks) and tasks[1].start_time is None
+
+
+@pytest.mark.parametrize('how', ['serial', 'pool', 'executor'])
+def test_a_stop_while_a_commands_header_is_written_starts_nothing(monkeypatch, tmp_path, how):
+	# a stdout that takes nothing for a while ( a pager on its first page ) holds the header's write, and the stop comes there. Up
+	# to 1.84 a pool's or an executor's command started all the same once the write went through
+	tasks = _builds(monkeypatch)
+	class Out(io.StringIO):
+		def write(self, text):
+			if 'Running command' in text:
+				for task in tasks:
+					task.stop = True
+			return super().write(text)
+	monkeypatch.setattr(sys, 'stdout', Out())
+	command = ['touch', str(tmp_path / 'ran')]
+	if how == 'executor':
+		ex = AsyncExecutor(quiet=False)
+		ex.run_command(command)
+		ex.join()
+		assert 'skipped' in sys.stdout.getvalue()
+	else:
+		run_commands([command] * 2, max_threads=1 if how == 'serial' else 2)
+	assert [task.returncode for task in tasks] == [None] * len(tasks) and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not hasattr(signal, 'pthread_kill'), reason='POSIX signals')
+def test_a_ctrl_c_while_a_serial_call_waits_for_a_busy_sem_is_raised_and_nothing_starts(tmp_path):
+	# the permit is waited for on the command's thread, which no Ctrl-C reaches: it is raised after 5 s, and that thread gives the
+	# permit back once it gets it, with the command never started
+	sem = threading.Semaphore(0)
+	begun = time.monotonic()
+	with pytest.raises(KeyboardInterrupt), sigint_main_after(0.2):
+		multiCMD.run_command(['touch', str(tmp_path / 'ran')], sem=sem, quiet=True)
+	assert time.monotonic() - begun < 9
+	sem.release()
+	time.sleep(0.3)
+	assert sem.acquire(timeout=10) and list(tmp_path.iterdir()) == []
+
+
+def test_no_command_starts_on_the_main_thread_and_one_of_another_thread_starts_right_there(monkeypatch):
+	# no signal's handler runs on any other thread, so one more would guard nothing there
+	where = []
+	real_spawn = multiCMD._spawn
+	monkeypatch.setattr(multiCMD, '_spawn', lambda *args, **kwargs: (where.append(_thread.get_ident()), real_spawn(*args, **kwargs))[1])
+	assert run_commands([['true']] * 2, quiet=True, return_code_only=True) == [0, 0]
+	assert threading.main_thread().ident not in where and len(where) == 2
+	del where[:]
+	callers, codes = [], []
+	def call():
+		callers.append(_thread.get_ident())
+		codes.extend(run_commands([['true'], ['false']], quiet=True, return_code_only=True))
+	thread = threading.Thread(target=call)
+	thread.start()
+	thread.join()
+	assert codes == [0, 1] and where == callers * 2
+
+
+@pytest.mark.skipif(not hasattr(signal, 'setitimer'), reason='POSIX signals')
+def test_a_signal_handler_can_run_a_command_while_a_serial_call_waits():
+	codes = []
+	old = signal.signal(signal.SIGALRM, lambda signum, frame: codes.append(multiCMD.run_command(['sh', '-c', 'exit 3'], quiet=True,
+		return_code_only=True)))
+	signal.setitimer(signal.ITIMER_REAL, 0.3)
+	try:
+		assert run_commands([['sh', '-c', 'sleep 1; exit 4'], ['sh', '-c', 'exit 5']], quiet=True, return_code_only=True) == [4, 5]
+	finally:
+		signal.setitimer(signal.ITIMER_REAL, 0)
+		signal.signal(signal.SIGALRM, old)
+	assert codes == [3]
+
+
+_HANDLER_IN_A_WRITE = r'''
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+def handler(signum, frame):
+	multiCMD.run_command(['touch', sys.argv[2]])
+	os._exit(3)
+signal.signal(signal.SIGTERM, handler)
+print('ready', file=sys.stderr, flush=True)
+sys.stdout.write('x' * 1000000)
+sys.stdout.flush()
+'''
+
+
+@pytest.mark.skipif(not hasattr(signal, 'SIGTERM') or os.name == 'nt', reason='POSIX signals')
+def test_a_handler_that_runs_a_shown_command_amid_a_stalled_write_to_stdout_does_not_hang(tmp_path):
+	# the main thread is inside its own print to a pipe nobody reads, and holds stdout: a command's thread could never write its
+	# header. Up to 1.84 the header's write raised in the handler, and the command never ran
+	read, write = os.pipe()
+	proc = subprocess.Popen([sys.executable, '-c', _HANDLER_IN_A_WRITE, str(PACKAGE_ROOT), str(tmp_path / 'ran')], stdout=write,
+		stderr=subprocess.PIPE)
+	os.close(write)
+	try:
+		assert proc.stderr.readline() == b'ready\n'
+		time.sleep(0.5)
+		proc.send_signal(signal.SIGTERM)
+		assert proc.wait(20) == 3 and (tmp_path / 'ran').exists()
+	finally:
+		proc.kill()
+		proc.communicate()
+		os.close(read)
 
 
 # ---- a thread that cannot start: the pool tries the next worker once

@@ -63,7 +63,8 @@ _TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'e
 	'echo `printf "<%s>" {}` >/dev/null; printf "<%s>" {}', 'echo "\\$( <{}>"', 'echo \\( "<{}>" \\)',
 	'for i in $(echo 1); do printf "<%s>" "$(printf %s {})"; done', 'case x in x) printf "<%s>" {};; esac',
 	'echo "$(case x in (x) printf "<%s>" {};; esac)"', '{ printf "<%s>" {}; } | cat', 'echo "$(printf "<%s>" {}; echo "$((2*3))")" {}',
-	'f() { printf "<%s>" "$1"; }; f {}']
+	'f() { printf "<%s>" "$1"; }; f {}', 'echo "$(case x in x) printf "<%s>" {};; esac) <{}>"', 'echo "`(printf \\"<%s>\\" \\"{}\\")`"',
+	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}']
 # and inside $(( )), where the line is a number and dash and busybox take no quotes
 _SUMS = ['echo "n=$(( {} + 1 ))"', 'echo n=$(( {} + 1 ))', 'echo "n=$(( ({} + 1) * 1 ))"', 'echo "n=$(( $(echo {}) + 1 ))"']
 
@@ -81,6 +82,9 @@ def test_a_line_stays_one_argument_wherever_its_placeholder_stands(tmp_path, she
 	lines = ['two  words', '*', "it's", 'a "b" c', 'a;b|c', '$HOME `id`', '-n', 'x)y(z']
 	wrong = [(template, line) for template in _TEMPLATES for line in lines if f'<{line}>' not in out(template, line)]
 	wrong += [(template, '3') for template in _SUMS if out(template, '3') != 'n=4\n']
+	assert wrong == []
+	# there the line is a number, and what stands behind a [ is no part of one
+	wrong = [template for template in _SUMS[:3] if out(template, '3[7]') != 'n=4\n']
 	assert wrong == []
 
 

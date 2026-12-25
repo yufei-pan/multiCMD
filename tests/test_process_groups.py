@@ -64,10 +64,11 @@ def test_a_command_inherits_sigint_ignored_from_a_caller_that_ignores_it(launche
 
 
 def test_spawn_restores_the_callers_signal_mask(launcher):
+	# ( not an empty one: under CentOS 7's bash a program can start with the terminal's three stop signals blocked )
+	before = signal.pthread_sigmask(signal.SIG_BLOCK, set())
 	proc, _ = multiCMD._spawn(['true'], subprocess.DEVNULL, subprocess.DEVNULL)
 	proc.wait(timeout=10)
-	mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
-	assert signal.SIGTTIN not in mask and signal.SIGINT not in mask
+	assert signal.pthread_sigmask(signal.SIG_BLOCK, set()) == before
 
 
 TTY_PROBE = textwrap.dedent(r"""
@@ -126,12 +127,32 @@ def test_kill_commands_continues_stopped_commands(launcher):
 	assert proc.poll() is not None
 
 
+@pytest.mark.slow
 def test_a_stop_gives_what_a_shell_started_its_time_to_clean_up(tmp_path):
-	# ( `rsync ... && echo ok` under a shell ) up to 1.84 the job was killed once its shell was gone, about 20 ms after the stop
+	# ( `rsync ... && echo ok` under a shell ) up to 1.84 the job was killed once its shell was gone, about 20 ms after the stop.
+	# ( 3 s: `ready` starts the clock anew, once the job's trap is set, and two shells must start before )
 	marker = tmp_path / 'cleaned'
-	job = f"trap 'sleep 0.3; touch {marker}; exit' TERM INT; echo ready; while :; do sleep 0.02; done"
-	task = multiCMD.run_command(['sh', '-c', 'sh -c "$1" & wait; :', 'sh', job], timeout=0.5, quiet=True, return_object=True)
+	job = f"trap 'sleep 0.1; touch {marker}; exit' TERM INT; echo ready; while :; do sleep 0.02; done"
+	task = multiCMD.run_command(['sh', '-c', 'sh -c "$1" & wait; :', 'sh', job], timeout=3, quiet=True, return_object=True)
 	assert task.returncode == 124 and marker.exists()
+
+
+@pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
+@pytest.mark.parametrize('gap', [0.02, 0.3], ids=['before the stop is seen', 'as it is stopped'])
+@pytest.mark.parametrize('options', [[], ['-m', '2', '--no-prefix']], ids=['serial', 'pool'])
+def test_a_second_ctrl_c_leaves_nothing_of_a_command_that_has_exited(options, gap):
+	# the command is gone, and what it left holds its output and ignores the stop's first signals. The second Ctrl-C ends the wait
+	# for that stop, and mcmd: its exit hook stops it then ( 1.84 left it in some of these four ). ( `started`: a line ends as the next begins )
+	command = "sh -c 'trap \"\" INT TERM; sleep 30 & echo $!; echo started'"
+	proc = subprocess.Popen([sys.executable, multiCMD.__file__] + options + [command, 'sleep 30'][:1 + bool(options)], stdin=subprocess.DEVNULL,
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+	left = next(int(line) for line in proc.stdout if line.strip().isdigit())
+	time.sleep(0.3)
+	proc.send_signal(signal.SIGINT)
+	time.sleep(gap)
+	proc.send_signal(signal.SIGINT)
+	proc.communicate(timeout=30)
+	assert proc.returncode == 130 and pid_gone(left)
 
 
 def test_kill_commands_escalates_to_sigkill(launcher):

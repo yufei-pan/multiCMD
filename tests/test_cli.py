@@ -80,7 +80,6 @@ def test_exit_status_counts_failed_commands():
 	assert run_cli(['-q', 'true', 'false', "sh -c 'exit 3'"]).returncode == 2
 
 
-@pytest.mark.slow
 @pytest.mark.skipif(not hasattr(signal, 'SIGCHLD'), reason='POSIX signals')
 def test_a_parent_that_ignores_sigchld_changes_no_exit_status():
 	# up to 1.84 each of these was 0: an ignored SIGCHLD passes through exec, and the kernel then drops a child's exit status
@@ -105,6 +104,7 @@ def test_mcmd_keeps_no_output_in_memory(monkeypatch, capfd):
 	assert real([['echo', 'x']], quiet=True) == [['x']]
 
 
+@pytest.mark.slow
 def test_exit_status_failure_count_is_capped_at_101():
 	assert run_cli(['-q', '-m', '0', '-p', 'false [1-105]'], timeout=120).returncode == 101
 
@@ -180,7 +180,10 @@ def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, si
 	# as `timeout`, a scheduler or a service manager stops mcmd. The first command ignores the signal, so that its stop takes the
 	# second until SIGKILL; under -m 2 the worker of the other one, which dies at once, went on to the queue meanwhile and ran
 	# all of it ( 1.84 )
-	slow = f"sh -c 'trap \"\" INT TERM HUP QUIT; echo hello; echo $$ > {tmp_path}/pid1; while :; do sleep 0.05; done'"
+	if signal.getsignal(getattr(signal, signame)) == signal.SIG_IGN:
+		pytest.skip('ignored here ( nohup, a job started with & ), and mcmd leaves it so')
+	# ( about a minute, so that no failure of this test leaves it running )
+	slow = f"sh -c 'trap \"\" INT TERM HUP QUIT; echo hello; echo $$ > {tmp_path}/pid1; i=0; while [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done'"
 	quick = f"sh -c 'echo hello; echo $$ > {tmp_path}/pid2; exec sleep 30'"
 	queued = [f'touch {tmp_path}/ran{i}' for i in range(3)]
 	proc = _start_cli(*options, *[slow, quick][:running], *queued)

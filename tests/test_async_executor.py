@@ -863,15 +863,15 @@ def _interrupted_at_step(call, at, where=None, describe=None, each=None, start=N
 	raised at, or what describe( frame ) returns for the frame of that step; each( frame ), if given, is called at every step
 	before it. Nothing is traced once it was raised: the handlers run as they would.
 	With start ( a code object ), the steps are counted from that function's first one. With polls ( a number ), once a function
-	calls _join ( a pool's poll, the first _join on this thread ), only that function's own steps are counted, until it made
-	that many _join calls and one more; then the call is ended with _Enough, which a stop handler takes as an interrupt
+	calls _call_step ( a call's wait for its commands, once a poll ), only that function's own steps are counted, until it made
+	that many of them and one more; then the call is ended with _Enough, which a stop handler takes as an interrupt
 	@returns:
 		bool | None: True if it was raised, False if the call has fewer steps, None if its polls were spent
 	'''
 	count = [0]
 	fired = [False]
 	counting = [start is None]
-	# ( the function that polls, and its _join calls )
+	# ( the function that polls, and its _call_step calls )
 	poller, polled = [], [0]
 	def local(frame, event, arg):
 		if fired[0] or poller and frame is not poller[0]:
@@ -900,7 +900,7 @@ def _interrupted_at_step(call, at, where=None, describe=None, each=None, start=N
 			if frame.f_code is not start:
 				return None
 			counting[0] = True
-		if polls is not None and frame.f_code.co_name == '_join':
+		if polls is not None and frame.f_code.co_name == '_call_step':
 			if not poller:
 				poller.append(frame.f_back)
 			if frame.f_back is poller[0]:
@@ -1085,7 +1085,7 @@ def _waiting_call(case, made):
 				task.stop = True
 			multiCMD.kill_all()
 			_until(lambda: not any(isinstance(thread, multiCMD._Thread) and thread.is_alive() for thread in threading.enumerate()))
-		# its steps from the pool's first one, and once it polls, its poll's own steps until the third _join call ( polls=2 ) has
+		# its steps from the pool's first one, and once it polls, its poll's own steps until the third _call_step call ( polls=2 ) has
 		# returned: the steps up to the first poll and two ways back of the loop, at a CI's cost
 		if case == 'serial':
 			return (lambda: run_commands([['sleep', '30']], quiet=True), made, clean_up,
