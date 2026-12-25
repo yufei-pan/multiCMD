@@ -487,8 +487,9 @@ handler. A command not seen to exit a second after SIGKILL is no longer tracked;
 stderr, unless quiet. A child made by `os.fork()` stops none of its parent's commands, at its exit or with `kill_all()`;
 it stops its own.
 
-multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP handlers and ignores SIGTTIN / SIGTTOU,
-nothing else). What your handler raises while a call waits for its commands is handled as a Ctrl-C.
+multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP handlers, ignores SIGTTIN / SIGTTOU and sets
+SIGCHLD back to its default, nothing else). A program whose parent ignores SIGCHLD does that last itself, or every command
+exits 0 for it, as for `subprocess`: `signal.signal(signal.SIGCHLD, signal.SIG_DFL)`. What your handler raises while a call waits for its commands is handled as a Ctrl-C.
 
 Python raises a Ctrl-C on the main thread only, and no command starts or runs there: a call runs its commands on
 threads of multiCMD's, one at a time too, and waits. So a Ctrl-C lands in the wait, never in the middle of a start.
@@ -618,6 +619,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   first line.
 - Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
   arguments. Quote a `#` that begins an argument, as in a shell script.
+- Fix: `mcmd` started by a program that ignores SIGCHLD reported every failed command as succeeded.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
 - Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without

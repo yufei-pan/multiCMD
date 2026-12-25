@@ -3607,6 +3607,8 @@ def _install_cli_signal_handlers():
 	The commands run in process groups of their own, so signals sent to mcmd's group ( e.g. by
 	`timeout`, or a closed terminal ) would not reach them. A signal mcmd was started with
 	ignored stays ignored: `nohup mcmd ...` must keep its commands running when the session ends.
+	SIGCHLD goes back to its default: where the program that started mcmd ignores it, the kernel reaps the commands itself, their
+	exit status is lost, and each counts as one that succeeded ( a program that imports multiCMD sees to that itself ).
 	SIGTTIN / SIGTTOU are ignored, which every command inherits through exec and through any
 	shell ( dash clears the blocked mask _spawn sets ), so a command that reads the terminal from
 	its background group fails at once instead of hanging.
@@ -3621,6 +3623,8 @@ def _install_cli_signal_handlers():
 		# ( as the exit hook does for what it cuts: the last line ends )
 		_display.shut_at_exit(True)
 		sys.exit(128 + signum)
+	if hasattr(signal, 'SIGCHLD'):
+		signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 	for name in ('SIGTERM', 'SIGHUP'):
 		signum = getattr(signal, name, None)
 		if signum is not None and signal.getsignal(signum) != signal.SIG_IGN:

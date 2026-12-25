@@ -81,6 +81,15 @@ def test_exit_status_counts_failed_commands():
 
 
 @pytest.mark.slow
+@pytest.mark.skipif(not hasattr(signal, 'SIGCHLD'), reason='POSIX signals')
+def test_a_parent_that_ignores_sigchld_changes_no_exit_status():
+	# up to 1.84 each of these was 0: an ignored SIGCHLD passes through exec, and the kernel then drops a child's exit status
+	for args, status in ((['false'], 1), (['sh -c "exit 7"'], 7), (['-m', '3', 'false', 'false', 'true'], 2)):
+		proc = subprocess.run([sys.executable, '-c', 'import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])',
+			sys.executable, str(MULTICMD_PY), '-q'] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+		assert proc.returncode == status, args
+
+
 def test_exit_status_failure_count_is_capped_at_101():
 	assert run_cli(['-q', '-m', '0', '-p', 'false [1-105]'], timeout=120).returncode == 101
 
