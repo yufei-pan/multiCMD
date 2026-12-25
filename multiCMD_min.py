@@ -887,7 +887,7 @@ def _whole_number(word,line):
 	line=line.strip(' \t');number=re.fullmatch('(?:([0-9]+)#)?([+-]?[0-9a-zA-Z]+)',word.rstrip('$`').replace('{}',line))
 	if not number or not line[-1:].isalnum():return
 	base,digits=number.groups()
-	try:base=int(base or(16 if'x'in digits.lower()else 8 if word.startswith('0')else 10));return None if word[-1]in'$`'and base!=10 else str(int(digits,base)).replace('-',' -')
+	try:base=int(base or(16 if'x'in digits.lower()else 8 if word.startswith('0')else 10));sign=' '+digits[0]if digits[0]in'+-'else'';return None if word[-1]in'$`'and base!=10 else sign+str(abs(int(digits,base)))
 	except ValueError:return
 def _shell_template(template):
 	if'{}'not in template:return[template+' "$1"'],[]
