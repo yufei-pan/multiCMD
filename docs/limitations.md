@@ -36,7 +36,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it, for example a program that sends signals in bursts.
 - Approved: 2026-10-23, the user chose "Simple design (Recommended)" and "Drop _settle (Recommended)", for a gap of a few
   microseconds; the same day "Accept both (Recommended)", for what a finished command left running, then on Python 3.6 - 3.10
-  (and for a starting command that was not registered yet there, which is gone); narrowed since.
+  (and for a starting command that was not registered yet there, which is gone); narrowed since. On Python 3.11 and later,
+  and for queued commands: chief's decision, 2026-12-25 (C1405), not the user's words.
 
 ### A `join_threads()` or an executor's `wait()` on another thread can return before commands still starting
 - Kind: known limitation
@@ -91,10 +92,10 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: a program's own signal handler raises a `RuntimeError` or a `MemoryError`, which is also what a thread
   that cannot start raises, in the microsecond before the C call that makes a command's thread. A serial call records the command
-  as -1 and goes on with the next, a fire-and-forget batch records it and starts the others, and a pool only loses a worker (it
-  says "started 7 of 8 threads", and the rest run every command). The exception is not raised: 2 of 4,000 aimed at the first
-  1.5 ms of a serial call, on Python 3.11 and 3.14 each. Any other exception, and these once the call is made, is raised as an
-  interrupt.
+  as -1 and goes on with the next, a fire-and-forget batch records it and starts the others, and a pool loses a worker (it
+  says "started 7 of 8 threads", and the rest run every command; a pool of one records its command as -1). The exception is not
+  raised: 2 of 4,000 aimed at the first 1.5 ms of a serial call, on Python 3.11 and 3.14 each. Any other exception, and these
+  once the call is made, is raised as an interrupt.
 - Why: telling them apart took about 50 lines that read every installed handler and search the traceback for its code, with a
   blind spot of their own; none of our tools installs such a handler.
 - Revisit when: someone hits it.

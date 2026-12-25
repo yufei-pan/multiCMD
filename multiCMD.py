@@ -3004,9 +3004,11 @@ def _shell_argv(command):
 
 # a case statement, from its head to an esac ( `echo in case of x; case ...`: from the second )
 _CASE_RX = re.compile(r'(?<![\w$-])case\s(?:(?![\s;]case\s).)+?\sin\s.*?\besac\b', re.S)
+# a {} in quotes of its own ( \" inside "`...`" )
+_QUOTED_RX = re.compile(r'''(\\?["'])\{\}\1''')
 # a line that can stand inside $(( )), where the shell takes any other text for a sum of its own: a whole number, looked at with the three
-# characters that the template has before its {}, as the shell reads them together. A leading 0 makes a number octal ( 08 is none ), but
-# not one that the template begins
+# characters that the template has before its {}, as the shell reads them together. The line's leading 0 makes a number octal ( 08 is
+# none ), but not behind digits or a base of the template's ( 1{}, 10#{} )
 _WHOLE_NUMBER = re.compile(r'''(?sx) (?:
 	(?: .0[xX] | 16\# ) [0-9a-fA-F]+	# 0x{} and 16#{}
 	| .. [\w\#] [0-9]+	# 10#{}, 1{} and name{}
@@ -3014,13 +3016,13 @@ _WHOLE_NUMBER = re.compile(r'''(?sx) (?:
 	) [ \t]*''')
 # and what the command of any other line does before its template begins: an error inside the template would end the innermost $( ) alone,
 # and the rest would run on
-_NO_NUMBER = 'printf "not a whole number to the shell, as {} inside \\$(( )) has to be (zero-padded: 10#{}, in bash): %s\\n" "$1" >&2; exit 2; '
+_NO_NUMBER = 'printf "not a whole number to the shell, as {} inside \\$(( )) has to be (zero-padded: 10#{}, if /bin/sh is bash): %s\\n" "$1" >&2; exit 2; '
 
 def _shell_template(template):
 	'''
 	Turn a shell command template into a script that takes its input line as "$1" ( internal )
 	Each {} is replaced to suit where it sits, so the line is one argument and never part of the script's own code:
-	unquoted -> "$1", inside double quotes and inside $(( )) -> $1, inside single quotes -> '"$1"'. A $( ) and backticks have quotes
+	unquoted -> "$1", inside double quotes and inside $(( )) ( there without quotes of its own ) -> $1, inside single quotes -> '"$1"'. A $( ) and backticks have quotes
 	of their own whatever they stand in, a ( ) and a case outside quotes too. ( What reads the argument as code still does: see README )
 	A template without {} gets "$1" as its last argument.
 	@params:
@@ -3040,15 +3042,23 @@ def _shell_template(template):
 	i = 0
 	while i < len(template):
 		if template.startswith('{}', i):
-			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
 			if quote == '((':
 				in_sums.append(template[i - 3:i])
+				if re.search(r'[\w \t][+-]$', in_sums[-1]):
+					# total-{} with -3: total--3 is no sum to bash
+					out.append(' ')
+			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
 			i += 2
 			continue
 		char = template[i]
+		quoted = quote == '((' and _QUOTED_RX.match(template, i)
+		if quoted:
+			# the quotes go: dash and CentOS 7's bash take none in a sum, and no shell takes '
+			template = template[:i] + '{}' + template[quoted.end():]
+			continue
 		if quote != "'":
 			if char == '\\' and i + 1 < len(template):
-				if template[i + 1] == '"' and any(inside[1] == '`' and around[0] == '"' for around, inside in zip(outer, outer[1:] + [(quote, end)])):
+				if quote != '((' and template[i + 1] == '"' and any(inside[1] == '`' and around[0] == '"' for around, inside in zip(outer, outer[1:] + [(quote, end)])):
 					# anywhere inside "`...`" the shell takes \" for a quote
 					quote = None if quote == '"' else '"'
 				out.append(template[i:i + 2])

@@ -216,7 +216,8 @@ With `--shell`, an `-a` line is never pasted into the shell code: it is passed t
 argument either way. A `{}` straight inside `$(( ))` takes only what the shell reads as a whole
 number there: `-3` and `0x1F` too, but not `08`, as a leading 0 is octal to the shell (`010` counts
 as 8). The command of any other line does not run, says so and exits 2. For zero-padded lines
-(`seq -w`) write `$(( 10#{} + 1 ))`, in bash; dash has no `10#`. Whatever else reads the argument,
+(`seq -w`) write `$(( 10#{} + 1 ))` where `/bin/sh` is bash; in dash (Debian, Ubuntu) `10#` is an
+error in the sum on every line, and what stands around it runs on. Whatever else reads the argument,
 or a piece of it, as code or as a sum still does (`eval`, `sh -c`, a command for `ssh`, `let` and
 the shell's other arithmetic, a `$( )` inside `$(( ))`): put only lines you trust there. A dry run
 shows this as `/bin/sh -c 'echo "$1"' mcmd LINE`.
@@ -490,8 +491,8 @@ command the exit cut or killed prints no failure line, no closing line of dashes
 as usual, and shows its commands while it waits for them; one it does not wait for (`wait_for_return=False`) runs
 quiet, and so do an `AsyncExecutor`'s commands, waited for or not (its dry runs too). `join()`'s report and the lines of
 `run_commands(dry_run=True)` still show. A command from a `__del__` that runs later still, as the interpreter ends, fails
-(-1): no thread starts then. On macOS with Python before 3.10, such a handler that starts a command without
-waiting and returns at once can end the program with SIGSEGV
+(-1; an `AsyncExecutor`'s call raises `RuntimeError`): no thread starts then. On macOS with Python before 3.10, such an
+`atexit` handler that starts a command without waiting and returns at once can end the program with SIGSEGV
 ([limitations](docs/limitations.md#on-macos-before-python-310-a-later-atexit-handlers-command-not-waited-for-can-end-the-program-with-sigsegv)).
 A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
@@ -607,8 +608,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
   starts a comment, as in a shell script (up to 1.84 it and the words behind it were arguments): quote one that begins an
   argument. With `-p` / `parse=True`, `host[1-0]` now runs on `host1-0`, before on `host`. With `--shell -a`, a `{}` inside
-  `$(( ))` takes whole numbers only, no name and no sum, and `08`, an error to the shell, only as `$(( 10#{} ))`. And an `RLock` that
-  the main thread holds, passed as `sem=`, now blocks its call.
+  `$(( ))` takes whole numbers only, no name and no sum, and not `08`, an error to the shell, unless the template begins the number
+  (`$(( 10#{} ))`). And an `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
 - Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
   raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
   after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
@@ -637,8 +638,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   and any other object what `str()` makes of it, not its `repr()`.
 - Fix: a `CommandError` can be pickled, so one raised in a `multiprocessing.Pool` worker reaches the parent. Before Python
   3.11.4, a start that fails at the open-file limit leaves no descriptor open.
-- Fix: before Python 3.12, a command run from a `__del__` as the interpreter ends no longer hangs the program: it fails (-1), as on
-  later Pythons. An `atexit` handler can run commands.
+- Changed: before Python 3.12, a command run from a `__del__` as the interpreter ends does not run and fails (-1), as on later
+  Pythons. Up to 1.84 the program hung there; only a serial call with a `timeout` came back, that much later (124), its command
+  run. Use an `atexit` handler: it can run commands.
 
 ## Upgrading to 1.84 from 1.83
 
