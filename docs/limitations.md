@@ -7,7 +7,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - What the operator sees: With pip 9, the pip of EL7 and EL8 (`pip3 --version`), upgrading from 1.57 or earlier and `pip3 uninstall multiCMD` of those releases stop with `configparser.DuplicateOptionError: ... option 'multicmd' in section 'console_scripts' already exists`, and nothing changes: the installed release keeps working. Run `pip3 install -U pip` once, then upgrade or uninstall. With `--user` the same happens, except that `pip3 install --user -U multiCMD` with no version does not stop: it installs the new release, which works, and leaves the old release's metadata behind. `pip3 list` then shows the old release after `pip3 uninstall multiCMD`, and the next uninstall stops with that error. To avoid this, run `pip3 install --user -U pip` once first. If it has already happened, run that, run `pip3 uninstall multiCMD` until it says multiCMD is not installed, and install again.
 - Why: pip 9 parses the installed release's `entry_points.txt` with a parser that folds case, and those releases list `multiCMD` and `multicmd`. Nothing in a new release can change the old metadata. 1.58 and later have no such pair.
 - Revisit when: EL's stock pip stops being 9, or never.
-- Approved: 2026-11-06, the user chose "Known limitation (Recommended)". (The line on hpcp, statblk and statbtrfs went: from 9.89, 1.62 and 0.45 on they require no multiCMD.)
+- Approved: 2026-11-06, the user chose "Known limitation (Recommended)". The dependents' line (2026-11-06, the user chose "Extend it (Recommended)") went in 1.85: from hpcp 9.89, statblk 1.62 and statbtrfs 0.45 on they require no multiCMD.
 
 ### On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier
 - Kind: known limitation
@@ -191,7 +191,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   setups turn on; most terminals draw them narrow by default), a `print_progress_bar()` frame with a total is about twice as
   wide as counted and wraps, a row per update. The bar's blocks (U+2588 and the eighths) are ambiguous-width, and multiCMD
   counts them as one column each, as 1.67 did. Found by reading the code, not seen on such a terminal.
-- Why: a program cannot ask the terminal how it draws them. Guessing from a CJK locale would be wrong for most CJK terminals,
+- Why: a program can only find out by drawing one and reading the cursor's position back from stdin, which the program may be
+  reading itself. Guessing from a CJK locale would be wrong for most CJK terminals,
   which draw them narrow, and an ASCII bar would change every bar for everyone.
 - Revisit when: someone sees it on a real terminal.
 - Approved: 2026-11-23, chief's decision, not the user's words: option (1), a known limitation with one README line.

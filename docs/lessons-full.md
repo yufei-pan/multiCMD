@@ -214,13 +214,13 @@
 - Lesson: a program that owns its process may put its standard streams into the state it needs as it starts; a library may not.
 
 ## 2026-12-25 multiCMD: the inactivity timeout counts the command's silence, not ours
-- Changed: before an inactivity timeout is one, the command's streams are asked (`_output_waits`): where output, or its end, waits to be read, the clock starts anew.
-- Why we had to change: the timeout counted from the last read. With multiCMD's own stdout taking nothing (a pager left on its first page, a terminal held with Ctrl-S), the reader is held up in the display and reads nothing, so a command that printed all the time, or had already ended, was killed and recorded as 124. After a stop and a continue of the program the same happened when the thread that waits woke before the one that reads.
+- Changed: while a reader shows a command's lines, its inactivity timeout waits, and it starts anew once they are out (`Task._showing`).
+- Why we had to change: the timeout counted from the last read. With multiCMD's own stdout taking nothing (a pager left on its first page, a terminal held with Ctrl-S), the reader is held up in the display and reads nothing, so a command that printed all the time, or had already ended, was killed and recorded as 124.
 - Original design was wrong because: it took "nothing read" for "nothing printed". They differ whenever the reader itself waits.
-- Lesson: a watchdog on what another process does asks for that process's state before it acts, not for the time since its own side last looked.
+- Lesson: a watchdog on what another process does must not run while its own side is what holds that process up.
 
 ## 2026-12-25 multiCMD: `timeout` is read at the call; `ping()` says True only for an answer
-- Changed: `run_commands()`, `run_command()` and `AsyncExecutor` read `timeout` before anything runs: None is no timeout, as for `subprocess`, a number in a string counts, and anything else is a ValueError or TypeError. `ping()` returns None for a host of which nothing is known (a dry run, a call that does not wait).
+- Changed: `run_commands()`, `run_command()` and `AsyncExecutor` read `timeout` before anything runs: None is no timeout, as for `subprocess`, a number in a string counts, and anything else is a ValueError or TypeError. `ping()` returns whether the return code is 0, so a host is False where none is known (a dry run, a call that does not wait).
 - Why we had to change: a wrong `timeout` was met at the first look at the running command. A serial call killed the command and raised; in a pool each worker died of it and the call returned as if it had run. `ping()` negated the return code, and `not None` is True.
 - Original design was wrong because: `max_threads` has been read at the call since 2026-11-29, and `timeout` beside it was not; and a missing return code was taken for 0.
 - Lesson: read every argument of a call before its first effect, and keep "not known" apart from both answers.
@@ -237,3 +237,16 @@
 - Why we had to change: `str.splitlines()` also ends a line at a form feed, a lone carriage return and seven other characters, and text mode turns carriage returns into newlines, so one line became two arguments or lost its last character. And the help said that `#` comments are skipped, but only lines that start with one were: `rm -rf a # old` removed `old` too.
 - Original design was wrong because: it took `splitlines()` for "the lines of a file", where it is made for text for a person, and it split a command's words as a shell does but not where the shell's words end.
 - Lesson: split a file of names at the byte that its writer ends lines with, never with `splitlines()`. Whoever says "as a shell reads it" reads the comments so too.
+
+## 2026-12-25 multiCMD: an argument that is no string is what the system would take for it
+- Changed: a field of a command given as a list is decoded as a file name is when it is bytes or an `os.PathLike`, and is what `str()` makes of it otherwise. Before, every field that is no string became its `repr()`.
+- Why we had to change: `run_command(['rm', '-f', Path('a')])` ran `rm -f "PosixPath('a')"`, which returns 0, and the file stayed; `cp a Path('b')` made a file of that name.
+- Original design was wrong because: `repr()` and `str()` agree on numbers, the one case it was made for.
+- Lesson: what a program hands to another program goes through the conversion the system uses (`os.fspath`, `os.fsdecode`), never through a form made for a programmer to read.
+
+## 2026-12-25 multiCMD: mcmd sets the signals it depends on, and a stop waits for all it stops
+- Changed: `mcmd` sets SIGCHLD back to its default as it starts, and handles SIGQUIT (Ctrl-\) as SIGTERM and SIGHUP. A stop, `mcmd`'s or a program's, waits up to 1 s for everything in a command's process group before it kills it, not for the command alone.
+- Why we had to change: a parent that ignores SIGCHLD passes that on through exec, the kernel then drops every exit status, and each failed command counted as one that succeeded. Ctrl-\ ended `mcmd` alone, and its commands ran on. And a job under a shell (`rsync ... && echo ok`) was killed about 20 ms after a Ctrl-C, as soon as the shell was gone, with its temporary file left behind.
+- Original design was wrong because: it took what it inherits for the default, listed the signals a service manager sends and not the one a terminal can, and signalled the group but waited for its leader.
+- Not taken: the SIGCHLD part in the library. The disposition belongs to the program that imports it; the README says what to set.
+- Lesson: a program that owns its process sets every signal its own work depends on, not only those it handles. Wait for whatever you signalled.

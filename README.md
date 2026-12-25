@@ -440,12 +440,12 @@ between plain `sudo` and `sudo -n` (as for `mcmd --sudo` above).
 `timeout` is an **inactivity timeout**, not a maximum total runtime. A command is
 killed once it has produced **no output at all** on stdout or stderr for `timeout`
 seconds. Any byte counts, including a progress line redrawn with `\r` and a partial
-line without a newline. A command whose output waits to be read is not silent: a pager left on
-its first page, a terminal held with Ctrl-S or a stopped `mcmd` does not time it out.
+line without a newline. It waits while your own stdout takes nothing (a pager left on its first
+page, a terminal held with Ctrl-S), which holds up a shown command that is not silent.
 
 On timeout, the command **and everything it started** are killed, the task's return
 code is set to `124`, and `Timeout!` is appended to its stderr. `timeout=0` (the
-default, in the API and on the command line) disables it.
+default, in the API and on the command line) disables it, and so does `None`.
 
 ## Process groups and signals
 
@@ -597,26 +597,16 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Changed: a Ctrl-C while a serial call waits for your own busy `sem=`, or while a command's exec hangs (a dead mount), is
   raised after up to 5 s, as in a pool; a second one is raised at once. Your `sem=` is taken on another thread: an `RLock`
   that the caller already holds now blocks the call.
-- A serial call costs one more thread start a command, 0.05 to 0.09 ms of CPU: a `true` took 0.58 ms against 0.51 on a quiet
-  host (Python 3.14). Pools cost what they did.
+- A serial call on the main thread costs one more thread start a command: 0.06 to 0.09 ms of CPU, measured on Python 3.11 and
+  3.14. Pools, and calls made on your own threads, cost what they did.
 - Fix: after a SIGTERM or SIGHUP, `mcmd -m N` starts no queued command any more. Up to 1.84 it went on to the queue while the
   running commands were stopped, and short ones ran to their end.
 - Fix: `mcmd` sets its stdout and stderr back to blocking as it starts, so a pipe or terminal that another program left
   non-blocking no longer loses its output.
-- Fix: a command is no longer killed as silent (`Timeout!`) while its output waits to be read: while your own stdout takes
-  nothing for the length of the timeout (a pager, Ctrl-S), or after a stop and a continue of the program.
-- Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`: read as a
-  range, its end comes before its start) stays the text it is. Up to 1.84 it was dropped, and the command ran without it
-  (`rm -rf run[10-5]` as `rm -rf run`).
-- Fix: with `--shell -a`, the line is one argument wherever `{}` stands in the template: inside `"$( ... )"` and backticks too,
-  where 1.84 split it at its blanks, and in `$(( {} + 1 ))`.
-- Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
-  name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
-  first line.
-- Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
-  arguments. Quote a `#` that begins an argument, as in a shell script.
+- Fix: a shown command is no longer killed as silent (`Timeout!`) while your own stdout takes nothing for the length of the
+  timeout.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
-- Changed: `ping()` answers None, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
+- Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without
   `_ctypes`, starts now wait for descriptors as on any other.
 
@@ -1127,7 +1117,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - The `multiCMD` command is now a script file, not an entry point, so `entry_points.txt` no longer has two names that differ only in case. All three commands still work the same way, except in the venv case below. From 1.58 on, stock pip 9 on EL7 and EL8 upgrades and uninstalls multiCMD without `configparser.DuplicateOptionError`.
 - With pip 9, the pip of EL7 and EL8 (`pip3 --version`), upgrading from 1.57 or earlier and `pip3 uninstall multiCMD` of those releases stop with `configparser.DuplicateOptionError: ... option 'multicmd' in section 'console_scripts' already exists`, and nothing changes: the installed release keeps working. Run `pip3 install -U pip` once, then upgrade or uninstall.
 - With `--user` the same happens, except that `pip3 install --user -U multiCMD` with no version does not stop: it installs the new release, which works, and leaves the old release's metadata behind. `pip3 list` then shows the old release after `pip3 uninstall multiCMD`, and the next uninstall stops with that error. To avoid this, run `pip3 install --user -U pip` once first. If it has already happened, run that, run `pip3 uninstall multiCMD` until it says multiCMD is not installed, and install again. From 1.58 on the same upgrade leaves the metadata too, but with no error: `pip3 uninstall multiCMD` takes one run per release left.
-- Without `--user`, with multiCMD 1.57 or earlier installed, `pip3 install -U hpcp`, `statblk` or `statbtrfs` stops the same way once a newer multiCMD is out, because pip 9 upgrades dependencies too. `pip3 install -U --no-deps hpcp` gets past it.
+- Without `--user`, with multiCMD 1.57 or earlier installed, `pip3 install -U hpcp`, `statblk` or `statbtrfs` stops the same way once a newer multiCMD is out, because pip 9 upgrades dependencies too (up to hpcp 9.88, statblk 1.61 and statbtrfs 0.44: later ones require no multiCMD). `pip3 install -U --no-deps hpcp` gets past it.
 - With pip 10 or later, in a venv whose path has a space or is too long for the kernel's `#!` line, the `multiCMD` spelling does not start (the error varies: "bad interpreter", `import: command not found`), because pip gives a script file a plain `#!` line: use `multicmd`. With pip 9 no spelling starts in such a venv, as in 1.57. uv and system or `--user` installs are not affected.
 - An embedded copy made by the generator now falls back from any failure to import the installed multiCMD, not only the three errors it named.
 
