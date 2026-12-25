@@ -213,14 +213,12 @@ the template is range-expanded, never the line.
 
 With `--shell`, an `-a` line is never pasted into the shell code: it is passed to
 `/bin/sh -c` as `"$1"`, so `{}` may be written bare, as `"{}"` or as `'{}'`, and is one
-argument either way. A `{}` straight inside `$(( ))` takes only what the shell reads as a whole
-number there: `-3` and `0x1F` too, but not `08`, as a leading 0 is octal to the shell (`010` counts
-as 8). The command of any other line does not run, says so and exits 2. For zero-padded lines
-(`seq -w`) write `$(( 10#{} + 1 ))` where `/bin/sh` is bash; in dash (Debian, Ubuntu) `10#` is an
-error in the sum on every line, and what stands around it runs on. Whatever else reads the argument,
-or a piece of it, as code or as a sum still does (`eval`, `sh -c`, a command for `ssh`, `let` and
-the shell's other arithmetic, a `$( )` inside `$(( ))`): put only lines you trust there. A dry run
-shows this as `/bin/sh -c 'echo "$1"' mcmd LINE`.
+argument either way. Only straight inside `$(( ))` it becomes a number, which mcmd reads itself and
+writes in decimal: the line has to be a whole number, as `-3` or `0x1F`, and `08` and `010` are 8
+and 10 (`seq -w`). The command of any other line does not run, says so and exits 2. Whatever else
+reads the argument, or a piece of it, as code or as a sum still does (`eval`, `sh -c`, a command for
+`ssh`, `let` and the shell's other arithmetic, a `$( )` inside `$(( ))`): put only lines you trust
+there. A dry run shows this as `/bin/sh -c 'echo "$1"' mcmd LINE`.
 
 ### Output in parallel runs
 
@@ -608,8 +606,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
   starts a comment, as in a shell script (up to 1.84 it and the words behind it were arguments): quote one that begins an
   argument. With `-p` / `parse=True`, `host[1-0]` now runs on `host1-0`, before on `host`. With `--shell -a`, a `{}` inside
-  `$(( ))` takes whole numbers only, no name and no sum, and not `08`, an error to the shell, unless the template begins the number
-  (`$(( 10#{} ))`). And an `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
+  `$(( ))` takes whole numbers only, no name and no sum, and a leading 0 no longer makes one octal (`010` is 10, before 8). And an
+  `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
 - Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
   raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
   after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
@@ -627,8 +625,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[10-5]`; `[db-1]` and `[1e-5]`, which read as hexadecimal)
   stays in the word, without the brackets: `rm -rf run[10-5]` runs as `rm -rf run10-5`, up to 1.84 as `rm -rf run`.
 - Fix: with `--shell -a`, the line stays one argument where `{}` stands inside `"$( ... )"` or backticks, and `$(( {} + 1 ))` works
-  in every shell. Changed: there the command of a line that is no whole number (`x`, `3.5`, `10-20`) fails (2) before it begins; up
-  to 1.84 the shell read such text as a sum of its own. `$((` always begins a sum: write `$( (a; b) | c)` for a subshell.
+  in every shell, with zero-padded lines too (`08` was an error). Changed: there the command of a line that is no whole number
+  (`x`, `3.5`, `10-20`) fails (2) before it begins; up to 1.84 the shell read such text as a sum of its own. `$((` always begins a
+  sum: write `$( (a; b) | c)` for a subshell.
 - Fix: a line of an `-a` or `-f` file ends at a newline (or CR LF; at a carriage return only in a file with no newline at all), so
   a form feed or a carriage return inside a name of an `-a` list stays in it. A name that is not UTF-8 reaches the command as it is
   (up to 1.84 one could refuse the whole run), and a byte-order mark is not part of the first line.

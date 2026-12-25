@@ -195,12 +195,12 @@ def test_arg_file_in_shell_mode_is_safe_when_the_template_quotes_the_placeholder
 
 
 def test_a_line_that_is_no_number_fails_only_its_own_command_where_a_template_counts_with_it(tmp_path):
-	# as a list's header line, or 08, which no shell reads as a number; the lines around it run
+	# as a list's header line; the lines around it run
 	sizes = tmp_path / 'sizes.txt'
-	sizes.write_text('SIZE\n3\n08\n0x10\n')
+	sizes.write_text('SIZE\n3\n08\n0x10\n3.5\n')
 	proc = run_cli(['--shell', '--no-pty', '-a', str(sizes), 'echo "n=$(( {} + 1 ))"; touch "%s/$(( {} ))"' % tmp_path])
 	lines = proc.stdout.splitlines()
-	assert proc.returncode == 2 and [line for line in lines if line.startswith('n=')] == ['n=4', 'n=17'], (proc.stdout, proc.stderr)
-	assert [line.rpartition(': ')[2] for line in lines if line.startswith('not a whole number to the shell')] == ['SIZE', '08'], proc.stdout
-	assert '4 commands: 2 succeeded, 2 failed' in lines
-	assert sorted(path.name for path in tmp_path.iterdir()) == ['16', '3', 'sizes.txt']
+	assert proc.returncode == 2 and [line for line in lines if line.startswith('n=')] == ['n=4', 'n=9', 'n=17'], (proc.stdout, proc.stderr)
+	assert [line.rpartition(': ')[2] for line in lines if line.startswith('not a whole number')] == ['SIZE', '3.5'], proc.stdout
+	assert '5 commands: 3 succeeded, 2 failed' in lines
+	assert sorted(path.name for path in tmp_path.iterdir()) == ['16', '3', '8', 'sizes.txt']

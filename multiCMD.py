@@ -3004,58 +3004,67 @@ def _shell_argv(command):
 
 # a case statement, from its head to an esac ( `echo in case of x; case ...`: from the second )
 _CASE_RX = re.compile(r'(?<![\w$-])case\s(?:(?![\s;]case\s).)+?\sin\s.*?\besac\b', re.S)
-# a {} in quotes of its own ( \" inside "`...`" )
-_QUOTED_RX = re.compile(r'''(\\?["'])\{\}\1''')
-# a line that can stand inside $(( )), where the shell takes any other text for a sum of its own: a whole number, looked at with the three
-# characters that the template has before its {}, as the shell reads them together. The line's leading 0 makes a number octal ( 08 is
-# none ), but not behind digits or a base of the template's ( 1{}, 10#{} )
-_WHOLE_NUMBER = re.compile(r'''(?sx) (?:
-	(?: .0[xX] | 16\# ) [0-9a-fA-F]+	# 0x{} and 16#{}
-	| .. [\w\#] [0-9]+	# 10#{}, 1{} and name{}
-	| (?: .. [^\w\#] [ \t]* | .. [^\#] [ \t]* [+-] ) (?: 0[xX][0-9a-fA-F]+ | 0[0-7]* | [1-9][0-9]* )
-	) [ \t]*''')
-# and what the command of any other line does before its template begins: an error inside the template would end the innermost $( ) alone,
-# and the rest would run on
-_NO_NUMBER = 'printf "not a whole number to the shell, as {} inside \\$(( )) has to be (zero-padded: 10#{}, if /bin/sh is bash): %s\\n" "$1" >&2; exit 2; '
+# a {} straight inside $(( )), with what begins its number there ( 10#{}, 0x{}, 1{} ) and quotes of its own ( \" inside "`...`" )
+_IN_SUM_RX = re.compile(r'''([\w#]*)(\\?["']|)\{\}\2''')
+# what the command of a line that is no number there does before its template begins: an error inside the template would end the
+# innermost $( ) alone, and the rest would run on
+_NO_NUMBER = 'printf "not a whole number, as {} inside \\$(( )) has to be: %s\\n" "$1" >&2; exit 2; '
+
+def _whole_number(before, line):
+	'''
+	The whole number that a {} straight inside $(( )) stands for, as decimal digits ( internal )
+	Read here, so that no shell reads the line itself: to a shell 08 is a bad octal number, x is 0, 10-20 is a sum, and dash has no 10#
+	@params:
+		before: What the template begins the number with: mostly '', or a base or digits ( '10#', '0x', '1'; '0' is octal, as in C )
+		line: The input line ( str )
+	@returns:
+		str | None: The number, None where the two make none
+	'''
+	number = re.fullmatch(r'(?:([0-9]+)#)?([ \t]*[+-]?[0-9a-zA-Z]+[ \t]*)', before + line)
+	if not number:
+		return None
+	base, digits = number.groups()
+	try:
+		return str(int(digits, int(base or (16 if 'x' in digits.lower() else 8 if before.startswith('0') else 10))))
+	except ValueError:
+		return None
 
 def _shell_template(template):
 	'''
 	Turn a shell command template into a script that takes its input line as "$1" ( internal )
 	Each {} is replaced to suit where it sits, so the line is one argument and never part of the script's own code:
-	unquoted -> "$1", inside double quotes and inside $(( )) ( there without quotes of its own ) -> $1, inside single quotes -> '"$1"'. A $( ) and backticks have quotes
+	unquoted -> "$1", inside double quotes -> $1, inside single quotes -> '"$1"'. A $( ) and backticks have quotes
 	of their own whatever they stand in, a ( ) and a case outside quotes too. ( What reads the argument as code still does: see README )
+	Straight inside $(( )) it is left open, for the number that mcmd reads.
 	A template without {} gets "$1" as its last argument.
 	@params:
 		template: The command template ( str )
 	@returns:
-		tuple[str, list[str]]: The script for /bin/sh -c, to run with the line as its first positional parameter; and the three
-			characters before each {} inside $(( )): with one, it is only for a line that is a whole number there ( _fill_templates ).
-			Every $(( opens a sum here, as in dash
+		tuple[list[str], list[str]]: The script for /bin/sh -c, to run with the line as its first positional parameter, in the pieces
+			between those numbers; and what the template begins each number with ( see _whole_number ). Every $(( opens a sum here, as in dash
 	'''
 	if '{}' not in template:
-		return template + ' "$1"', []
-	out, in_sums = [], []
+		return [template + ' "$1"'], []
+	out, begins = [], []
 	# the quotes {} sits in: None, "'", '"', or '((' inside $(( )), where the shell splits nothing and dash takes no quotes
 	quote = None
 	# what ends the innermost substitution or parenthesis, and the ( quote, end ) around each open one
 	end, outer = None, []
 	i = 0
 	while i < len(template):
+		in_sum = quote == '((' and _IN_SUM_RX.match(template, i)
+		if in_sum:
+			# ( behind ${v} or $( ) only the shell knows what begins it: with that last character no line makes a number )
+			begins.append(template[i - 1] * (template[i - 1] in '$})`') + in_sum.group(1))
+			# a NUL, which no argument can hold, for the number ( the blank: total-{} with -3 would be total--3, which is no sum to bash )
+			out.append(' \0')
+			i = in_sum.end()
+			continue
 		if template.startswith('{}', i):
-			if quote == '((':
-				in_sums.append(template[i - 3:i])
-				if re.search(r'[\w \t][+-]$', in_sums[-1]):
-					# total-{} with -3: total--3 is no sum to bash
-					out.append(' ')
 			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
 			i += 2
 			continue
 		char = template[i]
-		quoted = quote == '((' and _QUOTED_RX.match(template, i)
-		if quoted:
-			# the quotes go: dash and CentOS 7's bash take none in a sum, and no shell takes '
-			template = template[:i] + '{}' + template[quoted.end():]
-			continue
 		if quote != "'":
 			if char == '\\' and i + 1 < len(template):
 				if quote != '((' and template[i + 1] == '"' and any(inside[1] == '`' and around[0] == '"' for around, inside in zip(outer, outer[1:] + [(quote, end)])):
@@ -3087,7 +3096,7 @@ def _shell_template(template):
 			quote = None
 		out.append(char)
 		i += 1
-	return ''.join(out), in_sums
+	return ''.join(out).split('\0'), begins
 
 def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, extra_env=None, pass_fds=(), dry_run=False):
 	'''
@@ -3834,8 +3843,8 @@ def _fill_templates(templates, lines, shell=False):
 	One command per template and input line, with {} replaced by the line ( internal )
 	The line is substituted after the template is split into arguments, so it always stays one
 	argument; a template without {} gets the line as its last argument. In shell mode the line is
-	never put into the shell code: it is passed as "$1" to /bin/sh -c ( see _shell_template ). Where a template
-	has a {} inside $(( )), the command of a line that is no whole number to the shell there only says so and exits 2.
+	never put into the shell code: it is passed as "$1" to /bin/sh -c ( see _shell_template ). Only a {} inside $(( ))
+	becomes the digits of the whole number that the line is; the command of a line that is none only says so and exits 2.
 	@params:
 		templates: The command templates ( list[str] )
 		lines: The input lines ( list[str] )
@@ -3849,12 +3858,15 @@ def _fill_templates(templates, lines, shell=False):
 		raise ValueError('-a with --shell needs a POSIX shell')
 	commands = []
 	for template in templates:
-		script, in_sums = _shell_template(template) if shell else (None, [])
+		pieces, begins = _shell_template(template) if shell else (None, None)
 		argv = None if shell else _split_command(template)
 		for line in lines:
 			if shell:
-				fits = all(_WHOLE_NUMBER.fullmatch(before + line) for before in in_sums)
-				commands.append(['/bin/sh', '-c', script if fits else _NO_NUMBER + script, 'mcmd', line])
+				numbers = [_whole_number(before, line) for before in begins]
+				if None in numbers:
+					commands.append(['/bin/sh', '-c', _NO_NUMBER + '$1'.join(pieces), 'mcmd', begins[numbers.index(None)] + line])
+				else:
+					commands.append(['/bin/sh', '-c', ''.join(piece + number for piece, number in zip(pieces, numbers + [''])), 'mcmd', line])
 			elif any('{}' in arg for arg in argv):
 				commands.append([arg.replace('{}', line) for arg in argv])
 			else:
