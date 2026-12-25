@@ -7,9 +7,9 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	except Exception:
 		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
 		except(AttributeError,OSError,ValueError):pass
-version='1.84'
+version='1.85'
 __version__=version
-COMMIT_DATE='2026-12-24'
+COMMIT_DATE='2026-12-25'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -21,11 +21,8 @@ USE_SUDO=False
 _IS_POSIX=os.name=='posix'
 _HAS_PROCESS_GROUP=sys.version_info>=(3,11)
 _ENV_VAR='_MULTICMD_ENV_'
-_PGROUP_EXEC="import posix,_signal,sys\nfor n in ('SIGPIPE','SIGXFSZ'):\n\tif hasattr(_signal,n):_signal.signal(getattr(_signal,n),_signal.SIG_DFL)\nposix.setpgid(0,0)\na=sys.argv\nh=int(a[2])\nb=posix.read(h,1)\nif not b:posix._exit(125)\nposix.close(h)\nif b==b'2':\n\tif _signal.getsignal(_signal.SIGINT)!=_signal.SIG_IGN:_signal.signal(_signal.SIGINT,_signal.SIG_DFL)\n\t_signal.pthread_sigmask(_signal.SIG_UNBLOCK,(_signal.SIGINT,))\nc=a[3]\nv=None\nif a[1]!='-':\n\ttry:\n\t\tv=dict(posix.environ[b'_MULTICMD_ENV_%d'%i].split(b'=',1) for i in range(int(a[1])))\n\texcept(KeyError,ValueError):\n\t\tsys.stderr.write('multiCMD: incomplete environment for %r\\n'%c);sys.exit(126)\ndef x(f):\n\tif v is None:posix.execv(f,a[3:])\n\tposix.execve(f,a[3:],v)\ndef g(f):\n\ttry:return posix.stat(f).st_mode&0o170000==0o100000\n\texcept(OSError,ValueError):return False\ntry:\n\tif '/' in c:x(c)\n\tp=(posix.environ if v is None else v).get(b'PATH')\n\tr=None\n\tfor d in ("+repr(os.defpath)+" if p is None else p.decode(sys.getfilesystemencoding(),'surrogateescape')).split(':'):\n\t\td=d or '.'\n\t\tf=d+c if d.endswith('/') else d+'/'+c\n\t\tif g(f):\n\t\t\ttry:x(f)\n\t\t\texcept(FileNotFoundError,NotADirectoryError):pass\n\t\t\texcept OSError as e:r=r or e\n\traise r or FileNotFoundError(2,posix.strerror(2),c)\nexcept OSError as e:\n\tsys.stderr.write((str(e) if a[1]=='-' else str(OSError(e.errno,e.strerror,c)))+'\\n')\n\tsys.exit(127 if isinstance(e,FileNotFoundError) else 126)\n"
+_PGROUP_EXEC="import posix,_signal,sys\nfor n in ('SIGPIPE','SIGXFSZ'):\n\tif hasattr(_signal,n):_signal.signal(getattr(_signal,n),_signal.SIG_DFL)\nposix.setpgid(0,0)\na=sys.argv\nif a[2]=='u':\n\tif _signal.getsignal(_signal.SIGINT)!=_signal.SIG_IGN:_signal.signal(_signal.SIGINT,_signal.SIG_DFL)\n\t_signal.pthread_sigmask(_signal.SIG_UNBLOCK,(_signal.SIGINT,))\nc=a[3]\nv=None\nif a[1]!='-':\n\ttry:\n\t\tv=dict(posix.environ[b'_MULTICMD_ENV_%d'%i].split(b'=',1) for i in range(int(a[1])))\n\texcept(KeyError,ValueError):\n\t\tsys.stderr.write('multiCMD: incomplete environment for %r\\n'%c);sys.exit(126)\ndef x(f):\n\tif v is None:posix.execv(f,a[3:])\n\tposix.execve(f,a[3:],v)\ndef g(f):\n\ttry:return posix.stat(f).st_mode&0o170000==0o100000\n\texcept(OSError,ValueError):return False\ntry:\n\tif '/' in c:x(c)\n\tp=(posix.environ if v is None else v).get(b'PATH')\n\tr=None\n\tfor d in ("+repr(os.defpath)+" if p is None else p.decode(sys.getfilesystemencoding(),'surrogateescape')).split(':'):\n\t\td=d or '.'\n\t\tf=d+c if d.endswith('/') else d+'/'+c\n\t\tif g(f):\n\t\t\ttry:x(f)\n\t\t\texcept(FileNotFoundError,NotADirectoryError):pass\n\t\t\texcept OSError as e:r=r or e\n\traise r or FileNotFoundError(2,posix.strerror(2),c)\nexcept OSError as e:\n\tsys.stderr.write((str(e) if a[1]=='-' else str(OSError(e.errno,e.strerror,c)))+'\\n')\n\tsys.exit(127 if isinstance(e,FileNotFoundError) else 126)\n"
 _TTY_SIGNALS={signal.SIGTTIN,signal.SIGTTOU}if _IS_POSIX else set()
-try:import _signal
-except ImportError:_signal=None
-_sigmask=getattr(_signal,'pthread_sigmask',None)or getattr(signal,'pthread_sigmask',None)
 _live_procs={}
 _draining={}
 _watching={}
@@ -57,12 +54,13 @@ stop={self.stop!r})"""
 		return self.end_time-self.start_time
 class CommandError(Exception):
 	def __init__(self,tasks,total=None):
-		self.tasks=list(tasks);total=len(self.tasks)if total is None else total;lines=[f"Commands failed ({len(self.tasks)} of {total}):"]
+		self.tasks=list(tasks);self._total=total=len(self.tasks)if total is None else total;lines=[f"Commands failed ({len(self.tasks)} of {total}):"]
 		for task in self.tasks:
 			line=f"  [rc {task.returncode}] {_quote_command(task.command)}";last=_last_output_line(task)
 			if last:line+=': '+last
 			lines.append(line)
 		super().__init__('\n'.join(lines))
+	def __reduce__(self):return type(self),(self.tasks,self._total)
 class _Call:
 	__slots__='entries','sem','slots','wake','timeout','quiet','dry_run','use_pty'
 	def __init__(self,sem,slots,wake,timeout,quiet,dry_run,use_pty):self.entries=collections.deque();self.sem=sem;self.slots=slots;self.wake=wake;self.timeout=timeout;self.quiet=quiet;self.dry_run=dry_run;self.use_pty=use_pty
@@ -82,14 +80,15 @@ class _Done:
 	def set(self):
 		self.flag=True;mine=object()
 		if self._released.setdefault('by',mine)is mine:self._wake.release()
-	def wait(self,timeout=None):
+	def wait(self,timeout=None,longest=.1):
 		deadline=None if timeout is None else time.monotonic()+timeout
 		while not self.flag:
-			step=.1 if deadline is None else min(.1,deadline-time.monotonic())
+			step=longest if deadline is None else min(longest,deadline-time.monotonic())
 			if step<=0:return False
 			if self._wake.acquire(True,step):self._wake.release()
 		return True
 _START_WAIT=1
+_CANNOT_START=RuntimeError,MemoryError
 def _start_in_helper(thread,done,failed):
 	try:threading.Thread.start(thread)
 	except BaseException as e:failed.append(e)
@@ -115,17 +114,16 @@ class _Thread(threading.Thread):
 		left=None if deadline is None else max(0,deadline-time.monotonic())
 		if _JOIN_MAY_HANG:left=1 if left is None else min(left,1)
 		super().join(left)
-class _Reader:
-	__slots__='_target','_args','done','_started','_pid'
-	def __init__(self,target,args=()):self._target,self._args=target,args;self.done=_Done();self._started=_Done();self._pid=os.getpid()
-	def start(self):_thread.start_new_thread(self._run,());self._started.set()
+class _BareThread:
+	__slots__='_target','_args','done','ident','_pid'
+	def __init__(self,target,args=()):self._target,self._args=target,args;self.done,self.ident=_Done(),[];self._pid=os.getpid()
+	def start(self):self.ident.extend(map(_thread.start_new_thread,(self._run,),((),)))
 	def _run(self):
-		self._started.set()
 		try:self._target(*self._args)
 		finally:self.done.set()
-	def is_alive(self):return self._started.flag and not self.done.flag and self._pid==os.getpid()
+	def is_alive(self):return bool(self.ident)and not self.done.flag and self._pid==os.getpid()
 	def join(self,timeout=None):
-		if self._pid==os.getpid()and self._started.flag:self.done.wait(timeout)
+		if self._pid==os.getpid()and self.ident:self.done.wait(timeout)
 def _any_alive(threads):
 	for thread in threads:
 		if thread.is_alive():return True
@@ -253,8 +251,7 @@ class AsyncExecutor:
 			with self._lock:self._dispatching=False
 			raise
 	def run_commands(self,commands,timeout=...,max_threads=...,quiet=...,dry_run=...,parse=...,sem=...,shell=...,prefix=...,color=...,pty=...,env=...,extra_env=...,pass_fds=...):
-		if timeout is...:timeout=self.timeout
-		own_limit=max_threads is not...and max_threads is not None
+		timeout=float((self.timeout if timeout is...else timeout)or 0);own_limit=max_threads is not...and max_threads is not None
 		if not own_limit:max_threads=self.max_threads
 		if quiet is...:quiet=self.quiet
 		if dry_run is...:dry_run=self.dry_run
@@ -332,13 +329,13 @@ def _expand_piece(piece,vars_):
 	piece=piece.replace('\\:',':')
 	if'-'in piece:
 		start,_,end=(p.strip()for p in piece.partition('-'));start=str(__evaluate_value(start,vars_));end=str(__evaluate_value(end,vars_))
-		if start.isdigit()and end.isdigit():pad=min(len(start),len(end));return[f"{i:0{pad}d}"for i in range(int(start),int(end)+1)]
-		if start in _ALPHA_IDX and end in _ALPHA_IDX:return[_ALPHANUM[i]for i in range(_ALPHA_IDX[start],_ALPHA_IDX[end]+1)]
-		if start and end and all(c in string.hexdigits for c in start+end):upper=''.join(c for c in start+end if c.isalpha()).isupper();pad=min(len(start),len(end));return[format(i,f"0{pad}{'X'if upper else'x'}")for i in range(int(start,16),int(end,16)+1)]
+		if start.isdigit()and end.isdigit():pad=min(len(start),len(end));return[f"{i:0{pad}d}"for i in range(int(start),int(end)+1)]or[piece]
+		if start in _ALPHA_IDX and end in _ALPHA_IDX:return[_ALPHANUM[i]for i in range(_ALPHA_IDX[start],_ALPHA_IDX[end]+1)]or[piece]
+		if start and end and all(c in string.hexdigits for c in start+end):upper=''.join(c for c in start+end if c.isalpha()).isupper();pad=min(len(start),len(end));return[format(i,f"0{pad}{'X'if upper else'x'}")for i in range(int(start,16),int(end,16)+1)]or[piece]
 	value=__evaluate_value(piece,vars_)
 	if isinstance(value,str):return[value]
 	else:
-		try:return[str(v)for v in value]
+		try:return[str(v)for v in value]or[piece]
 		except Exception:return[str(value)]
 def _expand_ranges_fast(inStr,variables=None):
 	if variables is None:variables={}
@@ -355,11 +352,13 @@ def _expand_ranges_fast(inStr,variables=None):
 _expand_ranges=_expand_ranges_fast
 _LAST_WORDS=1.
 def _read_stream(stream,target,task,decor=('','',''),quiet=False):
+	keep=not _display.cli
 	def emit(lines,replace_first,ends_with_cr):
 		if task._finalized:return
 		texts=[line.decode('utf-8',errors='backslashreplace')for line in lines]
-		if replace_first:target.pop()
-		target.extend(texts)
+		if keep:
+			if replace_first:target.pop()
+			target.extend(texts)
 		if not quiet:_display.lines(texts,decor,replace_first,ends_with_cr,task)
 	def settle():
 		if not quiet and not task._finalized:_display.settle()
@@ -436,11 +435,11 @@ def _file_named(command,dirs,start=0):
 		path=os.path.join(dirs[index]or os.curdir,command)
 		if os.path.isfile(path):return index,path
 	return None,None
-def _spawn(argv,stdout,stderr,env=None,explicit=False,started=None,pass_fds=()):
+def _spawn(argv,stdout,stderr,env=None,explicit=False,pass_fds=()):
 	command=argv[0];wrapped=_uses_wrapper();bare=_IS_POSIX and os.sep not in command
 	if wrapped and bare and _file_named(command,_search_dirs(env))[1]is None:raise FileNotFoundError(errno.ENOENT,os.strerror(errno.ENOENT),command)
 	if wrapped or not bare:
-		try:return _spawn_process(argv,stdout,stderr,env,explicit,started=started,pass_fds=pass_fds)
+		try:return _spawn_process(argv,stdout,stderr,env,explicit,pass_fds=pass_fds)
 		except OSError as e:
 			if wrapped:
 				if e.errno==errno.E2BIG:raise _ExecRefused(e.errno,e.strerror,command)from None
@@ -453,7 +452,7 @@ def _spawn(argv,stdout,stderr,env=None,explicit=False,started=None,pass_fds=()):
 		index,path=_file_named(command,dirs,index)
 		if path is None:break
 		index+=1
-		try:return _spawn_process(argv,stdout,stderr,env,explicit,executable=path,started=started,pass_fds=pass_fds)
+		try:return _spawn_process(argv,stdout,stderr,env,explicit,executable=path,pass_fds=pass_fds)
 		except OSError as e:
 			if e.filename is None or e.errno in _OUT_OF_DESCRIPTORS:raise
 			if e.errno==errno.E2BIG:raise _ExecRefused(e.errno,e.strerror,command)from None
@@ -461,45 +460,33 @@ def _spawn(argv,stdout,stderr,env=None,explicit=False,started=None,pass_fds=()):
 	if failure is None:raise FileNotFoundError(errno.ENOENT,os.strerror(errno.ENOENT),command)
 	if isinstance(failure,PermissionError):raise PermissionError(failure.errno,failure.strerror,command)
 	raise _ExecRefused(failure.errno,failure.strerror,command)
-def _dup_above_2(fd,moved):
-	while fd<=2:moved.append(fd);fd=os.dup(fd)
-	return fd
-def _handover_pipe():
-	r,w=os.pipe();low=[]
-	try:r=_dup_above_2(r,low)
-	except BaseException:
-		for fd in low+[w]:os.close(fd)
-		raise
-	for fd in low:os.close(fd)
-	return r,w
-def _popen(argv,started=None,grouped=False,handover=None,go=b'1',**kwargs):
-	pipe=None
-	try:
-		if handover is not None:pipe=_handover_pipe();argv[handover]=str(pipe[0]);kwargs['pass_fds']=tuple(kwargs.get('pass_fds',()))+(pipe[0],)
-		proc=subprocess.Popen(argv,**kwargs);command=proc,proc.pid if grouped else None
-		if started is not None:started.append(command)
-		if pipe is not None:os.write(pipe[1],go)
-	finally:
-		if pipe is not None:os.close(pipe[0]);os.close(pipe[1])
-	return command
-def _spawn_process(argv,stdout,stderr,env=None,explicit=False,executable=None,started=None,pass_fds=()):
+def _close_what_popen_left(error):
+	tb=error.__traceback__
+	while tb is not None and not(tb.tb_frame.f_code.co_name=='_get_handles'and tb.tb_frame.f_globals is vars(subprocess)):tb=tb.tb_next
+	if tb is not None:
+		left=tb.tb_frame.f_locals;fds=[left['self'].__dict__.pop('_devnull',-1)]
+		if left['stdout']==subprocess.PIPE:fds+=[left['c2pread'],left['c2pwrite']]
+		for fd in fds:
+			if fd!=-1:os.close(fd)
+def _spawn_process(argv,stdout,stderr,env=None,explicit=False,executable=None,pass_fds=()):
 	kwargs={'stdin':subprocess.DEVNULL,'stdout':stdout,'stderr':stderr,'env':env}
 	if pass_fds:kwargs['pass_fds']=pass_fds
 	if executable is not None:kwargs['executable']=executable
-	if not _IS_POSIX:return _popen(argv,started,**kwargs)
-	grouped=True;handover=None
+	if not _IS_POSIX:return subprocess.Popen(argv,**kwargs),None
+	wrapped=_uses_wrapper()
 	if _HAS_PROCESS_GROUP:kwargs['process_group']=0
-	elif _uses_wrapper():
+	elif wrapped:
 		count='-'
 		if explicit:entries=[os.fsencode(k)+b'='+os.fsencode(v)for(k,v)in env.items()];kwargs['env']=dict(_snapshot(os.environb,drop_empty=True));kwargs['env'].update((os.fsencode(_ENV_VAR+str(i)),entry)for(i,entry)in enumerate(entries));count=str(len(entries))
-		argv=[sys.executable,'-I','-S','-c',_PGROUP_EXEC,count,None]+list(argv);handover=6
-	else:grouped=False
-	if _sigmask is None:return _popen(argv,started,grouped,handover,**kwargs)
-	old_mask=_sigmask(signal.SIG_BLOCK,());block,go=_TTY_SIGNALS,b'1'
-	if handover is not None and signal.SIGINT not in old_mask:block,go=_TTY_SIGNALS|{signal.SIGINT},b'2'
-	try:_sigmask(signal.SIG_BLOCK,block);command=_popen(argv,started,grouped,handover,go,**kwargs);_sigmask(signal.SIG_SETMASK,old_mask)
-	finally:_sigmask(signal.SIG_SETMASK,old_mask)
-	return command
+	old_mask=signal.pthread_sigmask(signal.SIG_BLOCK,_TTY_SIGNALS|{signal.SIGINT}if wrapped else _TTY_SIGNALS)
+	try:
+		if wrapped:argv=[sys.executable,'-I','-S','-c',_PGROUP_EXEC,count,'-'if signal.SIGINT in old_mask else'u']+list(argv)
+		proc=subprocess.Popen(argv,**kwargs)
+	except OSError as e:
+		if not hasattr(subprocess.Popen,'_on_error_fd_closer'):_close_what_popen_left(e)
+		raise
+	finally:signal.pthread_sigmask(signal.SIG_SETMASK,old_mask)
+	return proc,proc.pid if wrapped or _HAS_PROCESS_GROUP else None
 def _stdout_isatty():
 	try:return sys.stdout.isatty()
 	except Exception:return False
@@ -541,11 +528,11 @@ def _group_alive(proc,pgid):
 	except ProcessLookupError:return proc.poll()is None
 	except OSError:pass
 	return True
-def _wait_all(commands,timeout):
+def _wait_all(commands,timeout,groups=False):
 	deadline=time.monotonic()+timeout;delay=.0005
 	while True:
-		for(proc,_)in commands:
-			if proc.poll()is None:break
+		for(proc,pgid)in commands:
+			if proc.poll()is None or groups and _group_alive(proc,pgid):break
 		else:return True
 		remaining=deadline-time.monotonic()
 		if remaining<=0:return False
@@ -574,30 +561,31 @@ def _kill_commands(commands,first_signal,quiet=False):
 	for(proc,pgid)in commands:_send(proc,pgid,first_signal)
 	time.sleep(.01)
 	for(proc,pgid)in commands:_send(proc,pgid,signal.SIGTERM);_send(proc,pgid,signal.SIGCONT)
-	_wait_all(commands,1);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)]
+	_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)]
 	for(proc,pgid)in leftovers:_send(proc,pgid,signal.SIGKILL)
 	if not _wait_all(leftovers,1):_give_up_on(leftovers,quiet)
 	for(proc,_)in commands:_unregister(proc)
 def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.copy().items());_kill_commands(commands,signal.SIGTERM if sig is None else sig)
-def _cut_by_exit(task):return _exiting and not task._at_exit and threading.current_thread()is not threading.main_thread()
+def _cut_by_exit(task):return _exiting and not task._at_exit
 _starting={}
 _EXIT_START_WAIT=1.
 def _kill_running_at_exit():
 	global _exiting;_exiting=True
 	try:return _kill_registered()
 	except BaseException:
-		for(proc,pgid)in _live_procs.copy().items():
+		for(proc,pgid)in _killed_at_exit():
 			if _IS_POSIX:_send(proc,pgid,signal.SIGKILL)
 			elif proc.poll()is None:
 				try:proc.kill()
 				except OSError:pass
 		_display.shut_at_exit(True);raise
+def _killed_at_exit():return list(_live_procs.copy().items())+[command for command in _draining.copy().items()if _stops(command[0]._multicmd_task)]
 def _kill_registered():
 	cut=bool(_executing or _starting or _live_procs);deadline=time.monotonic()+_EXIT_START_WAIT
 	while _starting and time.monotonic()<deadline:time.sleep(.005)
 	killed=set()
 	while True:
-		commands=[(proc,pgid)for(proc,pgid)in _live_procs.copy().items()if proc not in killed]
+		commands=[(proc,pgid)for(proc,pgid)in _killed_at_exit()if proc not in killed]
 		if not commands:break
 		killed.update(proc for(proc,_)in commands);_kill_commands(commands,signal.SIGTERM)
 	_display.shut_at_exit(cut)
@@ -632,18 +620,32 @@ _WATCH_BACKOFF_END=.001
 _WATCH_SHARE=600
 _WATCH_STEP=.1
 def _watch_step(age,backoff,left=None):step=min(max(backoff,age/_WATCH_SHARE),_WATCH_STEP);return step if left is None else min(step,left)
-def _watch(task,proc,timeout):
+def _output_waits(streams):
+	if not hasattr(select,'poll'):return False
+	watch=select.poll()
+	for(stream,_)in streams:
+		try:watch.register(stream.fileno(),select.POLLIN)
+		except ValueError:pass
+	return any(events&(select.POLLIN|select.POLLHUP)for(_,events)in watch.poll(0))
+def _silent(task,timeout,streams):
+	waits=_output_waits(streams)
+	if not waits and time.monotonic()-task._last_output>timeout+_WATCH_STEP:time.sleep(_WATCH_STEP);waits=_output_waits(streams)
+	if waits:task._last_output=time.monotonic()
+	return time.monotonic()-task._last_output>timeout
+def _watch(task,proc,timeout,streams=()):
 	wake=threading.Lock();wake.acquire()
-	try:_watching[task]=wake;return _watch_steps(task,proc,timeout,wake)
+	try:_watching[task]=wake;return _watch_steps(task,proc,timeout,wake,streams)
 	finally:_watching.pop(task,None)
-def _watch_steps(task,proc,timeout,wake):
+def _watch_steps(task,proc,timeout,wake,streams=()):
 	began=woke=time.monotonic();backoff=_WATCH_BACKOFF
 	while proc.poll()is None:
 		if _stops(task):return'stop'
 		now=time.monotonic();left=None
 		if timeout>0:
 			left=timeout-(now-task._last_output)
-			if left<0:return'timeout'
+			if left<0:
+				if _silent(task,timeout,streams)and proc.poll()is None:return'timeout'
+				continue
 		age=now-woke
 		if age/_WATCH_SHARE>backoff>=_WATCH_BACKOFF_END:age=now-began
 		step=_watch_step(age,backoff,left)
@@ -654,8 +656,7 @@ _fd_gate=threading.Lock()
 _fd_queue={}
 _START_PIPES=4
 _FD_WAIT_SAID={}
-def _descriptors_free(pipes=None):
-	if pipes is None:pipes=_START_PIPES+_uses_wrapper()
+def _descriptors_free(pipes=_START_PIPES):
 	fds=[]
 	try:
 		for _ in range(pipes):fds.extend(os.pipe())
@@ -669,9 +670,7 @@ def _say_wait(quiet):
 	said=object()
 	if not quiet and not _exiting and _FD_WAIT_SAID.setdefault('by',said)is said:_write_error(f"{'mcmd'if _display.cli else'multiCMD'}: too many open files: commands wait to start until others end (raise ulimit -n to run more at once)")
 def _await_descriptors(task,quiet):
-	_starting.pop(task,None)
-	if _thread.get_ident()==threading.main_thread().ident:return _await_descriptors_steps(task,quiet)
-	turn=threading.Lock();turn.acquire();_watching[task]=_fd_queue[task]=turn
+	_starting.pop(task,None);turn=threading.Lock();turn.acquire();_watching[task]=_fd_queue[task]=turn
 	try:
 		while not _fd_gate.acquire(False):
 			if _stops(task)or _cut_by_exit(task):return
@@ -696,14 +695,9 @@ def _closing_lines(task,quiet,decor):
 def _start(task,timeout,quiet,decor,use_pty):
 	wait=_fd_gate.locked();last=False
 	while True:
-		if wait:
-			try:free=_await_descriptors(task,quiet)
-			except Exception:
-				if _thread.get_ident()==threading.main_thread().ident:task._finalized=True
-				raise
-			if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
-			if free is None:return False
-			last=not free
+		if wait:last=not _await_descriptors(task,quiet)
+		if _cut_by_exit(task):raise RuntimeError('not started: the interpreter is exiting')
+		if _stops(task):return False
 		try:_executing[task]=None;_execute(task,timeout,quiet,decor,use_pty);_closing_lines(task,quiet,decor);return True
 		except OSError as e:
 			if last or e.errno!=errno.EMFILE or task.start_time is not None or not _STARTS_MAY_WAIT:raise
@@ -715,11 +709,11 @@ def _join(thread,timeout=None):
 		step=.1 if deadline is None else min(.1,deadline-time.monotonic());thread.join(max(0,step))
 		if not thread.is_alive():return True
 		if step<=0:return False
-def _drain(task,readers,timeout):
+def _drain(task,readers,timeout,streams):
 	while _any_alive(readers):
 		if _stops(task):return'stop'
 		for reader in readers:_join(reader,.05)
-		if timeout>0 and time.monotonic()-task._last_output>timeout and _any_alive(readers):return'timeout'
+		if timeout>0 and time.monotonic()-task._last_output>timeout and _silent(task,timeout,streams)and _any_alive(readers):return'timeout'
 def _join_all(threads,limit):
 	deadline=None if limit is None else time.monotonic()+limit
 	for thread in threads:_join(thread,None if deadline is None else max(0,deadline-time.monotonic()))
@@ -806,45 +800,32 @@ def _child_env(task,pager=False):
 	return env
 def _stop_command(proc,pgid,quiet=False):_kill_commands([(proc,pgid)],signal.SIGINT,quiet)
 def _execute(task,timeout,quiet,decor,use_pty=False):
-	explicit=task._env is not None or task._extra_env is not None;master=None;proc=pgid=None;started=[];streams=[];readers=[];waiting=False;interrupted=None
+	explicit=task._env is not None or task._extra_env is not None;master=None;proc=pgid=None;streams=[];readers=[]
 	try:
 		if use_pty:master,slave=_open_pty(len(decor[0]),task)
 		if master is not None:
-			try:proc,pgid=_spawn(task.command,slave,slave,_child_env(task,pager=True),explicit,started,task._pass_fds)
+			try:proc,pgid=_spawn(task.command,slave,slave,_child_env(task,pager=True),explicit,task._pass_fds)
 			finally:os.close(slave)
-			task._pty=True;fd,master=master,None;streams=[(io.open(fd,'rb'),task.stdout)]
-		else:proc,pgid=_spawn(task.command,subprocess.PIPE,subprocess.PIPE,_child_env(task),explicit,started,task._pass_fds);streams=[(proc.stdout,task.stdout),(proc.stderr,task.stderr)]
-		proc._multicmd_quiet=quiet;_register(proc,pgid);_starting.pop(task,None)
+			task._pty=True;streams=[(io.open(master,'rb'),task.stdout)];master=None
+		else:proc,pgid=_spawn(task.command,subprocess.PIPE,subprocess.PIPE,_child_env(task),explicit,task._pass_fds);streams=[(proc.stdout,task.stdout),(proc.stderr,task.stderr)]
+		proc._multicmd_quiet,proc._multicmd_task=quiet,task;_register(proc,pgid);_starting.pop(task,None)
 		if _cut_by_exit(task):task.stop=True
-		task._env=task._extra_env=None;task.start_time=time.time();task._last_output=time.monotonic();readers=[_Reader(_read_stream,(stream,target,task,decor,quiet))for(stream,target)in streams]
+		task._env=task._extra_env=None;task.start_time=time.time();task._last_output=time.monotonic();readers=[_BareThread(_read_stream,(stream,target,task,decor,quiet))for(stream,target)in streams]
 		for reader in readers:reader.start()
-		waiting=True;reason=_watch(task,proc,timeout)
-	except BaseException as e:
-		if proc is None and started:proc,pgid=started[-1]
-		if proc is not None:_live_procs[proc]=pgid;proc._multicmd_quiet=quiet
+		reason=_watch(task,proc,timeout,streams)
+	except BaseException:
 		_starting.pop(task,None)
 		if master is not None:os.close(master)
-		if proc is None:raise
-		for(i,(stream,_))in enumerate(streams or[(proc.stdout,None),(proc.stderr,None)]):
-			if stream is not None and(i>=len(readers)or isinstance(e,Exception)and not readers[i]._started.is_set()):stream.close()
-		if isinstance(e,Exception)and not waiting:_stop_command(proc,pgid,quiet);_unregister(proc);_join_all(readers,1);raise
-		reason,interrupted='stop',e
-	draining=reason is None;marker_at=None
-	try:
-		if draining:_draining[proc]=pgid
-		else:
-			if reason=='timeout':marker_at=len(task.stderr)
-			_stop_command(proc,pgid,quiet)
-		_unregister(proc);task.returncode=proc.poll()
-		if draining:
-			try:reason=_drain(task,readers,timeout)
-			except BaseException as e:reason,interrupted='stop',e
-			if reason=='timeout':marker_at=len(task.stderr)
-			if reason is not None:_stop_command(proc,pgid,quiet)
-	except BaseException:
-		if draining:_live_procs[proc]=pgid;_draining.pop(proc,None)
-		_send(proc,pgid,signal.SIGTERM);_send(proc,pgid,signal.SIGCONT);raise
-	_draining.pop(proc,None);_join_all(readers,None if reason is None else 1)
+		if proc is not None:
+			for(i,(stream,_))in enumerate(streams):
+				if i>=len(readers)or not readers[i].ident:stream.close()
+			_stop_command(proc,pgid,quiet);_join_all(readers,1)
+		raise
+	if reason is None:
+		if pgid is not None and not _group_alive(proc,pgid):pgid=None
+		_draining[proc]=pgid;_unregister(proc);task.returncode=proc.poll();reason=_drain(task,readers,timeout,streams)
+	if reason is not None:marker_at=len(task.stderr);_stop_command(proc,pgid,quiet)
+	_draining.pop(proc,None);task.returncode=proc.poll();_join_all(readers,None if reason is None else 1)
 	if reason=='timeout':
 		task.returncode=124
 		if _any_alive(readers):task.stderr=list(task.stderr)
@@ -853,7 +834,6 @@ def _execute(task,timeout,quiet,decor,use_pty=False):
 		if task.stderr and task.stderr[-1].strip().startswith('Ctrl C detected, Emergency Stop!'):task.returncode=137
 		else:task.returncode=-1;task._error=True
 	task.end_time=time.time();task._finalized=True
-	if interrupted is not None:raise interrupted
 def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=False,decor=('','',''),use_pty=False):
 	with sem:
 		if _stops(task):task._env=task._extra_env=None;return task.stdout+task.stderr if with_stdErr else task.stdout
@@ -865,10 +845,8 @@ def __run_command(task,sem,timeout=60,quiet=False,dry_run=False,with_stdErr=Fals
 				if not quiet:_display.message(_dry_run_line(task),task=task)
 				return task.stdout+task.stderr if with_stdErr else task.stdout
 			if not quiet:_display.message('Running command: '+_quote_command(task.command),decor,task);_display.message('-'*100,decor,task)
-			if _reader_quit():return task.stdout+task.stderr if with_stdErr else task.stdout
 			if not _start(task,timeout,quiet,decor,use_pty):skipped=True;return task.stdout+task.stderr if with_stdErr else task.stdout
 		except Exception as e:
-			if task._finalized:raise
 			failed=True;hidden=quiet or _cut_by_exit(task)
 			if isinstance(e,FileNotFoundError):_cannot_run(task,127,'Command path not found',e,hidden)
 			elif isinstance(e,(PermissionError,_ExecRefused)):_cannot_run(task,126,'Command cannot be executed',e,hidden)
@@ -900,14 +878,23 @@ def _shell_argv(command):
 		return['/bin/sh','-c',command]
 	if not isinstance(command,str):raise ValueError(f"shell mode on this system needs a command string, not an argument list ( a POSIX shell is required ): {command!r}")
 	return[os.environ.get('COMSPEC','cmd.exe'),'/c',command]
+_CASE_RX=re.compile('(?<![\\w$-])case\\s.+?\\sin\\s.*?\\besac\\b',re.S)
 def _shell_template(template):
 	if'{}'not in template:return template+' "$1"'
-	out=[];quote=None;i=0
+	out=[];quote=None;end,outer=None,[];i=0
 	while i<len(template):
-		if template.startswith('{}',i):out.append('"$1"'if quote is None else'$1'if quote=='"'else'\'"$1"\'');i+=2;continue
+		if template.startswith('{}',i):out.append({None:'"$1"',"'":'\'"$1"\'','((':'${1%%[[]*}'}.get(quote,'$1'));i+=2;continue
 		char=template[i]
-		if char=='\\'and quote!="'"and i+1<len(template):out.append(template[i:i+2]);i+=2;continue
-		if quote is None and char in'\'"':quote=char
+		if quote!="'":
+			if char=='\\'and i+1<len(template):
+				if template[i+1]=='"'and any(inside[1]=='`'and around[0]=='"'for(around,inside)in zip(outer,outer[1:]+[(quote,end)])):quote=None if quote=='"'else'"'
+				out.append(template[i:i+2]);i+=2;continue
+			if template.startswith('$((',i):outer+=[(quote,end),('((',')')];quote,end='((',')';out.append('$((');i+=3;continue
+			if quote is None and _CASE_RX.match(template,i):outer.append((quote,end));end='esac'
+			elif char==end and quote in(None,'((')or quote is None and end=='esac'and template.startswith(end,i):quote,end=outer.pop()
+			elif char=='`'or char=='('and(quote!='"'or out and out[-1]=='$'):outer.append((quote,end));quote,end='(('if quote=='(('and char=='('and out[-1]!='$'else None,'`'if char=='`'else')'
+			elif quote is None and char in'\'"':quote=char
+			elif char==quote:quote=None
 		elif char==quote:quote=None
 		out.append(char);i+=1
 	return''.join(out)
@@ -946,9 +933,7 @@ def __format_command(command,expand=False,shell=False,variables=None):
 		return[_split_command(command)for command in commands]
 	elif hasattr(command,'__iter__'):
 		sanitized_command=[]
-		for field in command:
-			if isinstance(field,str):sanitized_command.append(field)
-			else:sanitized_command.append(repr(field))
+		for field in command:sanitized_command.append(os.fsdecode(field)if isinstance(field,(str,bytes,os.PathLike))else str(field))
 		if not expand:commands=[sanitized_command]
 		else:sanitized_expanded_command=[_expand_ranges_fast(field,variables)for field in sanitized_command];commands=[list(command)for command in itertools.product(*sanitized_expanded_command)]
 		if shell:return[_shell_argv(command)for command in commands]
@@ -960,12 +945,11 @@ def ping(hosts,timeout=1,max_threads=0,quiet=True,dry_run=False,with_stdErr=Fals
 	else:commands=[f"ping {count} 1 {host}"for host in hosts]
 	if return_true_false:return_code_only=True
 	results=run_commands(commands,timeout=timeout,max_threads=max_threads,quiet=quiet,dry_run=dry_run,with_stdErr=with_stdErr,return_code_only=return_code_only,return_object=return_object,wait_for_return=wait_for_return)
-	if return_true_false:
-		if single_host:return not results[0]
-		else:return[not result for result in results]
+	if return_true_false:answers=[None if result is None else not result for result in results];return answers[0]if single_host else answers
 	elif single_host:return results[0]
 	else:return results
 def _stop_tasks(tasks):
+	list(map(operator.setitem,map(vars,tasks),itertools.repeat('stop'),itertools.repeat(True)))
 	for task in tasks:task.stop=True
 def _run_pool(tasks,decors,sem,timeout,quiet,dry_run,max_threads,use_pty=False):
 	if not tasks:return
@@ -978,15 +962,26 @@ def _run_pool(tasks,decors,sem,timeout,quiet,dry_run,max_threads,use_pty=False):
 			task.thread=threading.current_thread()
 			try:__run_command(task,sem,timeout,quiet,dry_run,decor=decor,use_pty=use_pty)
 			finally:task.thread=None
-	workers=[_Thread(worker)for _ in range(min(max_threads,len(tasks)))]
+	_run_workers([_Thread(worker)for _ in range(min(max_threads,len(tasks)))],tasks,quiet)
+def _run_serial(tasks,decors,sem,timeout,quiet,use_pty):
+	main=_thread.get_ident()==threading.main_thread().ident;raised=[]
+	def run(task,decor):
+		try:__run_command(task,sem,timeout,quiet,False,decor=decor,use_pty=use_pty)
+		except BaseException as e:raised.append(e)
+	for(task,decor)in zip(tasks,decors):
+		if task._unread or _reader_quit():return
+		if main:_run_workers([_BareThread(run,(task,decor))],[task],quiet)
+		else:run(task,decor)
+		if raised:raise raised[0]
+def _run_workers(workers,tasks,quiet):
 	try:return _start_and_join(workers,tasks,quiet)
 	except BaseException:_stop_tasks(tasks);_join_all(workers,5);raise
 def _start_and_join(workers,tasks,quiet):
 	running,error,failed_last=[],None,False
 	for thread in workers:
 		try:thread.start()
-		except Exception as e:
-			if thread._started.is_set():raise
+		except _CANNOT_START as e:
+			if thread.ident:raise
 			error=e
 			if failed_last:break
 			failed_last=True
@@ -995,15 +990,18 @@ def _start_and_join(workers,tasks,quiet):
 		for task in tasks:_fail_task(task,f"cannot start a thread to run it: {error}",error,quiet)
 		return
 	if error is not None and not quiet:_write_error(f"multiCMD: started {len(running)} of {len(workers)} threads: {error}")
+	began,main=time.monotonic(),_thread.get_ident()==threading.main_thread().ident
 	for thread in running:
-		while not _join(thread,.1):_reader_quit()
-def _run_waited(tasks,decors,sem,timeout,quiet,max_threads,use_pty):
-	if max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty);return
-	for(task,decor)in zip(tasks,decors):__run_command(task,sem,timeout,quiet,False,decor=decor,use_pty=use_pty)
+		while thread.is_alive():step=_call_step(time.monotonic()-began,main);thread.done.wait(step,step);_reader_quit()
+		_join(thread,.1)
+def _call_step(age,main):
+	if not main:return 1
+	if _display.watch is not None or not sys.platform.startswith('linux'):return _WATCH_STEP
+	return min(max(_WATCH_STEP,age/_WATCH_SHARE),1)
 def _end_call_at_exit(tasks):list(map(setattr,tasks,itertools.repeat('_at_exit'),itertools.repeat(False)));_display.shut_at_exit(False)
 def run_command(command,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):return run_commands(commands=[command],timeout=timeout,max_threads=max_threads,quiet=quiet,dry_run=dry_run,with_stdErr=with_stdErr,return_code_only=return_code_only,return_object=return_object,parse=False,wait_for_return=wait_for_return,sem=sem,use_sudo=use_sudo,raise_error=raise_error,prefix=prefix,color=color,pty=pty,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds)[0]
 def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with_stdErr=False,return_code_only=False,return_object=False,parse=False,wait_for_return=True,sem=None,use_sudo=...,raise_error=False,prefix=False,color=None,pty=False,shell=False,env=None,extra_env=None,pass_fds=()):
-	max_threads=_limit(max_threads);tasks=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
+	max_threads=_limit(max_threads);timeout=float(timeout or 0);tasks=_build_tasks(commands,parse=parse,use_sudo=use_sudo,shell=shell,env=env,extra_env=extra_env,pass_fds=pass_fds,dry_run=dry_run)
 	if not max_threads:max_threads=len(tasks)
 	concurrent=len(tasks)>1 and max_threads!=1;use_color=_resolve_color(color,concurrent);width=len(str(len(tasks)));decors=[_decor(index,width,prefix and concurrent,use_color)for index in range(1,len(tasks)+1)];use_pty=_resolve_pty(pty)
 	if not sem:sem=threading.Semaphore(max_threads)
@@ -1020,7 +1018,7 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 			__running_threads.update(dict.fromkeys(threads))
 			for thread in threads:
 				try:thread.start()
-				except Exception as e:
+				except _CANNOT_START as e:
 					if thread._started.is_set():raise
 					__running_threads.pop(thread,None);_fail_task(thread.task,f"cannot start its thread: {e}",e,quiet)
 		except BaseException:
@@ -1029,7 +1027,13 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 				if not thread._started.is_set():__running_threads.pop(thread,None);thread.task._env=thread.task._extra_env=None
 			_join_all(threads,5);raise
 	else:
-		try:_run_waited(tasks,decors,sem,timeout,quiet,max_threads,use_pty)
+		if not quiet and not _display.lock.locked():
+			try:sys.stdout.flush()
+			except RuntimeError:quiet=True
+			except Exception:pass
+		try:
+			if max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty)
+			else:_run_serial(tasks,decors,sem,timeout,quiet,use_pty)
 		finally:
 			if tasks and tasks[0]._at_exit:_end_call_at_exit(tasks)
 	if wait_for_return and(tasks and tasks[0]._unread or _reader_quit()):raise BrokenPipeError(errno.EPIPE,'the reader of stdout quit')
@@ -1050,7 +1054,7 @@ def _join_tracked(threads,timeout):
 	if threads is...:threads=list(__running_threads.copy())
 	for thread in threads:_join(thread,timeout)
 	_reap_done(__running_threads)
-_EXIT_STATUS_HELP='exit status:\n  0      every command succeeded, or --dry-run\n  N      one command: its own exit code ( killed by signal S: 128+S )\n  N      several commands: how many failed, capped at 101\n  2      usage error\n  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP )\n  141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )'
+_EXIT_STATUS_HELP='exit status:\n  0      every command succeeded, or --dry-run\n  N      one command: its own exit code ( killed by signal S: 128+S )\n  N      several commands: how many failed, capped at 101\n  2      usage error\n  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP / SIGQUIT )\n  141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )'
 def _exit_status(tasks):
 	if len(tasks)==1:
 		returncode=tasks[0].returncode
@@ -1058,8 +1062,9 @@ def _exit_status(tasks):
 		return 128-returncode if returncode<0 else returncode
 	return min(sum(1 for task in tasks if task.returncode not in(0,None)),101)
 def _install_cli_signal_handlers():
-	def handler(signum,frame):kill_all(signum);sys.exit(128+signum)
-	for name in('SIGTERM','SIGHUP'):
+	def handler(signum,frame):global _exiting;_exiting=True;kill_all(signum);_display.shut_at_exit(True);sys.exit(128+signum)
+	if hasattr(signal,'SIGCHLD'):signal.signal(signal.SIGCHLD,signal.SIG_DFL)
+	for name in('SIGTERM','SIGHUP','SIGQUIT'):
 		signum=getattr(signal,name,None)
 		if signum is not None and signal.getsignal(signum)!=signal.SIG_IGN:signal.signal(signum,handler)
 	for signum in _TTY_SIGNALS:signal.signal(signum,signal.SIG_IGN)
@@ -1097,8 +1102,8 @@ def _summary(tasks,show_all=False):
 	else:tally=f"{len(tasks)} commands: all succeeded"
 	return table+tally
 def _read_input(path):
-	if path=='-':return sys.stdin.read().splitlines()
-	with open(path)as f:return f.read().splitlines()
+	with open(0 if path=='-'else path,newline='',errors='surrogateescape',closefd=path!='-')as f:text,mark=f.read(),b'\xef\xbb\xbf'.decode(f.encoding,'surrogateescape')
+	lines=re.split('\r?\n'if'\n'in text else'\r',text[len(mark):]if text.startswith(mark)else text);return lines if lines[-1]else lines[:-1]
 def _fill_templates(templates,lines,shell=False):
 	if shell and not _IS_POSIX:raise ValueError('-a with --shell needs a POSIX shell')
 	commands=[]
@@ -1109,6 +1114,7 @@ def _fill_templates(templates,lines,shell=False):
 			elif any('{}'in arg for arg in argv):commands.append([arg.replace('{}',line)for arg in argv])
 			else:commands.append(argv+[line])
 	return commands
+_BEFORE_COMMENT_RX=re.compile('(?:\'[^\']*\'|"(?:\\\\.|[^"\\\\])*"|\\\\.#*|[^\'"\\\\#]|(?<![ \\t])#)*')
 def _cli_commands(args):
 	variables={}
 	def expand(command):return _expand_ranges_fast(command,variables)if args.parse else[command]
@@ -1119,13 +1125,19 @@ def _cli_commands(args):
 	else:commands=[expanded for command in args.commands for expanded in expand(command)]
 	for path in args.file or[]:
 		for line in _read_input(path):
-			if line.strip()and not line.lstrip().startswith('#'):commands.extend(expand(line))
+			if line.strip()and not line.lstrip().startswith('#'):
+				if not args.shell:end=_BEFORE_COMMENT_RX.match(line).end();line=line[:end]if line.startswith('#',end)else line
+				commands.extend(expand(line))
 	for command in commands:
 		if isinstance(command,str)and not command.strip():raise ValueError('empty command')
 	if args.shell:commands=[_shell_argv(command)if isinstance(command,str)else command for command in commands]
 	return commands
 def main():
 	if sys.stderr is None:sys.stderr=open(os.devnull,'w')
+	if _IS_POSIX:
+		for stream in(sys.stdout,sys.stderr):
+			try:os.set_blocking(stream.fileno(),True)
+			except(AttributeError,OSError,ValueError):pass
 	_display.cli=True;_display.watch=_watch_stdout()
 	try:status=_run_cli()
 	finally:
