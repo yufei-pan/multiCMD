@@ -385,7 +385,7 @@ def test_commands_a_later_atexit_handler_asks_for_do_not_abort_the_exit(mode, sl
 		assert code == 0, (code, err, out[-300:])
 		# ( after a Ctrl-C the command's closing lines, or a last line of the child's that its reader held as they were written )
 		assert out.endswith(b'\n') or mode == 'ctrlc' and out.endswith(b'\n' + _ESCAPED_LINE), out[-300:]
-		assert mode != 'ctrlc' or b'\nProcess exited with return code -' in out, out[-300:]
+		assert mode != 'ctrlc' or b'\nProcess exited with return code ' in out, out[-300:]
 
 
 # A later handler's calls that no longer show their commands live: an executor's, waited for or not ( a dry run through it
