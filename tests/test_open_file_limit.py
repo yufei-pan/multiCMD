@@ -28,8 +28,8 @@ def _glibc():
 		return False
 
 
-# Where glibc needs libgcc_s.so.1 loaded ahead ( Python before 3.14 ) and multiCMD could not load it ( a Python built without
-# _ctypes ), no start waits for descriptors: one that meets the limit fails at once, as in 1.80 ( see multiCMD's top ). The
+# Where glibc needs libgcc_s.so.1 loaded ahead ( Python before 3.14 ) and multiCMD could not load it ( a system
+# without it ), no start waits for descriptors: one that meets the limit fails at once, as in 1.80 ( see multiCMD's top ). The
 # tests of the wait skip there; test_without_the_load_no_start_waits_for_descriptors runs its own case
 needs_wait = pytest.mark.skipif(not multiCMD._STARTS_MAY_WAIT, reason='libgcc_s.so.1 cannot be loaded ahead here: no start waits')
 # the tests of the load itself: only on glibc, and not on Python 3.14, where multiCMD loads nothing ahead ( its threads did not
@@ -721,10 +721,15 @@ report(waited=len(waits))
 '''
 
 
+# blocked before the import, as in a Python built without it ( no libffi headers )
+_NO_CTYPES = "import sys\nsys.modules['_ctypes'] = None\n"
+
+
 @needs_wait
-@pytest.mark.parametrize('mode', ['quiet', 'loud', 'foreign'])
-def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(mode):
-	out, _ = run_child(_EXIT_WAITING, mode)
+@pytest.mark.parametrize('mode, before', [('quiet', ''), ('loud', ''), ('foreign', ''), ('foreign', _NO_CTYPES)],
+	ids=['quiet', 'loud', 'foreign', 'foreign, no _ctypes'])
+def test_a_start_still_waiting_when_the_interpreter_exits_does_not_abort_it(mode, before):
+	out, _ = run_child(_EXIT_WAITING, mode, before=before)
 	assert out['waited'] == 1
 
 
@@ -742,15 +747,28 @@ print(before, mapped(), multiCMD._STARTS_MAY_WAIT)
 
 @on_glibc
 @before_3_14
-def test_importing_multicmd_loads_libgcc_s_while_a_descriptor_is_free():
-	pytest.importorskip('_ctypes')
-	proc = subprocess.run([sys.executable, '-I', '-c', _MAPPED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE, universal_newlines=True,
-		timeout=60)
+@pytest.mark.parametrize('before', ['', _NO_CTYPES], ids=['_ctypes', 'no _ctypes'])
+def test_importing_multicmd_loads_libgcc_s_while_a_descriptor_is_free(before):
+	# ( 1.84 and before loaded it through _ctypes alone )
+	proc = subprocess.run([sys.executable, '-I', '-c', before + _MAPPED, str(PACKAGE_ROOT)], stdout=subprocess.PIPE,
+		universal_newlines=True, timeout=60)
 	# loaded, so starts may wait
 	assert proc.stdout.split() == ['False', 'True', 'True']
 
 
-# _ctypes blocked before the import, as in a Python built without it: libgcc_s.so.1 is not loaded ahead, so no start may wait for
+# as on a system with no libgcc_s.so.1
+_NO_LIBGCC = _NO_CTYPES + r'''
+import _imp
+_create_dynamic = _imp.create_dynamic
+def _create_no_libgcc(spec, *more):
+	if spec.name == 'libgcc_s':
+		raise ImportError('libgcc_s.so.1: cannot open shared object file')
+	return _create_dynamic(spec, *more)
+_imp.create_dynamic = _create_no_libgcc
+'''
+
+
+# libgcc_s.so.1 is not loaded ahead, so no start may wait for
 # descriptors. The program holds every descriptor and something that would give some back is under way ( a fake entry in
 # _executing, as in the exit tests ): a start that waited would wait on, and abort the process as it exits ( 1.81's build did,
 # in the thread cases ). Here a start fails at once, -1, as in 1.80
@@ -793,7 +811,7 @@ report(may_wait=multiCMD._STARTS_MAY_WAIT, codes=[task.returncode for task in ta
 def test_without_the_load_no_start_waits_for_descriptors(mode):
 	if sys.version_info < (3, 9):
 		pytest.skip('a thread ends by pthread_exit here: with every descriptor taken glibc aborts the process, as for 1.80')
-	out, _ = run_child(_NO_LOAD, mode, before="sys.modules['_ctypes'] = None\n")
+	out, _ = run_child(_NO_LOAD, mode, before=_NO_LIBGCC)
 	assert out['may_wait'] is False
 	assert out['codes'] == [-1] * (3 if mode == 'thread' else 1), out
 	assert all(os.strerror(errno.EMFILE) in line for line in out['lines'])
@@ -808,9 +826,9 @@ report(may_wait=multiCMD._STARTS_MAY_WAIT)
 
 
 @pytest.mark.skipif(_glibc() and sys.version_info < (3, 14), reason='glibc with a Python that needs libgcc_s.so.1 loaded ahead')
-def test_where_no_load_is_needed_a_missing_ctypes_changes_nothing():
+def test_where_no_load_is_needed_a_missing_library_changes_nothing():
 	# musl and macOS have no libgcc_s.so.1 to load for a thread's end, and Python 3.14 ends threads without pthread_exit
-	out, _ = run_child(_NO_LOAD_NEEDED, before="sys.modules['_ctypes'] = None\n")
+	out, _ = run_child(_NO_LOAD_NEEDED, before=_NO_LIBGCC)
 	assert out['may_wait'] is True
 
 

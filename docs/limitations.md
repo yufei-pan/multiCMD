@@ -366,19 +366,16 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   monotonic clock.
 - Approved: chief's decision, 2026-12-13 (C674), not the user's words: option (A), a known limitation.
 
-### On a Python without `_ctypes`, a start that meets the open-file limit fails at once, as in 1.80
+### Without `libgcc_s.so.1`, a start that meets the open-file limit fails at once, as in 1.80
 - Kind: known limitation
-- What the operator sees: from 1.81 a start that meets the open-file limit waits for descriptors, which on glibc with a
-  Python before 3.14 needs `libgcc_s.so.1` loaded at import, through `_ctypes`. Where `_ctypes` or that library is
-  missing (a Python built without the libffi headers lacks `_ctypes`; `python3 -c "import _ctypes"` with no output means
-  it has it), no start waits: past the limit the extra commands fail at once with -1 and `Too many open files`, as in
-  1.80 (measured on glibc 2.17, 2.31 and 2.41), and on Python 3.6 to 3.8 a thread that ends with every descriptor taken
-  can abort the process, also as in 1.80. musl, macOS and Python 3.14 and later need no load, and starts wait.
-- Why: the load needs `_ctypes` (or a C extension of our own, against the single-file rule), and waiting without the
-  load aborted the process at exit in 236 of 240 exits, where 1.80 aborted none.
-- Revisit when: a site reports such a Python, or a way to load the library without `_ctypes` turns up.
+- What the operator sees: on glibc with a Python before 3.14, on a system without `libgcc_s.so.1` (a stripped container
+  image), no start waits for descriptors: past the open-file limit the extra commands fail at once with -1 and
+  `Too many open files`, and on Python 3.6 to 3.8 a thread that ends with every descriptor taken can abort the process,
+  both as in 1.80 (from 1.85 the thread of a serial call too). musl, macOS and Python 3.14 and later need no such library.
+- Why: waiting without the library loaded aborted the process at exit in 236 of 240 exits, where 1.80 aborted none.
+- Revisit when: a site reports such a system.
 - Approved: chief's decision, 2026-12-13 (C695), not the user's words: option (A), a known limitation with the README
-  sentence 1.81 has.
+  sentence 1.81 has. Narrowed in 1.85: a Python without `_ctypes` loads the library too.
 
 ### Before Python 3.11, a start that fails at the open-file limit leaves descriptors open
 - Kind: known limitation

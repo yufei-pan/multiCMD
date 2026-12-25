@@ -33,7 +33,7 @@ from pprint import pformat
 # descriptor of the process taken, as while starts wait for descriptors. Python 3.6 to 3.8 call it at every thread's end, and
 # Python before 3.14 for a daemon thread that wakes once the interpreter finalizes ( 3.9 to 3.12 abort there ). Loaded here,
 # while a descriptor is free, it is there for every thread, the program's own too. Through _ctypes, not ctypes: about 0.5 ms
-# against 3 to 4. Where it is needed and cannot be loaded ( glibc, but no _ctypes or no such library ) no start waits for
+# against 3 to 4. Where it is needed and cannot be loaded ( glibc, but no such library ) no start waits for
 # descriptors: one that meets the open-file limit fails at once, as in 1.80 ( see _start ), so that no thread of ours waits
 # on when the program exits. Where it is not needed ( no glibc: musl, macOS ) starts wait for descriptors whether it loaded or not
 _STARTS_MAY_WAIT = True
@@ -42,11 +42,17 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 		import _ctypes
 		_ctypes.dlopen('libgcc_s.so.1')
 	except Exception:
+		# no _ctypes ( a Python built without the libffi headers ): the call that loads extension modules loads the library too,
+		# from the system's own library directory ( glibc fills in $LIB: lib64, lib/x86_64-linux-gnu ). It is no module, so the
+		# call raises, that it has no PyInit_ function, but Python unloads nothing it loaded so
 		try:
-			# ( glibc says so without ctypes, which may be what is missing )
-			_STARTS_MAY_WAIT = not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
-		except (AttributeError, OSError, ValueError):
-			pass
+			import _imp
+			_imp.create_dynamic(argparse.Namespace(name='libgcc_s', origin='/$LIB/libgcc_s.so.1'))
+		except Exception as e:
+			try:
+				_STARTS_MAY_WAIT = 'PyInit_' in str(e) or not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
+			except (AttributeError, OSError, ValueError):
+				pass
 
 #%% global vars
 version = '1.84'

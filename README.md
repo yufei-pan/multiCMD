@@ -181,9 +181,8 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > background child that keeps the output open holds it); a stop or Ctrl-C ends the wait, and so does the program's exit,
 > except that a call on a thread that is not a daemon holds the exit as any call that has not returned does (a Ctrl-C ends
 > it). Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails (`Too many open files`)
-> only when no other command is left to give descriptors back. With a Python before 3.14 on glibc where `_ctypes`
-> or `libgcc_s.so.1` is missing, multiCMD cannot load that library at import, and a start that meets the limit fails at
-> once, as in 1.80. On a Python before 3.11, a start that fails inside Python's own subprocess code leaves some of its
+> only when no other command is left to give descriptors back. With a Python before 3.14 on a glibc system
+> without `libgcc_s.so.1`, a start that meets the limit fails at once, as in 1.80. On a Python before 3.11, a start that fails inside Python's own subprocess code leaves some of its
 > descriptors open, so a program that keeps starting commands at the limit loses more each time
 > ([limitations](docs/limitations.md#before-python-311-a-start-that-fails-at-the-open-file-limit-leaves-descriptors-open)).
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
