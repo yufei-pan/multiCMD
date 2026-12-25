@@ -3693,12 +3693,20 @@ def _summary(tasks, show_all=False):
 
 def _read_input(path):
 	'''
-	The lines of an input file without their line endings ( '-' reads stdin ) ( internal )
+	The lines of an input file without their line endings ( '-' reads stdin ) ( internal ): a line ends at a newline and nowhere
+	else, so that a name with a carriage return or a form feed in it stays the name it is. Where every line ends with a carriage
+	return and a newline, the file is one from Windows, and neither is part of the line; nor is a byte-order mark at the start.
+	A file with no newline at all has its lines end at carriage returns ( an old Mac's ). Bytes that are no text reach the
+	command as they are
 	'''
-	if path == '-':
-		return sys.stdin.read().splitlines()
-	with open(path) as f:
-		return f.read().splitlines()
+	# ( not sys.stdin, which makes a newline of every carriage return )
+	with open(0 if path == '-' else path, newline='', errors='surrogateescape', closefd=path != '-') as f:
+		text = f.read()
+	lines = (text[1:] if text.startswith('\ufeff') else text).split('\n' if '\n' in text else '\r')
+	last = lines.pop()
+	if lines and all(line.endswith('\r') for line in lines):
+		lines = [line[:-1] for line in lines]
+	return lines + [last] if last else lines
 
 def _fill_templates(templates, lines, shell=False):
 	'''
