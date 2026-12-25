@@ -2239,6 +2239,18 @@ def _output_waits(streams):
 			pass
 	return any(events & (select.POLLIN | select.POLLHUP) for _, events in watch.poll(0))
 
+def _silent(task, timeout, streams):
+	'''
+	Whether a command has been silent for its inactivity timeout, asked once nothing was read for that long ( internal ): not
+	while its output, or the end of it, waits to be read ( the clock starts anew ), and where this look comes late itself, as
+	after a stop and a continue of the program, only a step later: a reader may hold what it has just read and not said so yet
+	'''
+	if time.monotonic() - task._last_output > timeout + _WATCH_STEP and not _output_waits(streams):
+		time.sleep(_WATCH_STEP)
+	if _output_waits(streams):
+		task._last_output = time.monotonic()
+	return time.monotonic() - task._last_output > timeout
+
 def _watch(task, proc, timeout, streams=()):
 	'''
 	Wait for a command to exit ( internal )
@@ -2255,7 +2267,7 @@ def _watch(task, proc, timeout, streams=()):
 		task: The Task ( its stop flag and _last_output are watched )
 		proc: The command's process
 		timeout: Inactivity timeout in seconds ( 0: none )
-		streams: Its output streams, asked before a timeout is one ( _output_waits )
+		streams: Its output streams, asked before a timeout is one ( _silent )
 	@returns:
 		None | str: None when it exited, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
@@ -2282,9 +2294,10 @@ def _watch_steps(task, proc, timeout, wake, streams=()):
 		if timeout > 0:
 			left = timeout - (now - task._last_output)
 			if left < 0:
-				if not _output_waits(streams):
+				# ( it may have exited in the meantime )
+				if _silent(task, timeout, streams) and proc.poll() is None:
 					return 'timeout'
-				task._last_output, left = now, timeout
+				continue
 		# after a wake the steps are a new command's while the backoff runs its course ( 0.98 s: until a 600th of the time
 		# since the wake passes the backoff's last step ); then they grow with the command's own age again
 		age = now - woke
@@ -2482,7 +2495,7 @@ def _drain(task, readers, timeout, streams):
 		task: The Task ( its stop flag and _last_output are watched )
 		readers: The reader threads
 		timeout: Inactivity timeout in seconds ( 0: none )
-		streams: The streams they read, asked before a timeout is one ( _output_waits )
+		streams: The streams they read, asked before a timeout is one ( _silent )
 	@returns:
 		None | str: None once all output ended, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
@@ -2493,10 +2506,8 @@ def _drain(task, readers, timeout, streams):
 			_join(reader, 0.05)
 		# tested after a step, not on entry: a command that exits just past the threshold, before _watch() looked
 		# again, has its output end a moment later, and is not a timeout
-		if timeout > 0 and time.monotonic() - task._last_output > timeout and _any_alive(readers):
-			if not _output_waits(streams):
-				return 'timeout'
-			task._last_output = time.monotonic()
+		if timeout > 0 and time.monotonic() - task._last_output > timeout and _silent(task, timeout, streams) and _any_alive(readers):
+			return 'timeout'
 	return None
 
 def _join_all(threads, limit):

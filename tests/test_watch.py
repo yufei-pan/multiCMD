@@ -179,6 +179,38 @@ def test_an_inactivity_timeout_is_found_when_it_is_due_not_a_step_later(monkeypa
 		assert 0 < clock.now - due <= 2 * LateClock.LATE, timeout
 
 
+class HeldUpLock(LateLock):
+	'''A LateLock whose try at 10 s on the clock ends 60 s late: the program was stopped, and continued'''
+	def acquire(self, blocking=True, timeout=-1):
+		if self.clock.now - self.clock.start >= 10 and not self.wakes:
+			self.wakes = [float('inf')]
+			self.clock.now += 60
+		return super().acquire(blocking, timeout)
+
+
+@pytest.mark.parametrize('case', ['read, not said', 'silent', 'exited'])
+def test_a_look_that_comes_late_looks_once_more_before_a_timeout(monkeypatch, late_clock, case):
+	# after a stop and a continue the wait can look before the reader that has taken the command's output from the pipe has said
+	# so: nothing waits there, and the last output is a minute old
+	task, slept = _started_task(late_clock), []
+	real_sleep = late_clock.sleep
+	proc = FakeProc(late_clock, late_clock.start + 80)
+	def sleep(seconds):
+		real_sleep(seconds)
+		if seconds == multiCMD._WATCH_STEP and late_clock.now - late_clock.start > 60:
+			slept.append(late_clock.now)
+			if len(slept) == 1 and case == 'read, not said':
+				task._last_output = late_clock.now
+			if case == 'exited':
+				proc.exits_at = late_clock.now
+	monkeypatch.setattr(late_clock, 'sleep', sleep)
+	outcome = multiCMD._watch_steps(task, proc, 30, HeldUpLock(late_clock))
+	assert outcome == ('timeout' if case == 'silent' else None)
+	if case == 'silent':
+		# one step later than the look, not another 30 s
+		assert late_clock.now - late_clock.start < 71
+
+
 @pytest.mark.parametrize('exits_after', [0.0005, 0.3], ids=['as-its-output-ends', 'after-its-output-ends'])
 def test_a_wake_starts_the_backoff_again(late_clock, exits_after):
 	# 70 s old, so a step is 0.1 s: its output ends ( the wake ) and it exits a moment later, or 0.3 s later. From the

@@ -214,7 +214,7 @@
 - Lesson: a program that owns its process may put its standard streams into the state it needs as it starts; a library may not.
 
 ## 2026-12-25 multiCMD: the inactivity timeout counts the command's silence, not ours
-- Changed: before an inactivity timeout is one, the command's streams are asked (`_output_waits`): where output, or its end, waits to be read, the clock starts anew.
+- Changed: before an inactivity timeout is one, the command's streams are asked (`_silent`): where output, or its end, waits to be read, the clock starts anew; and a look that comes late itself looks once more 0.1 s later, as a reader may hold what it has read and not said so yet.
 - Why we had to change: the timeout counted from the last read. With multiCMD's own stdout taking nothing (a pager left on its first page, a terminal held with Ctrl-S), the reader is held up in the display and reads nothing, so a command that printed all the time, or had already ended, was killed and recorded as 124. After a stop and a continue of the program the same happened when the thread that waits woke before the one that reads.
 - Original design was wrong because: it took "nothing read" for "nothing printed". They differ whenever the reader itself waits.
 - Lesson: a watchdog on what another process does asks for that process's state before it acts, not for the time since its own side last looked.
