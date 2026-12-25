@@ -2,7 +2,7 @@
 
 Open work lives here and nowhere else (RULES, "Long work: the progress file"). Edit rows in place, in the commit that changes the work.
 
-State at 2026-12-24: v1.84 is the latest release (2026-12-24); cas-toolbox 2026.52.1 pins 1.83. No next version is queued. The two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
+State at 2026-12-24: v1.84 is the latest release (2026-12-24); cas-toolbox 2026.52.1 pins 1.83. 1.85 is being built (below). The two wake-up rows relayed from a downstream tool were measured and closed with no change (chief's decision C818; docs/progress-closed.md), and an earlier 1.84 row closed as not an issue.
 
 ## Goal
 - 2026-11-05, for every cas tool: "we improve the cas scripts iteratively. feel free to add scope / tasks if when doing some work, you noticed some other thing that can be improved with cas scripts." (the user; no goal for multiCMD alone is written in the repo)
@@ -12,6 +12,10 @@ State at 2026-12-24: v1.84 is the latest release (2026-12-24); cas-toolbox 2026.
 
 ### Full gate passed, waiting for a cas-toolbox roll-up to pin it
 - **1.84's full gate.** State: passed 2026-12-24 at first runs, no RERUN or FAILED line: main's CI, the EL7 VM on 3.11, the Mac on 3.11 and 3.9.6 with a real upgrade there by three pips, `uv` and `pipx`, and hpcp, statblk and statbtrfs with 1.84 installed. A roll-up may pin 1.84; the row closes when one does. The record: docs/progress/multicmd-gates.md.
+
+### multiCMD 1.85 (after 1.84)
+- **A serial command runs beside the main thread,** the only one where Python raises a Ctrl-C, as a pool's commands do already: eight known limitations about a Ctrl-C at the wrong moment end or shrink, and the code that guards such moments can go. The price is one more thread start for each serial command: a measurement decides (the user's bar of 2026-12-09, "within the ball park to the previous timing"). State: being measured, then built (feat/185, 2026-12-24). From: chief's order of 2026-12-24 to read the limitations anew.
+- **Smaller ones from the same reading:** `mcmd` no longer loses output on a stdout that another program left non-blocking; descriptors that a failed start leaves open on Python before 3.11.4; a Python without `_ctypes`; commands that still start after a SIGTERM under `mcmd -m N` (read, to be run); entries joined and corrected. State: being built with it. From: the same.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
