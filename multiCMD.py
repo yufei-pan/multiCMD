@@ -3706,7 +3706,8 @@ def main():
 	( _end_by_closed_stdout ). Any other failed write only loses the output ( _Display ); at exit stdout's descriptor is then
 	pointed at os.devnull, so that what the failed write left in Python's buffer cannot fail again ( status 120 ), and so is
 	a stderr that cannot be written ( its messages are dropped: _write_error ). What only the process's owner may do stays
-	here: the pipe poll, the two redirects and the end by SIGPIPE; as it returns, it leaves no stdout watch behind.
+	here: stdout and stderr set to blocking, the pipe poll, the two redirects and the end by SIGPIPE; as it returns, it leaves no
+	stdout watch behind.
 	A stderr closed at start ( `2>&-` ) is replaced by os.devnull, so that nothing of ours, and no argparse usage error, goes to
 	stdout instead ( print( file=None ) and argparse write there ).
 	@returns:
@@ -3714,6 +3715,15 @@ def main():
 	'''
 	if sys.stderr is None:
 		sys.stderr = open(os.devnull, 'w')
+	if _IS_POSIX:
+		# O_NONBLOCK belongs to the pipe or terminal, not to the program that set it: one that ran here before may have left it
+		# ( an ssh or a node that was killed ), and a write that finds it full for a moment then fails and loses the output
+		for stream in (sys.stdout, sys.stderr):
+			try:
+				os.set_blocking(stream.fileno(), True)
+			except (AttributeError, OSError, ValueError):
+				# ( closed at start, or no descriptor )
+				pass
 	_display.cli = True
 	_display.watch = _watch_stdout()
 	try:

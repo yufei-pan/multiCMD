@@ -296,6 +296,30 @@ def test_a_stdout_that_works_changes_nothing(tmp_path, kind):
 
 
 @posix_only
+def test_a_stdout_that_another_program_left_non_blocking_loses_nothing():
+	# the flag is the pipe's own, set by a program that shared it before mcmd. Up to 1.84 the first write that found the pipe
+	# full failed with EAGAIN, and the output was dropped from there on
+	read, write = os.pipe()
+	os.set_blocking(write, False)
+	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), 'seq 1 200000'], stdin=subprocess.DEVNULL, stdout=write,
+		stderr=subprocess.PIPE)
+	os.close(write)
+	try:
+		with os.fdopen(read, 'rb') as out:
+			assert select.select([out], [], [], 20)[0]
+			# read only once it is full: seq prints 1.3 MB, a pipe holds 64 KB
+			time.sleep(0.5)
+			text = out.read()
+		_, err = proc.communicate(timeout=30)
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+			proc.communicate()
+	assert (proc.returncode, err) == (0, b'')
+	assert text.count(b'\n') > 200000 and b'\n200000\n' in text
+
+
+@posix_only
 def test_a_socket_its_peer_reset_ends_the_cli_by_sigpipe_and_stops_its_commands(tmp_path):
 	# a TCP client that goes away with a reset ( SO_LINGER 0 ): the next write gets ECONNRESET, a reader that quit. 1.62 raised it
 	# in the thread that wrote: a traceback on stderr

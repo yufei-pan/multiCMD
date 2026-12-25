@@ -154,29 +154,23 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone needs to detect lost output from a script.
 - Approved: 2026-11-12, the user chose "Known limitation (Recommended)".
 
-### A stdout that another program left non-blocking counts as a failed write at the first EAGAIN
+### In a program that imports multiCMD, a non-blocking stdout counts as a failed write at the first EAGAIN
 - Kind: known limitation
-- What the operator sees: when another program leaves stdout `O_NONBLOCK` (a shared terminal, a pipe), a momentarily full
-  pipe or terminal makes a write fail with EAGAIN (`[Errno 11] write could not complete without blocking`, as the stderr line
-  quotes it; ran on 3.6 and 3.14). 1.63 drops the output from then on, says so once on stderr, and runs every command; the
-  status is the commands' own. 1.62 printed tracebacks and did not start the queued commands. Since nothing is written to
-  that stdout from then on, a program that imports multiCMD also never learns that its reader quit later: a shown command
-  that never ends (`tail -f`) runs on after `prog | head` has quit, until it ends or the program is stopped. 1.62 raised
-  `BlockingIOError` from the call that met the EAGAIN (its command did not finish); a program that caught that and went on
-  had a later follower stopped, with `BrokenPipeError`, when the reader quit. `mcmd` is not affected when its stdout is a pipe
-  on Linux or macOS: it asks the pipe, and ended by SIGPIPE at once (Docker, Python 3.14 and 3.6). With stdout on a socket
-  (ksh93 on Linux, see that entry) it is: a command that never ends ran on after the reader quit, where 1.62 ended at the
-  first EAGAIN (120 on 3.6, SIGABRT on 3.14, tracebacks) without starting the queued commands (Docker, a `socketpair()`
-  stdout left `O_NONBLOCK`).
-- Why: a correct retry needs mcmd's own write loop on the descriptor (with a wait for POLLOUT). Retrying through Python's
-  stdout lost bytes once a single write passed its 8 KB buffer: 78,560 of 1,000,000 bytes with 20 KB writes, 336,448 with 100
-  KB, none with 100-byte writes (Docker, Python 3.14 and 3.6, measured in 1.63). The `O_NONBLOCK` is another
-  program's bug in the environment, and it breaks every other program that writes to that terminal.
+- What the operator sees: when another program left the stdout of a program that imports multiCMD `O_NONBLOCK` (a shared
+  terminal, a pipe), a momentarily full pipe or terminal makes a write fail with EAGAIN (`[Errno 11] write could not complete
+  without blocking`, as the stderr line quotes it). The output is dropped from then on, one line on stderr says so, every
+  command runs, and the status is the commands' own. Since nothing is written to that stdout from then on, the program also
+  never learns that its reader quit later: a shown command that never ends (`tail -f`) runs on after `prog | head` has quit,
+  until it ends or the program is stopped. `mcmd` sets its own stdout and stderr back to blocking as it starts, so it meets
+  this only when another program sets the flag while it runs.
+- Why: a library does not change its caller's stdout, and a correct retry needs a write loop of its own on the descriptor (with
+  a wait for POLLOUT): retrying through Python's stdout lost bytes once a single write passed its 8 KB buffer (78,560 of
+  1,000,000 bytes with 20 KB writes, measured in 1.63). The `O_NONBLOCK` is another program's bug in the environment, and it
+  breaks every other program that writes to that terminal.
 - Revisit when: someone hits it.
-- Approved: 2026-11-12, the user chose "Known limitation (Recommended)". Widened 2026-11-12 (a reader that quits after the
-  EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask for it, it was
-  found in 1.63. Widened 2026-11-13 to `mcmd` on a socket stdout: the user chose "Approve the
-  sentence (Recommended)".
+- Approved: 2026-11-12, the user chose "Known limitation (Recommended)", for `mcmd` too. Widened 2026-11-12 (a reader that
+  quits after the EAGAIN is not seen by the library): the user chose "Release, widen the KL (Recommended)"; the user did not ask
+  for it, it was found in 1.63. Narrowed since: `mcmd` sets its own to blocking.
 
 ### A program that read part of a line at a terminal itself keeps the rest of it
 - Kind: known limitation
