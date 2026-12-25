@@ -295,6 +295,70 @@ def test_a_stdout_that_works_changes_nothing(tmp_path, kind):
 		assert (tmp_path / 'out').read_text().count('Running command') == 2
 
 
+_STALLED = r'''
+import fcntl, os, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+read, write = os.pipe()
+# ( F_SETPIPE_SZ: 4 KB, so that little output fills it )
+fcntl.fcntl(write, 1031, 4096)
+sys.stdout = os.fdopen(write, 'w')
+taken = []
+def reader():
+	# a pager left on its first page, a terminal held with Ctrl-S: nothing is read for three times the timeout, then all of it
+	time.sleep(3)
+	while True:
+		data = os.read(read, 65536)
+		if not data:
+			return
+		taken.append(len(data))
+thread = threading.Thread(target=reader)
+thread.start()
+tasks = multiCMD.run_commands([sys.argv[2:]] * 2, timeout=1, max_threads=2, return_object=True)
+sys.stdout.close()
+thread.join()
+sys.stdout = sys.__stdout__
+print([task.returncode for task in tasks], [len(task.stdout) for task in tasks], sum(taken) > sum(len(task.stdout) for task in tasks) * 50)
+'''
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='sets the size of a pipe')
+@pytest.mark.parametrize('lines', [5000, 700], ids=['blocked in its own pipe', 'has exited'])
+def test_a_stdout_that_stalls_is_not_the_commands_silence(lines):
+	# up to 1.84 a command was killed as silent ( 124, `Timeout!` ) while multiCMD's own stdout took nothing for the length of the
+	# timeout: its reader was held up in the display. 255 KB of output fill the command's own pipe ( 64 KB ), and it is held up
+	# too; 36 KB fit there: it has exited, and what it printed is still to be shown
+	proc = subprocess.run([sys.executable, '-c', _STALLED, str(MULTICMD_PY.parent), 'sh', '-c', 'yes %s | head -n %d' % ('x' * 50, lines)],
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+	assert proc.stdout.strip() == '[0, 0] [%d, %d] True' % (lines, lines), (proc.stdout, proc.stderr)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='sets the size of a pipe')
+def test_a_command_that_is_silent_times_out_while_stdout_stalls():
+	# one that printed its last long before the timeout, beside one whose lines hold up the display
+	proc = subprocess.run([sys.executable, '-c', _STALLED.replace('[sys.argv[2:]] * 2', "[sys.argv[2:], ['sleep', '30']]"), str(MULTICMD_PY.parent),
+		'sh', '-c', 'yes %s | head -n 700' % ('x' * 50)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+	assert proc.stdout.strip() == '[0, 124] [700, 0] True', (proc.stdout, proc.stderr)
+
+
+@posix_only
+@pytest.mark.slow
+def test_a_stop_and_a_continue_of_mcmd_is_not_the_commands_silence():
+	# ( Ctrl-Z, then fg ) the commands are in groups of their own and print on, and mcmd finds their output when it goes on.
+	# 1.84 took its own pause for their silence in 1 of 10 runs, whichever thread woke first: ten at once, three times
+	command = "sh -c 'i=0; while [ $i -lt 40 ]; do echo $i; sleep 0.1; i=$((i+1)); done'"
+	for _ in range(3):
+		procs = [subprocess.Popen([sys.executable, str(MULTICMD_PY), '-q', '--no-pty', '-t', '2', command], stdout=subprocess.DEVNULL,
+			stderr=subprocess.DEVNULL) for _ in range(10)]
+		time.sleep(1)
+		for proc in procs:
+			proc.send_signal(signal.SIGSTOP)
+		time.sleep(2.5)
+		for proc in procs:
+			proc.send_signal(signal.SIGCONT)
+		assert [proc.wait(60) for proc in procs] == [0] * 10
+
+
 @posix_only
 def test_a_stdout_that_another_program_left_non_blocking_loses_nothing():
 	# the flag is the pipe's own, set by a program that shared it before mcmd. Up to 1.84 the first write that found the pipe

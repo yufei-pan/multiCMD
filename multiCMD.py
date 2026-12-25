@@ -2212,7 +2212,24 @@ def _watch_step(age, backoff, left=None):
 	step = min(max(backoff, age / _WATCH_SHARE), _WATCH_STEP)
 	return step if left is None else min(step, left)
 
-def _watch(task, proc, timeout):
+def _output_waits(streams):
+	'''
+	Whether output of a command, or its end, waits to be read ( internal ): its reader is late, held up by a stdout that takes
+	nothing for now, or this process was stopped for a while, and the command is not silent. False where it cannot be asked
+	( Windows )
+	'''
+	if not hasattr(select, 'poll'):
+		return False
+	watch = select.poll()
+	for stream, _ in streams:
+		try:
+			watch.register(stream.fileno(), select.POLLIN)
+		except ValueError:
+			# ( its reader has closed it )
+			pass
+	return any(events & (select.POLLIN | select.POLLHUP) for _, events in watch.poll(0))
+
+def _watch(task, proc, timeout, streams=()):
 	'''
 	Wait for a command to exit ( internal )
 	Between its looks ( at the process, its stop flags and the inactivity timeout ) it waits a step that grows with the
@@ -2228,6 +2245,7 @@ def _watch(task, proc, timeout):
 		task: The Task ( its stop flag and _last_output are watched )
 		proc: The command's process
 		timeout: Inactivity timeout in seconds ( 0: none )
+		streams: Its output streams, asked before a timeout is one ( _output_waits )
 	@returns:
 		None | str: None when it exited, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
@@ -2236,11 +2254,11 @@ def _watch(task, proc, timeout):
 	try:
 		# ( before the first look at the stop flags: a stop asked for from here on releases it )
 		_watching[task] = wake
-		return _watch_steps(task, proc, timeout, wake)
+		return _watch_steps(task, proc, timeout, wake, streams)
 	finally:
 		_watching.pop(task, None)
 
-def _watch_steps(task, proc, timeout, wake):
+def _watch_steps(task, proc, timeout, wake, streams=()):
 	'''
 	_watch's loop, waiting on wake ( internal )
 	'''
@@ -2254,7 +2272,9 @@ def _watch_steps(task, proc, timeout, wake):
 		if timeout > 0:
 			left = timeout - (now - task._last_output)
 			if left < 0:
-				return 'timeout'
+				if not _output_waits(streams):
+					return 'timeout'
+				task._last_output, left = now, timeout
 		# after a wake the steps are a new command's while the backoff runs its course ( 0.98 s: until a 600th of the time
 		# since the wake passes the backoff's last step ); then they grow with the command's own age again
 		age = now - woke
@@ -2445,13 +2465,14 @@ def _join(thread, timeout=None):
 		if step <= 0:
 			return False
 
-def _drain(task, readers, timeout):
+def _drain(task, readers, timeout, streams):
 	'''
 	Read a command's output to its end after its own process exited ( internal )
 	@params:
 		task: The Task ( its stop flag and _last_output are watched )
 		readers: The reader threads
 		timeout: Inactivity timeout in seconds ( 0: none )
+		streams: The streams they read, asked before a timeout is one ( _output_waits )
 	@returns:
 		None | str: None once all output ended, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
@@ -2463,7 +2484,9 @@ def _drain(task, readers, timeout):
 		# tested after a step, not on entry: a command that exits just past the threshold, before _watch() looked
 		# again, has its output end a moment later, and is not a timeout
 		if timeout > 0 and time.monotonic() - task._last_output > timeout and _any_alive(readers):
-			return 'timeout'
+			if not _output_waits(streams):
+				return 'timeout'
+			task._last_output = time.monotonic()
 	return None
 
 def _join_all(threads, limit):
@@ -2729,7 +2752,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		readers = [_BareThread(_read_stream, (stream, target, task, decor, quiet)) for stream, target in streams]
 		for reader in readers:
 			reader.start()
-		reason = _watch(task, proc, timeout)
+		reason = _watch(task, proc, timeout, streams)
 	except BaseException:
 		# ( it may never have started: the caller records why, 127, 126 or -1 )
 		_starting.pop(task, None)
@@ -2749,7 +2772,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		_draining[proc] = pgid
 		_unregister(proc)
 		task.returncode = proc.poll()
-		reason = _drain(task, readers, timeout)
+		reason = _drain(task, readers, timeout, streams)
 	if reason is not None:
 		# ( where the timeout's 'Timeout!' goes, see below )
 		marker_at = len(task.stderr)

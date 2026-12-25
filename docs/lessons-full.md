@@ -200,3 +200,40 @@
 - What it costs: a thread's start and two switches between threads for each command of a serial call, 0.05 to 0.09 ms of CPU. In wall time on a quiet host (Python 3.11 and 3.14): 1.12 to 1.13 times 1.84 for a `true` (0.58 ms against 0.51), 1.05 to 1.07 times for a `cp` of a small file and for hpcp copying 5,000 of them with 8 workers, the same for `mcmd true` and for pools. On a host with four to seven runnable threads for each core the two switches wait for a CPU: 1.3 to 1.6 times for a `true`, 1.11 times for hpcp copying 5,000 small files with 8 workers and 1.32 times with one.
 - One thread for each command, not one worker for the call: a program's SIGTERM handler may call `kill_all()` and then exit. A worker of the call's own would start the next command while the handler still stops the first; with a thread for each, the next one waits until the main thread is back from the handler. And a call on another thread than the main one, where no handler runs, has its commands on threads of their own too, for one way in every case.
 - Lesson: when an interrupt can land between any two instructions of one thread only, keep the work off that thread and let it do nothing but wait: one place to handle the interrupt, and no step to guard. Look for the state that several limitations share before writing the next guard or the next entry.
+
+## 2026-12-25 multiCMD: a handler that ends the process says so before it stops the commands
+- Changed: `mcmd`'s SIGTERM / SIGHUP handler first sets the mark that the exit hook sets (`_exiting`), then stops the running commands, ends the line one of them left open, and exits. A queued command fails from then on, as at the exit, and nothing of it is shown; a pool's command that the signal stopped no longer shows its closing lines.
+- Why we had to change: the handler stopped what ran (`kill_all()`, 10 ms to 2 s) and only then raised. A pool's workers ran on meanwhile, and each took the next queued command as its own died: under `mcmd -m 2` with a command that ignores SIGTERM, every short queued command ran to its end after the signal.
+- Original design was wrong because: it took "stop what runs" for "stop the run". The queue belongs to the run, and only the raise, after the stop, reached it.
+- Lesson: a stop has two parts, no new starts and an end of what runs, and the first comes first. Where a stop takes time, whatever starts work asks a mark that is set before it.
+
+## 2026-12-25 multiCMD: mcmd sets its own stdout and stderr to blocking
+- Changed: `mcmd` sets both back to blocking as it starts, and does not restore what it found. The library leaves its caller's alone; the known limitation (2026-11-12, the user chose "Known limitation (Recommended)", widened twice) now covers a program that imports multiCMD only.
+- Why we had to change: `O_NONBLOCK` belongs to the open file that every process sharing the pipe or terminal has. One left by a program that ran there before made `mcmd` drop its output at the first write that found the pipe full for a moment.
+- Original design was wrong because: it looked for a way to write to a non-blocking stdout (a write loop of its own) and not at the flag itself, which the owner of the process may clear in one call.
+- Lesson: a program that owns its process may put its standard streams into the state it needs as it starts; a library may not.
+
+## 2026-12-25 multiCMD: the inactivity timeout counts the command's silence, not ours
+- Changed: before an inactivity timeout is one, the command's streams are asked (`_output_waits`): where output, or its end, waits to be read, the clock starts anew.
+- Why we had to change: the timeout counted from the last read. With multiCMD's own stdout taking nothing (a pager left on its first page, a terminal held with Ctrl-S), the reader is held up in the display and reads nothing, so a command that printed all the time, or had already ended, was killed and recorded as 124. After a stop and a continue of the program the same happened when the thread that waits woke before the one that reads.
+- Original design was wrong because: it took "nothing read" for "nothing printed". They differ whenever the reader itself waits.
+- Lesson: a watchdog on what another process does asks for that process's state before it acts, not for the time since its own side last looked.
+
+## 2026-12-25 multiCMD: `timeout` is read at the call; `ping()` says True only for an answer
+- Changed: `run_commands()`, `run_command()` and `AsyncExecutor` read `timeout` before anything runs: None is no timeout, as for `subprocess`, a number in a string counts, and anything else is a ValueError or TypeError. `ping()` returns whether the return code is 0, so a host is False where none is known (a dry run, a call that does not wait).
+- Why we had to change: a wrong `timeout` was met at the first look at the running command. A serial call killed the command and raised; in a pool each worker died of it and the call returned as if it had run. `ping()` negated the return code, and `not None` is True.
+- Original design was wrong because: `max_threads` has been read at the call since 2026-11-29, and `timeout` beside it was not; and a missing return code was taken for 0.
+- Lesson: read every argument of a call before its first effect, and compare a result with the value that means success, so that "not known" is never a success.
+
+## 2026-12-25 multiCMD: with -p, what names nothing stays as it is written
+- Changed: with `-p` / `parse=True`, a part of a bracket that names nothing (read as a range, its end comes before its start: `[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`; or an expression that gives an empty list) stays the text it is. Before, it was dropped, and the command was made without it.
+- Why we had to change: `ssh [db-1,db-2,web-1] uptime` reached web-1 alone ("db" reads as a hexadecimal number), `[1e-5,3e-4]` lost a value, and `rm -rf /scratch/run[10-5]` ran `rm -rf /scratch/run`: a command on something else than was typed, without a word.
+- Original design was wrong because: it took every part with a `-` between two numbers, letters or hexadecimal digits for a range, and one that counts nothing for one that means nothing.
+- Not taken: counting down, as a shell's `{5..1}` does: `[2024-11]` would become 2,014 names, and a script's `[1-$N]` with N of 0 two.
+- Lesson: a pattern that yields nothing was no pattern: keep the text as it is written, as a shell keeps a glob that matches nothing. Never run what is left of a line when a part of it could not be read.
+
+## 2026-12-25 multiCMD: the lines of a file end at its newlines, and a comment is one wherever a shell sees it
+- Changed: an `-a` or `-f` file is split at newlines alone. CR LF is a line's end only where every line has it, and a byte-order mark at the start is not part of the first line. In an `-f` file (without `--shell`) a `#` that begins a word outside quotes ends the command.
+- Why we had to change: `str.splitlines()` also ends a line at a form feed, a lone carriage return and seven other characters, and text mode turns carriage returns into newlines, so one line became two arguments or lost its last character. And the help said that `#` comments are skipped, but only lines that start with one were: `rm -rf a # old` removed `old` too.
+- Original design was wrong because: it took `splitlines()` for "the lines of a file", where it is made for text for a person, and it split a command's words as a shell does but not where the shell's words end.
+- Lesson: split a file of names at the byte that its writer ends lines with, never with `splitlines()`. Whoever says "as a shell reads it" reads the comments so too.

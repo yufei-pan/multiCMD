@@ -440,7 +440,8 @@ between plain `sudo` and `sudo -n` (as for `mcmd --sudo` above).
 `timeout` is an **inactivity timeout**, not a maximum total runtime. A command is
 killed once it has produced **no output at all** on stdout or stderr for `timeout`
 seconds. Any byte counts, including a progress line redrawn with `\r` and a partial
-line without a newline.
+line without a newline. A command whose output waits to be read is not silent: a pager left on
+its first page, a terminal held with Ctrl-S or a stopped `mcmd` does not time it out.
 
 On timeout, the command **and everything it started** are killed, the task's return
 code is set to `124`, and `Timeout!` is appended to its stderr. `timeout=0` (the
@@ -602,10 +603,13 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   running commands were stopped, and short ones ran to their end.
 - Fix: `mcmd` sets its stdout and stderr back to blocking as it starts, so a pipe or terminal that another program left
   non-blocking no longer loses its output.
-- Fix: a shown command is no longer killed as silent (`Timeout!`) while your own stdout takes nothing for the length of the
-  timeout.
-- Fix: with `-p` / `parse=True`, a range that counts down (`rm -rf job[5-1]`) no longer runs the command without the bracket
-  (`rm -rf job`). It names nothing: that command is left out, a line on stderr says so, and `mcmd` counts it as one that failed.
+- Fix: a command is no longer killed as silent (`Timeout!`) while its output waits to be read: while your own stdout takes
+  nothing for the length of the timeout (a pager, Ctrl-S), or after a stop and a continue of the program.
+- Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`: read as a
+  range, its end comes before its start) stays the text it is. Up to 1.84 it was dropped, and the command ran without it
+  (`rm -rf run[10-5]` as `rm -rf run`).
+- Fix: with `--shell -a`, the line is one argument wherever `{}` stands in the template: inside `"$( ... )"` and backticks too,
+  where 1.84 split it at its blanks, and in `$(( {} + 1 ))`.
 - Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
   name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
   first line.
