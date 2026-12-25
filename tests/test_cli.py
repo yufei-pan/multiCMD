@@ -149,6 +149,31 @@ def test_sigterm_stops_the_commands():
 	assert pid_gone(child)
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
+@pytest.mark.parametrize('options, running', [([], 1), (['-m', '2'], 2)], ids=['serial', 'pool'])
+@pytest.mark.parametrize('signame', ['SIGTERM', 'SIGHUP'])
+def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, signame):
+	# as `timeout`, a scheduler or a service manager stops mcmd. The first command ignores the signal, so that its stop takes the
+	# second until SIGKILL; under -m 2 the worker of the other one, which dies at once, went on to the queue meanwhile and ran
+	# all of it ( 1.84 )
+	slow = f"sh -c 'trap \"\" INT TERM HUP; echo hello; echo $$ > {tmp_path}/pid1; while :; do sleep 0.05; done'"
+	quick = f"sh -c 'echo hello; echo $$ > {tmp_path}/pid2; exec sleep 30'"
+	queued = [f'touch {tmp_path}/ran{i}' for i in range(3)]
+	proc = _start_cli(*options, *[slow, quick][:running], *queued)
+	pids = [tmp_path / f'pid{i + 1}' for i in range(running)]
+	deadline = time.monotonic() + 20
+	while not all(path.exists() and path.read_text().strip() for path in pids):
+		assert time.monotonic() < deadline, 'the commands did not start'
+		time.sleep(0.01)
+	proc.send_signal(getattr(signal, signame))
+	out, err = proc.communicate(timeout=30)
+	assert proc.returncode == 128 + getattr(signal, signame)
+	assert sorted(path.name for path in tmp_path.glob('ran*')) == []
+	assert all(pid_gone(int(path.read_text())) for path in pids)
+	# nothing of the queue is told either, and the last line ( hello ) is ended
+	assert err == '' and 'touch' not in out and out.endswith('\n')
+
+
 @pytest.mark.skipif(shutil.which('nohup') is None, reason='needs nohup')
 def test_nohup_keeps_the_commands_running_after_a_hangup():
 	# nohup leaves SIGHUP ignored; mcmd must not replace that with its kill-everything handler

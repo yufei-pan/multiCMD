@@ -3535,7 +3535,12 @@ def _install_cli_signal_handlers():
 	and a raise Python drops ( in a __del__ ) loses the stop ( the waits ask a flag instead: see _reader_quit ).
 	'''
 	def handler(signum, frame):
+		# from here on no queued command starts ( _cut_by_exit ): a pool's workers go on to the next one as kill_all() ends theirs
+		global _exiting
+		_exiting = True
 		kill_all(signum)
+		# ( as the exit hook does for what it cuts: the last line ends )
+		_display.shut_at_exit(True)
 		sys.exit(128 + signum)
 	for name in ('SIGTERM', 'SIGHUP'):
 		signum = getattr(signal, name, None)
