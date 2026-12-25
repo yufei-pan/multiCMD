@@ -2992,24 +2992,29 @@ def _shell_argv(command):
 		raise ValueError(f'shell mode on this system needs a command string, not an argument list ( a POSIX shell is required ): {command!r}')
 	return [os.environ.get('COMSPEC', 'cmd.exe'), '/c', command]
 
-# a case statement, from its head to an esac
-_CASE_RX = re.compile(r'(?<![\w$-])case\s.+?\sin\s.*?\besac\b', re.S)
+# a case statement, from its head to an esac ( `echo in case of x; case ...`: from the second )
+_CASE_RX = re.compile(r'(?<![\w$-])case\s(?:(?![\s;]case\s).)+?\sin\s.*?\besac\b', re.S)
+# a line that can stand inside $(( )), where the shell takes any other text for a sum of its own; and what the command of a line that
+# cannot does before its template begins: an error inside the template would end the innermost $( ) alone, and the rest would run on
+_WHOLE_NUMBER = re.compile(r'[ \t]*[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)[ \t]*')
+_NO_NUMBER = 'echo "not a whole number, as {} inside \\$(( )) has to be: $1" >&2; exit 2; '
 
 def _shell_template(template):
 	'''
 	Turn a shell command template into a script that takes its input line as "$1" ( internal )
 	Each {} is replaced to suit where it sits, so the line is one argument and never part of the script's own code:
-	unquoted -> "$1", inside double quotes -> $1, inside single quotes -> '"$1"', inside $(( )) the number it is. A $( ), a ( ),
-	backticks and a case have quotes of their own, whatever they stand in. ( What reads the argument as code still does: see README )
+	unquoted -> "$1", inside double quotes and inside $(( )) -> $1, inside single quotes -> '"$1"'. A $( ) and backticks have quotes
+	of their own whatever they stand in, a ( ) and a case outside quotes too. ( What reads the argument as code still does: see README )
 	A template without {} gets "$1" as its last argument.
 	@params:
 		template: The command template ( str )
 	@returns:
-		str: The script for /bin/sh -c, to run with the line as its first positional parameter
+		tuple[str, bool]: The script for /bin/sh -c, to run with the line as its first positional parameter; and whether a {} stands
+			inside $(( )): then only for a line that is a whole number ( _fill_templates ). Every $(( opens a sum here, as in dash
 	'''
 	if '{}' not in template:
-		return template + ' "$1"'
-	out = []
+		return template + ' "$1"', False
+	out, in_sum = [], False
 	# the quotes {} sits in: None, "'", '"', or '((' inside $(( )), where the shell splits nothing and dash takes no quotes
 	quote = None
 	# what ends the innermost substitution or parenthesis, and the ( quote, end ) around each open one
@@ -3017,8 +3022,8 @@ def _shell_template(template):
 	i = 0
 	while i < len(template):
 		if template.startswith('{}', i):
-			# ( in a sum the line is a number, and what stands behind a [ is no part of one )
-			out.append({None: '"$1"', "'": '\'"$1"\'', '((': '${1%%[[]*}'}.get(quote, '$1'))
+			out.append({None: '"$1"', "'": '\'"$1"\''}.get(quote, '$1'))
+			in_sum = in_sum or quote == '(('
 			i += 2
 			continue
 		char = template[i]
@@ -3053,7 +3058,7 @@ def _shell_template(template):
 			quote = None
 		out.append(char)
 		i += 1
-	return ''.join(out)
+	return ''.join(out), in_sum
 
 def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, extra_env=None, pass_fds=(), dry_run=False):
 	'''
@@ -3563,11 +3568,16 @@ def run_commands(commands, timeout=0,max_threads=1,quiet=False,dry_run=False,wit
 			# reader of ours writes: a flush would wait behind it, deaf to a Ctrl-C )
 			try:
 				sys.stdout.flush()
-			except RuntimeError:
-				# ( 'reentrant call inside <_io.BufferedWriter ...>' )
-				quiet = True
-			except Exception:
-				pass
+			except Exception as e:
+				# the code of each signal's handler: a function or method, a functools.partial, an object with a __call__
+				handlers = [getattr(part, '__code__', None) for handler in map(signal.getsignal, range(1, signal.NSIG)) if callable(handler)
+					for part in (handler, getattr(handler, 'func', None), type(handler).__call__)]
+				if 'reentrant call' in str(e):
+					# ( RuntimeError: 'reentrant call inside <_io.BufferedWriter ...>' )
+					quiet = True
+				elif any(frame.f_code in handlers for frame, _ in traceback.walk_tb(e.__traceback__)):
+					# a signal's handler raised it into the wait for stdout. What stdout raises itself the display meets and tells
+					raise
 		# one call under the try ( from Python 3.12 a loop's way back directly under a try can lie outside it )
 		try:
 			if max_threads > 1:
@@ -3795,7 +3805,8 @@ def _fill_templates(templates, lines, shell=False):
 	One command per template and input line, with {} replaced by the line ( internal )
 	The line is substituted after the template is split into arguments, so it always stays one
 	argument; a template without {} gets the line as its last argument. In shell mode the line is
-	never put into the shell code: it is passed as "$1" to /bin/sh -c ( see _shell_template ).
+	never put into the shell code: it is passed as "$1" to /bin/sh -c ( see _shell_template ). Where a template
+	has a {} inside $(( )), the command of a line that is no whole number only says so and exits 2.
 	@params:
 		templates: The command templates ( list[str] )
 		lines: The input lines ( list[str] )
@@ -3809,11 +3820,11 @@ def _fill_templates(templates, lines, shell=False):
 		raise ValueError('-a with --shell needs a POSIX shell')
 	commands = []
 	for template in templates:
-		script = _shell_template(template) if shell else None
+		script, in_sum = _shell_template(template) if shell else (None, False)
 		argv = None if shell else _split_command(template)
 		for line in lines:
 			if shell:
-				commands.append(['/bin/sh', '-c', script, 'mcmd', line])
+				commands.append(['/bin/sh', '-c', _NO_NUMBER + script if in_sum and not _WHOLE_NUMBER.fullmatch(line) else script, 'mcmd', line])
 			elif any('{}' in arg for arg in argv):
 				commands.append([arg.replace('{}', line) for arg in argv])
 			else:

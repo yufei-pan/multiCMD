@@ -878,18 +878,25 @@ def _shell_argv(command):
 		return['/bin/sh','-c',command]
 	if not isinstance(command,str):raise ValueError(f"shell mode on this system needs a command string, not an argument list ( a POSIX shell is required ): {command!r}")
 	return[os.environ.get('COMSPEC','cmd.exe'),'/c',command]
-_CASE_RX=re.compile('(?<![\\w$-])case\\s.+?\\sin\\s.*?\\besac\\b',re.S)
+_CASE_RX=re.compile('(?<![\\w$-])case\\s(?:(?![\\s;]case\\s).)+?\\sin\\s.*?\\besac\\b',re.S)
+_NUMBER_SET,_NUMBER='_mcmd_line=${1##*[!0-9 +-]*}; ','${_mcmd_line:?not a whole decimal number}'
+def _opens_sum(template,i):
+	depth=0
+	for paren in re.finditer('[()]',template[i:]):
+		depth+=1 if paren.group()=='('else-1
+		if depth==1 and paren.group()==')':return template[i+paren.end():][:1]not in tuple(' \t\n;|&<>')
+	return True
 def _shell_template(template):
 	if'{}'not in template:return template+' "$1"'
 	out=[];quote=None;end,outer=None,[];i=0
 	while i<len(template):
-		if template.startswith('{}',i):out.append({None:'"$1"',"'":'\'"$1"\'','((':'${1%%[[]*}'}.get(quote,'$1'));i+=2;continue
+		if template.startswith('{}',i):out.append({None:'"$1"',"'":'\'"$1"\'','((':_NUMBER}.get(quote,'$1'));i+=2;continue
 		char=template[i]
 		if quote!="'":
 			if char=='\\'and i+1<len(template):
 				if template[i+1]=='"'and any(inside[1]=='`'and around[0]=='"'for(around,inside)in zip(outer,outer[1:]+[(quote,end)])):quote=None if quote=='"'else'"'
 				out.append(template[i:i+2]);i+=2;continue
-			if template.startswith('$((',i):outer+=[(quote,end),('((',')')];quote,end='((',')';out.append('$((');i+=3;continue
+			if template.startswith('$((',i)and _opens_sum(template,i):outer+=[(quote,end),('((',')')];quote,end='((',')';out.append('$((');i+=3;continue
 			if quote is None and _CASE_RX.match(template,i):outer.append((quote,end));end='esac'
 			elif char==end and quote in(None,'((')or quote is None and end=='esac'and template.startswith(end,i):quote,end=outer.pop()
 			elif char=='`'or char=='('and(quote!='"'or out and out[-1]=='$'):outer.append((quote,end));quote,end='(('if quote=='(('and char=='('and out[-1]!='$'else None,'`'if char=='`'else')'
@@ -897,7 +904,7 @@ def _shell_template(template):
 			elif char==quote:quote=None
 		elif char==quote:quote=None
 		out.append(char);i+=1
-	return''.join(out)
+	return(_NUMBER_SET if _NUMBER in out else'')+''.join(out)
 def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_env=None,pass_fds=(),dry_run=False):
 	global USE_SUDO;global SUDO_PATH
 	if use_sudo is...:use_sudo=USE_SUDO
@@ -1029,8 +1036,10 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 	else:
 		if not quiet and not _display.lock.locked():
 			try:sys.stdout.flush()
-			except RuntimeError:quiet=True
-			except Exception:pass
+			except Exception as e:
+				below=e.__traceback__.tb_next
+				if'reentrant call'in str(e):quiet=True
+				elif below is not None and below.tb_frame.f_code.co_name not in('flush','write'):raise
 		try:
 			if max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty)
 			else:_run_serial(tasks,decors,sem,timeout,quiet,use_pty)

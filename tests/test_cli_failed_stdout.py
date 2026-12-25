@@ -335,12 +335,13 @@ def test_a_stdout_that_stalls_is_not_the_commands_silence(lines):
 
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='sets the size of a pipe')
 def test_a_command_that_is_silent_times_out_while_stdout_stalls():
-	# one that prints nothing, beside one whose lines hold up the display: within its 1 s and the kill, not after the 3 s stall
-	script = _STALLED.replace('[sys.argv[2:]] * 2', "[sys.argv[2:], ['sleep', '30']]")
-	script = script.replace('print([', 'print(tasks[1].end_time - tasks[1].start_time < 2.5, [')
+	# one that prints nothing, beside one whose lines hold up the display: within its 1 s and the kill, not after the 3 s stall ( the
+	# first of the two, so that it has begun by then )
+	script = _STALLED.replace('[sys.argv[2:]] * 2', "[['sleep', '30'], sys.argv[2:]]")
+	script = script.replace('print([', 'print(tasks[0].end_time - tasks[0].start_time < 2.5, [')
 	proc = subprocess.run([sys.executable, '-c', script, str(MULTICMD_PY.parent),
 		'sh', '-c', 'yes %s | head -n 700' % ('x' * 50)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
-	assert proc.stdout.strip() == 'True [0, 124] [700, 0] True', (proc.stdout, proc.stderr)
+	assert proc.stdout.strip() == 'True [124, 0] [0, 700] True', (proc.stdout, proc.stderr)
 
 
 @posix_only
@@ -539,13 +540,24 @@ def test_a_lost_stdout_points_at_devnull_and_says_so_once(tmp_path, monkeypatch,
 	assert err.count(LOST) == 1 and len(lost_lines(err)) == 1
 
 
+class WrappedFailingStdout(FailingStdout):
+	'''The same with a flush() that goes by another name, as that of tempfile.NamedTemporaryFile's files does'''
+	flush = lambda self: FailingStdout.flush(self)
+
+
+@pytest.mark.parametrize('stdout, error', [
+	pytest.param(FailingStdout, OSError(errno.EIO, 'Input/output error'), id='EIO'),
+	# ( what paramiko's channel says once it is closed )
+	pytest.param(FailingStdout, OSError('Socket is closed'), id='no errno'),
+	pytest.param(WrappedFailingStdout, OSError(errno.ENOSPC, 'No space left on device'), id='wrapped flush'),
+])
 @pytest.mark.parametrize('kwargs', [{}, {'max_threads': 2}], ids=['serial', 'pool'])
-def test_the_library_runs_every_command_when_stdout_fails(tmp_path, monkeypatch, capfd, kwargs):
+def test_the_library_runs_every_command_when_stdout_fails(tmp_path, monkeypatch, capfd, kwargs, stdout, error):
 	# a program that imports multiCMD, not quiet, on a stdout that fails ( hpcp's mkfs runs so ): 1.62 counted each command whose
 	# header could not be written as failed ( -1 ) without running it, and a reader's failed line left a traceback
 	fd = os.open(str(tmp_path / 'out'), os.O_WRONLY | os.O_CREAT)
 	try:
-		monkeypatch.setattr(sys, 'stdout', FailingStdout(fd, OSError(errno.EIO, 'Input/output error')))
+		monkeypatch.setattr(sys, 'stdout', stdout(fd, error))
 		tasks = multiCMD.run_commands([[sys.executable, '-c', 'print(%d)' % i] for i in range(4)], return_object=True, **kwargs)
 	finally:
 		monkeypatch.undo()

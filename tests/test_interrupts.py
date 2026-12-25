@@ -350,6 +350,53 @@ def test_a_handler_that_runs_a_shown_command_amid_a_stalled_write_to_stdout_does
 		os.close(read)
 
 
+_ALARM_BEFORE_THE_HEADER = r'''
+import functools, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+def handler(signum, frame):
+	raise TimeoutError("the program's own")
+signal.signal(signal.SIGALRM, handler if sys.argv[3] == 'real' else functools.partial(handler))
+os.set_blocking(1, False)
+try:
+	while True:
+		os.write(1, b'x' * 512)
+except BlockingIOError:
+	os.set_blocking(1, True)
+class Tee:
+	def __init__(self, stdout): self.stdout = stdout
+	def write(self, text): return self.stdout.write(text)
+	def flush(self): self.stdout.flush()
+if sys.argv[3] == 'tee':
+	sys.stdout = Tee(sys.stdout)
+sys.stdout.write('a line of its own\n')
+signal.setitimer(signal.ITIMER_REAL, 0.5)
+try:
+	multiCMD.run_command(['touch', sys.argv[2]])
+except TimeoutError:
+	os._exit(3)
+os._exit(4)
+'''
+
+
+@pytest.mark.skipif(not hasattr(signal, 'setitimer'), reason='POSIX signals')
+@pytest.mark.parametrize('stdout', ['real', 'tee'])
+def test_what_a_handler_raises_while_a_call_waits_for_a_stalled_stdout_is_raised(tmp_path, stdout):
+	# the call first writes out what the program left in stdout's buffer, to a pipe that nobody reads ( tee: through a stand-in of the
+	# program's own, and its handler is a partial ). Up to 1.84 a TimeoutError there counted as stdout's own failure: the output was
+	# dropped, the command ran, and the program's timeout was lost
+	read, write = os.pipe()
+	proc = subprocess.Popen([sys.executable, '-c', _ALARM_BEFORE_THE_HEADER, str(PACKAGE_ROOT), str(tmp_path / 'ran'), stdout], stdout=write,
+		stderr=subprocess.PIPE)
+	os.close(write)
+	try:
+		assert proc.wait(20) == 3 and not (tmp_path / 'ran').exists()
+	finally:
+		proc.kill()
+		proc.communicate()
+		os.close(read)
+
+
 # ---- a thread that cannot start: the pool tries the next worker once
 
 def _failing_worker_starts(monkeypatch, failing):

@@ -63,34 +63,68 @@ _TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'e
 	'echo `printf "<%s>" {}` >/dev/null; printf "<%s>" {}', 'echo "\\$( <{}>"', 'echo \\( "<{}>" \\)',
 	'for i in $(echo 1); do printf "<%s>" "$(printf %s {})"; done', 'case x in x) printf "<%s>" {};; esac',
 	'echo "$(case x in (x) printf "<%s>" {};; esac)"', '{ printf "<%s>" {}; } | cat', 'echo "$(printf "<%s>" {}; echo "$((2*3))")" {}',
-	'f() { printf "<%s>" "$1"; }; f {}', 'echo "$(case x in x) printf "<%s>" {};; esac) <{}>"', 'echo "`(printf \\"<%s>\\" \\"{}\\")`"',
-	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}']
-# and inside $(( )), where the line is a number and dash and busybox take no quotes
-_SUMS = ['echo "n=$(( {} + 1 ))"', 'echo n=$(( {} + 1 ))', 'echo "n=$(( ({} + 1) * 1 ))"', 'echo "n=$(( $(echo {}) + 1 ))"']
+	'f() { printf "<%s>" "$1"; }; f {}', 'echo "`(printf \\"<%s>\\" \\"{}\\")`"', 'x=$( (printf "<%s>" {}; :) | cat); echo "$x" $((1+2))',
+	'printf "<%s>" "$(printf %s {})" $(( $(printf %s {} | wc -c) * (2+3) ))']
+# the same where a pattern's ) has no ( before it: macOS's sh and bash ( 3.2 ) end the "$( ... )" there themselves
+_BARE_PATTERNS = ['echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
+	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}',
+	'echo "$(echo in case of x; case x in x) echo y;; esac)" "<{}>"', 'echo "$(case "$(case {} in *) echo y;; esac)" in y) echo y;; esac)" "<{}>"']
 
 
-@pytest.mark.parametrize('shell', [['dash'], ['bash', '--posix'], ['busybox', 'sh'], ['sh']], ids=lambda shell: shell[0])
+def _ran(shell, template, line, cwd):
+	# as mcmd --shell -a runs it, under this shell
+	(_sh, *rest), = multiCMD._fill_templates([template], [line], shell=True)
+	return subprocess.run(shell + rest, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(cwd), universal_newlines=True, timeout=30)
+
+
+each_shell = pytest.mark.parametrize('shell', [pytest.param(shell, id=shell[0], marks=pytest.mark.skipif(shutil.which(shell[0]) is None, reason='no ' + shell[0]))
+	for shell in (['dash'], ['bash', '--posix'], ['busybox', 'sh'], ['sh'])])
+
+
+@each_shell
 def test_a_line_stays_one_argument_wherever_its_placeholder_stands(tmp_path, shell):
-	# up to 1.84 a {} inside "$( )" or backticks was split into words, and `$(( {} + 1 ))` failed outside quotes in dash
-	if shutil.which(shell[0]) is None:
-		pytest.skip('no ' + shell[0])
+	# up to 1.84 a {} inside "$( )" or backticks was split into words
 	for name in ('a', 'b'):
 		(tmp_path / name).touch()
-	def out(template, line):
-		return subprocess.run(shell + ['-c', multiCMD._shell_template(template), 'mcmd', line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-			cwd=str(tmp_path), universal_newlines=True, timeout=30).stdout
+	templates = _TEMPLATES + (_BARE_PATTERNS if _ran(shell, 'echo "$(case x in x) echo {};; esac)"', 'y', tmp_path).stdout == 'y\n' else [])
 	lines = ['two  words', '*', "it's", 'a "b" c', 'a;b|c', '$HOME `id`', '-n', 'x)y(z']
-	wrong = [(template, line) for template in _TEMPLATES for line in lines if f'<{line}>' not in out(template, line)]
-	wrong += [(template, '3') for template in _SUMS if out(template, '3') != 'n=4\n']
+	wrong = [(template, line) for template in templates for line in lines if f'<{line}>' not in _ran(shell, template, line, tmp_path).stdout]
 	assert wrong == []
-	# there the line is a number, and what stands behind a [ is no part of one
-	wrong = [template for template in _SUMS[:3] if out(template, '3[7]') != 'n=4\n']
+
+
+# sums of a line and 1, the last with a bracket of its own in quotes
+_SUMS = ['echo "n=$(( {} + 1 ))"', 'echo n=$(( {} + 1 ))', 'echo "n=$(( ({} + 1) * 1 ))"', 'echo n=$(( $(echo ")" | wc -l) + {} )) end']
+
+
+@each_shell
+def test_inside_a_sum_a_line_is_a_whole_number_or_its_command_does_not_run(tmp_path, shell):
+	# up to 1.84 dash and CentOS 7's bash took no {} there outside double quotes, and any other text was a sum of its own
+	wrong = [(template, line) for template in _SUMS for line, answer in (('3', 4), ('-3', -2), ('+3', 4), (' 3 ', 4), ('3\t', 4), ('0x1F', 32))
+		if _ran(shell, template, line, tmp_path).stdout.split()[:1] != [f'n={answer}']]
+	# never another number or a 0 in its place, and nothing of the template runs: an error inside the "$( )" alone would leave `rm -rf "/jobs/"`
+	for template in ['echo before; ' + template for template in _SUMS] + ['echo rm -rf "/jobs/$(printf %06d $(( {} )))"']:
+		for line in ('x', '3.5', '3 apples', '3[7]', '10-20', '2026-12-25', '1 2', '-', '--3', '0x'):
+			proc = _ran(shell, template, line, tmp_path)
+			if proc.returncode != 2 or proc.stdout != f'not a whole number, as {{}} inside $(( )) has to be: {line}\n':
+				wrong.append((template, line, proc.returncode, proc.stdout))
 	assert wrong == []
+	if shell[0] == 'bash':
+		# ( how a script says that 08 is no octal number )
+		assert _ran(shell, 'echo $(( 10#{} + 1 ))', '08', tmp_path).stdout == '9\n'
+
+
+def test_only_the_digits_that_every_shell_reads_are_a_number_in_a_sum():
+	# ( an Arabic-Indic, a fullwidth and a superscript digit, which str.isdigit() takes )
+	for line, runs in (('3', True), ('\u0663', False), ('\uff13', False), ('\xb2', False), ('3\n', False)):
+		script = multiCMD._fill_templates(['echo $(( {} ))'], [line], shell=True)[0][2]
+		assert (script == 'echo $(( $1 ))') is runs, repr(line)
 
 
 def test_shell_template_keeps_the_placeholder_out_of_the_shell_code():
-	assert multiCMD._shell_template('echo {}') == 'echo "$1"'
-	assert multiCMD._shell_template('echo "x{}y"') == 'echo "x$1y"'
-	assert multiCMD._shell_template("echo '{}'") == "echo ''\"$1\"''"
-	assert multiCMD._shell_template('echo \\"{}') == 'echo \\""$1"'
-	assert multiCMD._shell_template('echo') == 'echo "$1"'
+	assert multiCMD._shell_template('echo $(( {} + 1 )) {}') == ('echo $(( $1 + 1 )) "$1"', True)
+	assert multiCMD._shell_template('echo $(( $(wc -l < {}) + 1 )) "{}"') == ('echo $(( $(wc -l < "$1") + 1 )) "$1"', False)
+	assert multiCMD._shell_template('echo {}') == ('echo "$1"', False)
+	assert multiCMD._shell_template('echo "x{}y"') == ('echo "x$1y"', False)
+	assert multiCMD._shell_template("echo '{}'") == ("echo ''\"$1\"''", False)
+	assert multiCMD._shell_template('echo \\"{}') == ('echo \\""$1"', False)
+	assert multiCMD._shell_template('echo') == ('echo "$1"', False)

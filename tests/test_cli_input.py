@@ -192,3 +192,14 @@ def test_arg_file_in_shell_mode_is_safe_when_the_template_quotes_the_placeholder
 		assert not marker.exists(), template
 		assert f'$(touch {marker})' in proc.stdout, template
 		assert f"x'; touch {marker}; '" in proc.stdout, template
+
+
+def test_a_line_that_is_no_number_fails_only_its_own_command_where_a_template_counts_with_it(tmp_path):
+	# as a list's header line; the lines around it run
+	sizes = tmp_path / 'sizes.txt'
+	sizes.write_text('SIZE\n3\n0x10\n')
+	proc = run_cli(['--shell', '--no-pty', '-a', str(sizes), 'echo "n=$(( {} + 1 ))"; touch "%s/$(( {} ))"' % tmp_path])
+	lines = proc.stdout.splitlines()
+	assert proc.returncode == 1 and [line for line in lines if line.startswith('n=')] == ['n=4', 'n=17'], (proc.stdout, proc.stderr)
+	assert 'not a whole number, as {} inside $(( )) has to be: SIZE' in lines and '3 commands: 2 succeeded, 1 failed' in lines
+	assert sorted(path.name for path in tmp_path.iterdir()) == ['16', '3', 'sizes.txt']

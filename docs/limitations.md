@@ -27,27 +27,29 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: the second of two interrupts (Ctrl-Cs, or a Ctrl-C and a signal handler's exception) lands
   before the one step that tells the call's commands to stop, a few microseconds after the first. The program that
-  catches it and goes on then has them still running, registered, and a pool's or an executor's queued ones starting,
-  until `kill_all()` or its exit (what a finished command left running: until `kill_all()`). Of 4,000 pairs up to 0.3 ms
-  apart, sent as a serial command started, 62 left it so on Python 3.14 and 76 on 3.11 (1.85). One that lands any later
-  only ends the wait for the stop (up to 5 s), which goes on without it; where the program then exits, its exit hook
-  finishes the stop.
+  catches it and goes on then has them still running, registered, until `kill_all()` or its exit (what a finished command
+  left running: until `kill_all()`), and a pool's or an executor's queued commands go on starting until the program exits or
+  the executor's `stop()`. Of 4,000 pairs up to 0.3 ms apart, sent as a serial command started, 62 left it so on Python 3.14
+  and 76 on 3.11 (1.85). One that lands any later only ends the wait for the stop (up to 5 s), which goes on without it;
+  where the program then exits, its exit hook finishes the stop.
 - Why: covering it took `_settle` and about 1,500 test lines, for a gap no person can double-tap into.
 - Revisit when: someone hits it, for example a program that sends signals in bursts.
 - Approved: 2026-10-23, the user chose "Simple design (Recommended)" and "Drop _settle (Recommended)", for a gap of a few
-  microseconds; narrowed since.
+  microseconds; the same day "Accept both (Recommended)", for what a finished command left running, then on Python 3.6 - 3.10
+  (and for a starting command that was not registered yet there, which is gone); narrowed since.
 
 ### A `join_threads()` or an executor's `wait()` on another thread can return before commands still starting
 - Kind: known limitation
 - What the operator sees: while one thread is still inside `run_commands(..., wait_for_return=False)`, or inside an
   `AsyncExecutor`'s `run_commands()`, a `join_threads()` or that executor's `wait()` on a different thread can return before
-  the commands whose threads have not started yet, which then run on. Once the call that starts them has returned, both wait
-  for every command, on any thread (statblk joins so).
+  the commands whose threads have not started yet, which then run on. Once the call that starts them has returned,
+  `join_threads()` waits for every fire-and-forget command and the executor's `wait()` for every one of its own, on any thread.
 - Why: waiting for threads not started yet took the claim/abandon machinery (about 120 code lines and 370 test lines), and a
   join that races the call it waits for has to be ordered by the program in any case.
 - Revisit when: a program needs to join on one thread while another starts commands.
 - Approved: `join_threads()`: 2026-10-23, the user chose "Simplify, keep pool retry (Recommended)". The executor's `wait()`:
-  chief's decision, 2026-11-30 (C318), not the user's words.
+  chief's decision, 2026-11-30 (C318), not the user's words: option (a), a known limitation beside the approved
+  `join_threads()` one.
 
 ### A Ctrl-C as a lock is taken or released on the main thread can leave it held
 - Kind: known limitation
@@ -89,15 +91,36 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: a program's own signal handler raises a `RuntimeError` or a `MemoryError`, which is also what a thread
   that cannot start raises, in the microsecond before the C call that makes a command's thread. The command is recorded as -1
-  (a pool says "started 7 of 8 threads" and runs on with the others), the commands after it go on, and the exception is not
-  raised: 2 of 4,000 aimed at the first 1.5 ms of a serial call, on Python 3.11 and 3.14 each. Any other exception, and
-  these once the call is made, is raised as an interrupt.
+  (a pool says "started 7 of 8 threads" and runs on with the others; a fire-and-forget batch starts the others), the commands
+  after it go on, and the exception is not raised: 2 of 4,000 aimed at the first 1.5 ms of a serial call, on Python 3.11 and
+  3.14 each. Any other exception, and these once the call is made, is raised as an interrupt.
 - Why: telling them apart took about 50 lines that read every installed handler and search the traceback for its code, with a
   blind spot of their own; none of our tools installs such a handler.
 - Revisit when: someone hits it.
-- Approved: 2026-10-23, the user asked "will this happen? what's the cost of keeping?", then chose "Drop it (Recommended)";
-  2026-11-11, "Fix now, note the rest (Recommended)", for the starts of a pool and of a fire-and-forget batch. Both for any
-  exception and the whole of a start, some 100 µs; narrowed in 1.85.
+- Approved: 2026-10-23, the user asked "will this happen? what's the cost of keeping?", then chose "Drop it (Recommended)",
+  for any exception in the some 100 µs of a serial start; 2026-11-11, "Fix now, note the rest (Recommended)", for one in the
+  first few microseconds (about 4 µs) of a thread's start in a pool or a fire-and-forget batch. Narrowed in 1.85.
+
+### A command whose exec hangs can still run after its stop
+- Kind: known limitation
+- What the operator sees: a command's exec hangs (its file is on a mount that stopped answering; before Python 3.11, the file of
+  the Python that runs multiCMD), and a Ctrl-C, a signal to `mcmd` or the exit stops its call. The call ends: a Ctrl-C is
+  raised after up to 5 s, a second one at once, and `mcmd` is gone a second later. The command is not stopped: once the mount
+  answers it can still run, with nobody waiting for it. Up to 1.84 a serial call on Python 3.11 and later was deaf to a
+  Ctrl-C until then.
+- Why: `Popen` returns, and so tells the process's number, only once the exec is over; until then there is nothing to signal.
+  Knowing it sooner takes a helper process of our own for each command.
+- Revisit when: someone hits it, or Python tells the number before the exec is over.
+- Approved: chief's decision C1358, 2026-12-25, not the user's words: a known limitation.
+
+### After a stop, `mcmd` stays while nobody takes its stdout
+- Kind: deferred, for 1.86
+- What the operator sees: `mcmd`'s stdout is a full pipe or a terminal that takes nothing (a pager left on its first page,
+  Ctrl-S), and a Ctrl-C, SIGTERM or SIGHUP stops it. Its commands are gone within 0.02 s, but `mcmd` itself ends only once its
+  stdout is read or closed (`kill -9` ends it). 1.84 the same.
+- Why: a thread of its own is inside a write to that stdout, and Python's last flush as it exits waits for that write. The
+  cure is small: where the display's lock is not free within 1 s, flush stderr and leave by `os._exit()` with the status.
+- Revisit when: 1.86 is built.
 
 ### Where stdout's pipe is not asked, a reader that quit is found only by a failed write
 - Kind: known limitation
@@ -115,8 +138,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     not written before its line ends, so by itself it does not find the reader gone.
 - Why: a socket can answer the poll as if its reader had quit while it still reads (macOS), and a rule by platform and kind is
   what made the first poll stop jobs it should not. Windows has no cheap way to ask (`PeekNamedPipe` through `ctypes`, testable
-  only on GitHub's Windows runner). The library does not ask a stdout it does not own, and stopping a command on somebody
-  else's failed write is the global flag whose timing caused 1.63's bugs.
+  only on GitHub's Windows runner). The library does not ask a stdout it does not own (its own pipe poll was declined
+  2026-11-12), and stopping a command on somebody else's failed write is the global flag whose timing caused 1.63's bugs.
 - Revisit when: someone hits one of them, or ksh93 on Linux builds its pipelines from pipes.
 - Approved: 2026-11-12, the user chose "Known limitation + README clause (Recommended)" for ksh93 and "Known limitation
   (Recommended)" for Windows and for the library (Windows not asked for by the user, found in 1.63). The library's part,
@@ -356,7 +379,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   missing (a Python built without the libffi headers lacks `_ctypes`; `python3 -c "import _ctypes"` with no output means
   it has it), no start waits: past the limit the extra commands fail at once with -1 and `Too many open files`, as in
   1.80 (measured on glibc 2.17, 2.31 and 2.41), and on Python 3.6 to 3.8 a thread that ends with every descriptor taken
-  can abort the process, also as in 1.80 (from 1.85 the thread of a serial call too). musl, macOS and Python 3.14 and later
+  can abort the process, also as in 1.80 (from 1.85 also the thread of a serial call on the main thread). musl, macOS and Python 3.14 and later
   need no load, and starts wait.
 - Why: the load needs `_ctypes` (or a C extension of our own, against the single-file rule), and waiting without the
   load aborted the process at exit in 236 of 240 exits, where 1.80 aborted none. `_imp.create_dynamic()` can load it too,

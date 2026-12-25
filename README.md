@@ -40,9 +40,10 @@ multicmd
 
 You can also just drop `multiCMD.py` into your project and import it directly.
 
-On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier with `No such file or directory: .../bin/multicmd`.
+On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier with `No such file or directory: .../bin/multicmd`
+([reported to pip](https://github.com/pypa/pip/issues/14550)).
 Remove that file if it is still there and run the same command again, once: later releases have a wheel for macOS, with which both
-go through. With `pipx`, uninstall and install again; `uv` needs none of this ([reported to pip](https://github.com/pypa/pip/issues/14550)). On a case-sensitive volume that wheel has no
+go through. With `pipx`, uninstall and install again; `uv` needs none of this. On a case-sensitive volume that wheel has no
 `multiCMD`: use `multicmd`.
 
 ## Command-line usage
@@ -198,6 +199,9 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | stdout has no reader (`mcmd ... \| head`) | ended by SIGPIPE, which a shell reports as `141`; `1` on Windows |
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
+A Ctrl-C, SIGTERM or SIGHUP stops the commands at once, but while stdout takes nothing (a pager left on its first page) `mcmd`
+itself stays until that is read or closed ([limitations](docs/limitations.md#after-a-stop-mcmd-stays-while-nobody-takes-its-stdout)).
+
 ### Input files and templates
 
 `-f FILE` reads one command per line (blank lines and `#` comments are skipped, a comment behind a command too, as in a
@@ -209,9 +213,12 @@ the template is range-expanded, never the line.
 
 With `--shell`, an `-a` line is never pasted into the shell code: it is passed to
 `/bin/sh -c` as `"$1"`, so `{}` may be written bare, as `"{}"` or as `'{}'`, and is one
-argument either way. Whatever then reads that argument as code or as a sum still does
-(`eval`, `sh -c`, a command for `ssh`, the shell's own arithmetic): put only lines you
-trust there. A dry run shows this as `/bin/sh -c 'echo "$1"' mcmd LINE`.
+argument either way. A `{}` straight inside `$(( ))` takes whole numbers only (`-3` and `0x1F`
+too; a leading 0 is octal to the shell, so `08` is an error in the sum): the command of any other
+line does not run, says so and exits 2. Whatever else reads the argument, or a piece of it, as
+code or as a sum still does (`eval`, `sh -c`, a command for `ssh`, `let` and the shell's other
+arithmetic, a `$( )` inside `$(( ))`): put only lines you trust there. A dry run shows this as
+`/bin/sh -c 'echo "$1"' mcmd LINE`.
 
 ### Output in parallel runs
 
@@ -494,8 +501,9 @@ multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP / 
 SIGCHLD back to its default, nothing else). A program whose parent ignores SIGCHLD does that last itself, or every command
 exits 0 for it, as for `subprocess`: `signal.signal(signal.SIGCHLD, signal.SIG_DFL)`. What your handler raises while a call waits for its commands is handled as a Ctrl-C.
 
-Python raises a Ctrl-C on the main thread only, and no command starts or runs there: a call made there runs its commands on
-threads of multiCMD's, one at a time too, and waits. So a Ctrl-C lands in the wait, never in the middle of a start.
+Python raises a Ctrl-C on the main thread only, and no command starts or runs there (but for the one `sudo -v` before `--sudo`
+commands): a call made there runs its commands on threads of multiCMD's, one at a time too, and waits. So a Ctrl-C lands in the
+wait, never in the middle of a start.
 
 In the first milliseconds of a fire-and-forget batch (`wait_for_return=False`) a first Ctrl-C can be dropped, about 1 in 700
 of those that land there on 3.12 and 3.14: Python ignores an exception raised in a weakref callback and prints "Exception
@@ -594,27 +602,33 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 
 ## Upgrading to 1.85 from 1.84
 
-- Look at three things first; otherwise nothing needs doing. In an `-f` file a `#` that begins a word now starts a comment, as in
-  a shell script (up to 1.84 it and the words behind it were arguments): quote one that begins an argument. With `-p`,
-  `host[1-0]` now runs on `host1-0`, before on `host`. And an `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
+- Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
+  starts a comment, as in a shell script (up to 1.84 it and the words behind it were arguments): quote one that begins an
+  argument. With `-p` / `parse=True`, `host[1-0]` now runs on `host1-0`, before on `host`. With `--shell -a`, a `{}` inside
+  `$(( ))` takes whole numbers only, no name and no sum. And an `RLock` that the main thread holds, passed as `sem=`, now blocks
+  its call.
 - Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
-  raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. A
-  shown command that it stops ends with its closing lines, as in a pool. While a call waits for your own busy `sem=`, or a
-  command's exec hangs (a dead mount), it is raised after up to 5 s; a second one at once.
-- For that, a serial call on the main thread starts one more thread a command: a `true` took 0.58 ms against 0.51 on a quiet host
+  raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
+  after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
+  Such a command is not stopped: it can still run once the mount answers.
+- Changed: while a serial call waits for your own busy `sem=`, a Ctrl-C is raised after up to 5 s (up to 1.84 at once), and a
+  second one at once.
+- For the fix, a serial call on the main thread starts one more thread a command: a `true` took 0.58 ms against 0.51 on a quiet host
   (Python 3.14), and where other programs keep every CPU busy a short command takes 1.2 to 1.6 times as long as before, up to 2.6
   times where four share each CPU. Pools, and calls on any other thread, cost what they did.
 - Fix: after a SIGTERM or SIGHUP `mcmd` starts no queued command any more, and `Ctrl-\` stops its commands too (131). What they
-  stop shows no closing lines.
+  stop under `-m` shows no closing lines any more.
 - Fix: `mcmd` sets a stdout or stderr that another program left non-blocking back to blocking instead of losing its output, sees
   its commands' failures under a parent that ignores SIGCHLD, and no longer keeps their output in memory.
 - Fix: no `Timeout!` while a command's output waits to be read (a pager, Ctrl-S, a stopped `mcmd`); not on Windows.
 - Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[10-5]`; `[db-1]` and `[1e-5]`, which read as hexadecimal)
-  stays the text it is. Up to 1.84 it was dropped: `rm -rf run[10-5]` ran as `rm -rf run`.
-- Fix: with `--shell -a`, the line stays one argument where `{}` stands inside `"$( ... )"` or backticks.
-- Fix: a line of an `-a` or `-f` file ends at a newline (or CR LF) and nowhere else, so a form feed or a carriage return inside a
-  name of an `-a` list stays in it. A name that is not UTF-8 reaches the command as it is (one refused the whole run), and a
-  byte-order mark is not part of the first line.
+  stays in the word, without the brackets: `rm -rf run[10-5]` runs as `rm -rf run10-5`, up to 1.84 as `rm -rf run`.
+- Fix: with `--shell -a`, the line stays one argument where `{}` stands inside `"$( ... )"` or backticks, and `$(( {} + 1 ))` works
+  in every shell. Changed: there the command of a line that is no whole number (`x`, `3.5`, `10-20`) fails (2) before it begins; up
+  to 1.84 the shell read such text as a sum of its own. `$((` always begins a sum: write `$( (a; b) | c)` for a subshell.
+- Fix: a line of an `-a` or `-f` file ends at a newline (or CR LF; at a carriage return only in a file with no newline at all), so
+  a form feed or a carriage return inside a name of an `-a` list stays in it. A name that is not UTF-8 reaches the command as it is
+  (up to 1.84 one could refuse the whole run), and a byte-order mark is not part of the first line.
 - Fix: a stop gives all that a command started up to 1 s to end, not only the command itself, so it can take 1 s longer.
 - Changed, in the library: `timeout=None` is no timeout, and one that is no number is refused; `ping()` is None, not True, where
   nothing is known (a dry run, a call that does not wait); a `Path` or bytes in a command's list is the path it stands for,
