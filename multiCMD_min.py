@@ -881,20 +881,20 @@ def _shell_argv(command):
 	if not isinstance(command,str):raise ValueError(f"shell mode on this system needs a command string, not an argument list ( a POSIX shell is required ): {command!r}")
 	return[os.environ.get('COMSPEC','cmd.exe'),'/c',command]
 _CASE_RX=re.compile('(?<![\\w$-])case\\s(?:(?![\\s;]case\\s).)+?\\sin\\s.*?\\besac\\b',re.S)
-_IN_SUM_RX=re.compile('([\\w#]*)(\\\\?["\']|)\\{\\}\\2')
+_IN_SUM_RX=re.compile('([\\w#]*)(\\\\?["\']|)\\{\\}\\2((?:[\\w#]|\\{\\})*)(?=([$`]?))')
 _NO_NUMBER='printf "not a whole number, as {} inside \\$(( )) has to be: %s\\n" "$1" >&2; exit 2; '
-def _whole_number(before,line):
-	number=re.fullmatch('(?:([0-9]+)#)?([ \\t]*[+-]?[0-9a-zA-Z]+[ \\t]*)',before+line)
-	if not number:return
+def _whole_number(word,line):
+	line=line.strip(' \t');number=re.fullmatch('(?:([0-9]+)#)?([+-]?[0-9a-zA-Z]+)',word.rstrip('$`').replace('{}',line))
+	if not number or not line[-1:].isalnum():return
 	base,digits=number.groups()
-	try:return str(int(digits,int(base or(16 if'x'in digits.lower()else 8 if before.startswith('0')else 10))))
+	try:base=int(base or(16 if'x'in digits.lower()else 8 if word.startswith('0')else 10));return None if word[-1]in'$`'and base!=10 else str(int(digits,base)).replace('-',' -')
 	except ValueError:return
 def _shell_template(template):
 	if'{}'not in template:return[template+' "$1"'],[]
-	out,begins=[],[];quote=None;end,outer=None,[];i=0
+	out,words=[],[];quote=None;end,outer=None,[];i=0
 	while i<len(template):
 		in_sum=quote=='(('and _IN_SUM_RX.match(template,i)
-		if in_sum:begins.append(template[i-1]*(template[i-1]in'$})`')+in_sum.group(1));out.append(' \x00');i=in_sum.end();continue
+		if in_sum:words.append(template[i-1]*(template[i-1]in'$})`')+in_sum.group(1)+'{}'+in_sum.group(3)+in_sum.group(4));out.append('\x00');i=in_sum.end();continue
 		if template.startswith('{}',i):out.append({None:'"$1"',"'":'\'"$1"\''}.get(quote,'$1'));i+=2;continue
 		char=template[i]
 		if quote!="'":
@@ -909,7 +909,7 @@ def _shell_template(template):
 			elif char==quote:quote=None
 		elif char==quote:quote=None
 		out.append(char);i+=1
-	return''.join(out).split('\x00'),begins
+	return''.join(out).split('\x00'),words
 def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_env=None,pass_fds=(),dry_run=False):
 	global USE_SUDO;global SUDO_PATH
 	if use_sudo is...:use_sudo=USE_SUDO
@@ -1122,11 +1122,11 @@ def _fill_templates(templates,lines,shell=False):
 	if shell and not _IS_POSIX:raise ValueError('-a with --shell needs a POSIX shell')
 	commands=[]
 	for template in templates:
-		pieces,begins=_shell_template(template)if shell else(None,None);argv=None if shell else _split_command(template)
+		pieces,words=_shell_template(template)if shell else(None,None);argv=None if shell else _split_command(template)
 		for line in lines:
 			if shell:
-				numbers=[_whole_number(before,line)for before in begins]
-				if None in numbers:commands.append(['/bin/sh','-c',_NO_NUMBER+'$1'.join(pieces),'mcmd',begins[numbers.index(None)]+line])
+				numbers=[_whole_number(word,line)for word in words]
+				if None in numbers:commands.append(['/bin/sh','-c',_NO_NUMBER+'$1'.join(pieces),'mcmd',words[numbers.index(None)].replace('{}',line)])
 				else:commands.append(['/bin/sh','-c',''.join(piece+number for(piece,number)in zip(pieces,numbers+[''])),'mcmd',line])
 			elif any('{}'in arg for arg in argv):commands.append([arg.replace('{}',line)for arg in argv])
 			else:commands.append(argv+[line])
