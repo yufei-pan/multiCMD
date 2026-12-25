@@ -15,6 +15,39 @@ def test_command_file_skips_blank_lines_and_comments(tmp_path):
 	assert run_cli(['-n', '-f', str(jobs)]).stdout.splitlines() == ['echo one', 'echo two']
 
 
+@pytest.mark.parametrize('line, shown', [
+	('rm -rf /scratch/a # old stuff', 'rm -rf /scratch/a'),
+	("echo a\t# don't", 'echo a'),
+	('echo a#b c#', "echo 'a#b' 'c#'"),
+	("echo '# a' \"b # c\" 'x'#y", "echo '# a' 'b # c' 'x#y'"),
+	('echo \\# a\\ #b "\\" # c" # d', "echo '#' 'a #b' '\" # c'"),
+	('echo a\\\\ #b', "echo 'a\\'"),
+	('echo $# #', "echo '$#'"),
+])
+def test_a_comment_behind_a_command_in_a_file_is_not_part_of_it(tmp_path, line, shown):
+	# as in a shell script, whose words mcmd splits a line into. Up to 1.84 `rm -rf /scratch/a # old stuff` removed old and stuff too
+	jobs = tmp_path / 'jobs.txt'
+	jobs.write_text(line + '\n')
+	proc = run_cli(['-n', '-f', str(jobs)])
+	assert (proc.stdout, proc.stderr) == (shown + '\n', '')
+	if os.name == 'posix':
+		# the shell's own reading of the line
+		words = subprocess.run(['sh', '-c', line.replace('echo', 'printf "<%s>"', 1).replace('rm', 'printf "<%s>"', 1)], stdout=subprocess.PIPE,
+			universal_newlines=True).stdout
+		mine = subprocess.run(['sh', '-c', shown.replace('echo', 'printf "<%s>"', 1).replace('rm', 'printf "<%s>"', 1)], stdout=subprocess.PIPE,
+			universal_newlines=True).stdout
+		assert words.replace('<0>', '<$#>') == mine
+
+
+def test_a_comment_in_a_file_is_not_expanded_and_with_shell_it_is_the_shells(tmp_path):
+	jobs = tmp_path / 'jobs.txt'
+	jobs.write_text('echo a[1-2] # nodes [1-3]\n')
+	assert run_cli(['-n', '-p', '-f', str(jobs)]).stdout.splitlines() == ['echo a1', 'echo a2']
+	jobs.write_text('echo a # b\n')
+	proc = run_cli(['--shell', '-f', str(jobs)])
+	assert proc.returncode == 0 and '\na\n' in proc.stdout and "'echo a # b'\n" in proc.stdout
+
+
 def test_command_file_from_stdin():
 	proc = subprocess.run([sys.executable, str(MULTICMD_PY), '-n', '-f', '-'],
 		input='echo a\necho b\n', stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=30)

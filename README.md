@@ -199,7 +199,8 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 
 ### Input files and templates
 
-`-f FILE` reads one command per line (blank lines and `#` comments are skipped).
+`-f FILE` reads one command per line (blank lines and `#` comments are skipped, a comment behind a command too, as in a
+shell script).
 `-a FILE` turns each positional command into a template and runs it once per line of
 FILE, with `{}` replaced by the line; a template without `{}` gets the line as its
 last argument. `-` reads stdin. The line always stays one argument, and with `-p` only
@@ -610,8 +611,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: with `-p` / `parse=True`, a range that counts down (`rm -rf job[5-1]`) no longer runs the command without the bracket
   (`rm -rf job`). It names nothing: that command is left out, a line on stderr says so, and `mcmd` counts it as one that failed.
 - Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
-  name it is, and so does a name that is no UTF-8 (one refused the whole run). A file from Windows, where every line ends in
-  CR LF, is read as before, and a byte-order mark is not part of its first line.
+  name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
+  first line.
 - Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
   arguments. Quote a `#` that begins an argument, as in a shell script.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.

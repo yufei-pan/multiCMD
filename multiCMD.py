@@ -3738,6 +3738,10 @@ def _fill_templates(templates, lines, shell=False):
 				commands.append(argv + [line])
 	return commands
 
+# a command line up to a # that begins a word outside quotes, where a shell's comment starts: quoted parts whole, an escaped
+# character with its backslash and a # right behind it ( `a\ #b` is one word ), and any other # that no blank comes before
+_BEFORE_COMMENT_RX = re.compile(r'''(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.#*|[^'"\\#]|(?<![ \t])#)*''')
+
 def _cli_commands(args):
 	'''
 	The commands one mcmd invocation runs ( internal )
@@ -3761,6 +3765,10 @@ def _cli_commands(args):
 	for path in args.file or []:
 		for line in _read_input(path):
 			if line.strip() and not line.lstrip().startswith('#'):
+				if not args.shell:
+					# a comment behind the command, as in a shell script ( /bin/sh reads its own: --shell )
+					end = _BEFORE_COMMENT_RX.match(line).end()
+					line = line[:end] if line.startswith('#', end) else line
 				commands.extend(expand(line))
 	for command in commands:
 		if isinstance(command, str) and not command.strip():
