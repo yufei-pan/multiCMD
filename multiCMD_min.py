@@ -879,24 +879,19 @@ def _shell_argv(command):
 	if not isinstance(command,str):raise ValueError(f"shell mode on this system needs a command string, not an argument list ( a POSIX shell is required ): {command!r}")
 	return[os.environ.get('COMSPEC','cmd.exe'),'/c',command]
 _CASE_RX=re.compile('(?<![\\w$-])case\\s(?:(?![\\s;]case\\s).)+?\\sin\\s.*?\\besac\\b',re.S)
-_NUMBER_SET,_NUMBER='_mcmd_line=${1##*[!0-9 +-]*}; ','${_mcmd_line:?not a whole decimal number}'
-def _opens_sum(template,i):
-	depth=0
-	for paren in re.finditer('[()]',template[i:]):
-		depth+=1 if paren.group()=='('else-1
-		if depth==1 and paren.group()==')':return template[i+paren.end():][:1]not in tuple(' \t\n;|&<>')
-	return True
+_WHOLE_NUMBER=re.compile('[ \\t]*[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)[ \\t]*')
+_NO_NUMBER='echo "not a whole number, as {} inside \\$(( )) has to be: $1" >&2; exit 2; '
 def _shell_template(template):
-	if'{}'not in template:return template+' "$1"'
-	out=[];quote=None;end,outer=None,[];i=0
+	if'{}'not in template:return template+' "$1"',False
+	out,in_sum=[],False;quote=None;end,outer=None,[];i=0
 	while i<len(template):
-		if template.startswith('{}',i):out.append({None:'"$1"',"'":'\'"$1"\'','((':_NUMBER}.get(quote,'$1'));i+=2;continue
+		if template.startswith('{}',i):out.append({None:'"$1"',"'":'\'"$1"\''}.get(quote,'$1'));in_sum=in_sum or quote=='((';i+=2;continue
 		char=template[i]
 		if quote!="'":
 			if char=='\\'and i+1<len(template):
 				if template[i+1]=='"'and any(inside[1]=='`'and around[0]=='"'for(around,inside)in zip(outer,outer[1:]+[(quote,end)])):quote=None if quote=='"'else'"'
 				out.append(template[i:i+2]);i+=2;continue
-			if template.startswith('$((',i)and _opens_sum(template,i):outer+=[(quote,end),('((',')')];quote,end='((',')';out.append('$((');i+=3;continue
+			if template.startswith('$((',i):outer+=[(quote,end),('((',')')];quote,end='((',')';out.append('$((');i+=3;continue
 			if quote is None and _CASE_RX.match(template,i):outer.append((quote,end));end='esac'
 			elif char==end and quote in(None,'((')or quote is None and end=='esac'and template.startswith(end,i):quote,end=outer.pop()
 			elif char=='`'or char=='('and(quote!='"'or out and out[-1]=='$'):outer.append((quote,end));quote,end='(('if quote=='(('and char=='('and out[-1]!='$'else None,'`'if char=='`'else')'
@@ -904,7 +899,7 @@ def _shell_template(template):
 			elif char==quote:quote=None
 		elif char==quote:quote=None
 		out.append(char);i+=1
-	return(_NUMBER_SET if _NUMBER in out else'')+''.join(out)
+	return''.join(out),in_sum
 def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_env=None,pass_fds=(),dry_run=False):
 	global USE_SUDO;global SUDO_PATH
 	if use_sudo is...:use_sudo=USE_SUDO
@@ -1037,9 +1032,9 @@ def run_commands(commands,timeout=0,max_threads=1,quiet=False,dry_run=False,with
 		if not quiet and not _display.lock.locked():
 			try:sys.stdout.flush()
 			except Exception as e:
-				below=e.__traceback__.tb_next
+				handlers=[getattr(part,'__code__',None)for handler in map(signal.getsignal,range(1,signal.NSIG))if callable(handler)for part in(handler,getattr(handler,'func',None),type(handler).__call__)]
 				if'reentrant call'in str(e):quiet=True
-				elif below is not None and below.tb_frame.f_code.co_name not in('flush','write'):raise
+				elif any(frame.f_code in handlers for(frame,_)in traceback.walk_tb(e.__traceback__)):raise
 		try:
 			if max_threads>1:_run_pool(tasks,decors,sem,timeout,quiet,False,max_threads,use_pty)
 			else:_run_serial(tasks,decors,sem,timeout,quiet,use_pty)
@@ -1117,9 +1112,9 @@ def _fill_templates(templates,lines,shell=False):
 	if shell and not _IS_POSIX:raise ValueError('-a with --shell needs a POSIX shell')
 	commands=[]
 	for template in templates:
-		script=_shell_template(template)if shell else None;argv=None if shell else _split_command(template)
+		script,in_sum=_shell_template(template)if shell else(None,False);argv=None if shell else _split_command(template)
 		for line in lines:
-			if shell:commands.append(['/bin/sh','-c',script,'mcmd',line])
+			if shell:commands.append(['/bin/sh','-c',_NO_NUMBER+script if in_sum and not _WHOLE_NUMBER.fullmatch(line)else script,'mcmd',line])
 			elif any('{}'in arg for arg in argv):commands.append([arg.replace('{}',line)for arg in argv])
 			else:commands.append(argv+[line])
 	return commands
