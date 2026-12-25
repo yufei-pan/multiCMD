@@ -253,6 +253,8 @@ Notes:
 
 - Decimal padding follows the **shorter** endpoint, so `[0-10]` yields
   `0..10` (unpadded) while `[01-10]` yields `01..10`.
+- A range counts up. What would count down stays as it is written: `[db-1]` is `db-1`, `[1e-5]` is `1e-5`, `run[10-5]` is
+  `run10-5`.
 - `name:value` inside brackets assigns a variable (the bracket itself produces
   no output) that later brackets can reference.
 - Variables are shared by the commands of one call (one `mcmd` run, one `run_commands`
@@ -605,6 +607,14 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   non-blocking no longer loses its output.
 - Fix: a shown command is no longer killed as silent (`Timeout!`) while your own stdout takes nothing for the length of the
   timeout.
+- Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`: read as a
+  range, its end comes before its start) stays the text it is. Up to 1.84 it was dropped, and the command ran without it
+  (`rm -rf run[10-5]` as `rm -rf run`).
+- Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
+  name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
+  first line.
+- Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
+  arguments. Quote a `#` that begins an argument, as in a shell script.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
 - Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without

@@ -1290,7 +1290,10 @@ def __evaluate_value(expr, vars_,dereference=True):
 		return expr
 
 def _expand_piece(piece, vars_):
-	"""Turn one comma-separated element from inside [...] into a list of strings."""
+	"""
+	Turn one comma-separated element from inside [...] into a list of strings, None for an assignment. What names nothing, as a
+	range whose end comes before its start, stays the text it is: db-1, 1e-5 and 2024-11 are values, not ranges.
+	"""
 	piece = piece.strip()
 
 	# variable assignment  foo:BAR  ( exactly one unescaped ':' with an identifier before it,
@@ -1310,17 +1313,17 @@ def _expand_piece(piece, vars_):
 
 		if start.isdigit() and end.isdigit():
 			pad = min(len(start), len(end))
-			return [f"{i:0{pad}d}" for i in range(int(start), int(end) + 1)]
+			return [f"{i:0{pad}d}" for i in range(int(start), int(end) + 1)] or [piece]
 
 		# single characters in 0-9a-zA-Z order, case kept ( before hex, so [A-C] stays upper case )
 		if start in _ALPHA_IDX and end in _ALPHA_IDX:
-			return [_ALPHANUM[i] for i in range(_ALPHA_IDX[start], _ALPHA_IDX[end] + 1)]
+			return [_ALPHANUM[i] for i in range(_ALPHA_IDX[start], _ALPHA_IDX[end] + 1)] or [piece]
 
 		# hex, zero-padded to the shorter end like decimal; upper case only when the input is
 		if start and end and all(c in string.hexdigits for c in start + end):
 			upper = ''.join(c for c in start + end if c.isalpha()).isupper()
 			pad = min(len(start), len(end))
-			return [format(i, f'0{pad}{"X" if upper else "x"}') for i in range(int(start, 16), int(end, 16) + 1)]
+			return [format(i, f'0{pad}{"X" if upper else "x"}') for i in range(int(start, 16), int(end, 16) + 1)] or [piece]
 
 	# plain token or ${var}
 	value = __evaluate_value(piece, vars_)
@@ -1328,7 +1331,7 @@ def _expand_piece(piece, vars_):
 		return [value]
 	else:
 		try:
-			return [str(v) for v in value]
+			return [str(v) for v in value] or [piece]
 		except Exception:
 			return [str(value)] 
 
