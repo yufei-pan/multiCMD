@@ -193,7 +193,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | Exactly one command (after `-p` expansion and input files) | its own exit code; killed by signal N → `128+N` |
 | Several commands | the number that failed, capped at `101` |
 | Usage error (bad option, unbalanced quote, no commands) | `2` |
-| Ctrl-C | `130` (`128+N` after SIGTERM / SIGHUP / SIGQUIT, a Ctrl-\\) |
+| Ctrl-C | `130` (`128+N` after SIGTERM / SIGHUP / SIGQUIT, the last from `Ctrl-\`) |
 | stdout has no reader (`mcmd ... \| head`) | ended by SIGPIPE, which a shell reports as `141`; `1` on Windows |
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
@@ -443,8 +443,8 @@ between plain `sudo` and `sudo -n` (as for `mcmd --sudo` above).
 `timeout` is an **inactivity timeout**, not a maximum total runtime. A command is
 killed once it has produced **no output at all** on stdout or stderr for `timeout`
 seconds. Any byte counts, including a progress line redrawn with `\r` and a partial
-line without a newline. It waits while your own stdout takes nothing (a pager left on its first
-page, a terminal held with Ctrl-S), which holds up a shown command that is not silent.
+line without a newline. A command whose output waits to be read is not silent: a pager left on
+its first page, a terminal held with Ctrl-S or a stopped `mcmd` does not time it out.
 
 On timeout, the command **and everything it started** are killed, the task's return
 code is set to `124`, and `Timeout!` is appended to its stderr. `timeout=0` (the
@@ -601,22 +601,22 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Changed: a Ctrl-C while a serial call waits for your own busy `sem=`, or while a command's exec hangs (a dead mount), is
   raised after up to 5 s, as in a pool; a second one is raised at once. Your `sem=` is taken on another thread: an `RLock`
   that the caller already holds now blocks the call.
-- A serial call on the main thread costs one more thread start a command: 0.06 to 0.09 ms of CPU, measured on Python 3.11 and
-  3.14. Pools, and calls made on your own threads, cost what they did.
+- A serial call costs one more thread start a command, 0.05 to 0.09 ms of CPU: a `true` took 0.58 ms against 0.51 on a quiet
+  host (Python 3.14). Pools cost what they did.
 - Fix: after a SIGTERM or SIGHUP, `mcmd -m N` starts no queued command any more. Up to 1.84 it went on to the queue while the
   running commands were stopped, and short ones ran to their end.
 - Fix: `mcmd` sets its stdout and stderr back to blocking as it starts, so a pipe or terminal that another program left
   non-blocking no longer loses its output.
-- Fix: a shown command is no longer killed as silent (`Timeout!`) while your own stdout takes nothing for the length of the
-  timeout.
+- Fix: a command is no longer killed as silent (`Timeout!`) while its output waits to be read: while your own stdout takes
+  nothing for the length of the timeout (a pager, Ctrl-S), or after a stop and a continue of the program.
 - Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[db-1]`, `[1e-5]`, `[2024-11]`, `[10-5]`: read as a
   range, its end comes before its start) stays the text it is. Up to 1.84 it was dropped, and the command ran without it
   (`rm -rf run[10-5]` as `rm -rf run`).
-- Fix: with `--shell -a`, the line is one argument wherever `{}` stands in the template: inside `"$( ... )"` and backticks too,
-  where 1.84 split it at its blanks, and in `$(( {} + 1 ))`.
+- Fix: with `--shell -a`, the line is one argument wherever `{}` stands in the template: inside `"$( ... )"`,
+  backticks and `$(( {} + 1 ))` too.
 - Fix: a line of an `-a` or `-f` file ends at a newline only, so a name with a carriage return or a form feed in it stays the
-  name it is. A file from Windows, where every line ends in CR LF, is read as before, and a byte-order mark is not part of its
-  first line.
+  name it is, and so does a name that is no UTF-8 (one refused the whole run). A file from Windows, where every line ends in
+  CR LF, is read as before, and a byte-order mark is not part of its first line.
 - Fix: in an `-f` file, a comment behind a command (`rm -rf a # old`) is no longer part of it; up to 1.84 its words were
   arguments. Quote a `#` that begins an argument, as in a shell script.
 - Fix: `mcmd` started by a program that ignores SIGCHLD reported every failed command as succeeded.
@@ -624,11 +624,11 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   Python form, `PosixPath('a')`, as it did for any other object that is no number; those are now what `str()` makes of them.
 - Fix: a stop (Ctrl-C, a timeout, `stop()`) gives everything a command started up to 1 s to end, as it gives the command. Up to
   1.84 what a shell had started was killed as soon as the shell itself was gone, some 20 ms on.
-- Fix: Ctrl-\\ stops `mcmd`'s commands too (131). Up to 1.84 it ended `mcmd` alone, and they ran on.
+- Fix: `Ctrl-\` stops `mcmd`'s commands too (131). Up to 1.84 it ended `mcmd` alone, and they ran on.
 - Fix: `mcmd` no longer keeps the whole output of its commands in memory until it ends.
 - Fix: a `CommandError` can be pickled, so one raised in a `multiprocessing.Pool` worker reaches the parent.
 - Changed: `timeout=None` is no timeout, and a `timeout` that is no number is refused before anything runs.
-- Changed: `ping()` answers False, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
+- Changed: `ping()` answers None, not True, where nothing is known: in a dry run, and with `wait_for_return=False`.
 - Fix, Python before 3.11.4: a start that fails at the open-file limit leaves no descriptor open. On a Python built without
   `_ctypes`, starts now wait for descriptors as on any other.
 
