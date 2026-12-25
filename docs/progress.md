@@ -19,6 +19,9 @@ State at 2026-12-24: v1.84 is the latest release (2026-12-24); cas-toolbox 2026.
 
 - **What a fresh reader found in 1.84's run path** (2026-12-24, finished; another reads the rest: tables, bar, expansion). Nothing was run: each finding is run first, then mended. A command under `--sudo` may not be stopped by a user who is not root (a timeout, Ctrl-C); after a SIGTERM `mcmd -m N` still starts queued commands (the row above has it); the inactivity timeout counts while multiCMD's own stdout stands still; a `timeout` that is no number starts the command, kills it, then raises; a signal to a group that has ended; `ping()`'s answer without waiting. State: given to the build of 1.85, 2026-12-25; what is not small goes to the next version. From: the user, 2026-12-25, typed to chief: "for the reviews and unfinished works, I think we should still finish them."
 
+### multiCMD 1.86 (after 1.85)
+- **Three smaller ones from a second reading** (2026-12-25): the countdown prompt's redraw puts the cursor back onto typed text (mssh has the same line); `{}` inside `$( )` under `--shell -a`; the summary cuts commands at 240 columns in a log. State: not started; with them what 1.85 has no room for. From: the user, 2026-12-25, typed to chief: "for the reviews and unfinished works, I think we should still finish them."
+
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
 - **The embedded copies.** hpcp, statblk and statbtrfs paste `multiCMD_min_zlib_a85.py` from a release tag; each tool's own progress file has the row for taking a new version (checked 2026-12-24: all three embed 1.83; 1.84 is the same code, so none of them needs a new copy for it).
