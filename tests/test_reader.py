@@ -109,6 +109,31 @@ def test_reader_records_nothing_once_finalized():
 	assert task.stdout == []
 
 
+class MainReturnsMeanwhile(io.RawIOBase):
+	'''A line redrawn with '\\r', whose first part is read under mcmd and the rest once its main() has returned'''
+	parts = [b'10%\r', b'20%\r30%\n']
+
+	def readable(self):
+		return True
+
+	def readinto(self, buffer):
+		if not self.parts:
+			return 0
+		part, self.parts = self.parts[0], self.parts[1:]
+		if not self.parts:
+			multiCMD._display.cli = False
+		buffer[:len(part)] = part
+		return len(part)
+
+
+def test_a_reader_that_outlives_mcmds_main_keeps_nothing_to_the_end(monkeypatch):
+	# ( a second Ctrl-C, and a command slow to die ) asked at each line, the reader died of `pop from empty list` at the next one
+	monkeypatch.setattr(multiCMD._display, 'cli', True)
+	task = multiCMD.Task(['x'])
+	multiCMD._read_stream(io.BufferedReader(MainReturnsMeanwhile()), task.stdout, task, quiet=True)
+	assert not multiCMD._display.cli and task.stdout == []
+
+
 class EioAfterData(io.RawIOBase):
 	'''A pty master: data, then EIO once the command side is closed'''
 	def __init__(self):

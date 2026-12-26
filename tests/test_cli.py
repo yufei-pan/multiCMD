@@ -80,6 +80,30 @@ def test_exit_status_counts_failed_commands():
 	assert run_cli(['-q', 'true', 'false', "sh -c 'exit 3'"]).returncode == 2
 
 
+@pytest.mark.skipif(not hasattr(signal, 'SIGCHLD'), reason='POSIX signals')
+def test_a_parent_that_ignores_sigchld_changes_no_exit_status():
+	# up to 1.84 each of these was 0: an ignored SIGCHLD passes through exec, and the kernel then drops a child's exit status
+	for args, status in ((['false'], 1), (['sh -c "exit 7"'], 7), (['-m', '3', 'false', 'false', 'true'], 2)):
+		proc = subprocess.run([sys.executable, '-c', 'import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])',
+			sys.executable, str(MULTICMD_PY), '-q'] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+		assert proc.returncode == status, args
+
+
+def test_mcmd_keeps_no_output_in_memory(monkeypatch, capfd):
+	# it shows it and is done with it: up to 1.84 each line stayed in its task until mcmd ended ( 183 MB for 23 MB of output )
+	made = []
+	real = multiCMD.run_commands
+	monkeypatch.setattr(multiCMD, 'run_commands', lambda *args, **kwargs: (made.extend(real(*args, **kwargs)), made)[1])
+	monkeypatch.setattr(multiCMD, '_install_cli_signal_handlers', lambda: None)
+	monkeypatch.setattr(sys, 'argv', ['mcmd', '--no-pty', "printf 'a\\nb\\rc\\n'", 'sh -c "echo d >&2; exit 3"'])
+	assert multiCMD.main() == 1
+	out = capfd.readouterr().out
+	assert '\na' in out and '\rc' in out and '\nd' in out
+	assert [(task.returncode, task.stdout, task.stderr) for task in made] == [(0, [], []), (3, [], [])]
+	# a library's calls after it keep theirs
+	assert real([['echo', 'x']], quiet=True) == [['x']]
+
+
 @pytest.mark.slow
 def test_exit_status_failure_count_is_capped_at_101():
 	assert run_cli(['-q', '-m', '0', '-p', 'false [1-105]'], timeout=120).returncode == 101
@@ -147,6 +171,34 @@ def test_sigterm_stops_the_commands():
 	proc.send_signal(signal.SIGTERM)
 	assert proc.wait(timeout=10) == 128 + 15
 	assert pid_gone(child)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
+@pytest.mark.parametrize('options, running', [([], 1), (['-m', '2'], 2)], ids=['serial', 'pool'])
+@pytest.mark.parametrize('signame', ['SIGTERM', 'SIGHUP', 'SIGQUIT'])
+def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, signame):
+	# as `timeout`, a scheduler or a service manager stops mcmd. The first command ignores the signal, so that its stop takes the
+	# second until SIGKILL; under -m 2 the worker of the other one, which dies at once, went on to the queue meanwhile and ran
+	# all of it ( 1.84 )
+	if signal.getsignal(getattr(signal, signame)) == signal.SIG_IGN:
+		pytest.skip('ignored here ( nohup, a job started with & ), and mcmd leaves it so')
+	# ( about a minute, so that no failure of this test leaves it running )
+	slow = f"sh -c 'trap \"\" INT TERM HUP QUIT; echo hello; echo $$ > {tmp_path}/pid1; i=0; while [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done'"
+	quick = f"sh -c 'echo hello; echo $$ > {tmp_path}/pid2; exec sleep 30'"
+	queued = [f'touch {tmp_path}/ran{i}' for i in range(3)]
+	proc = _start_cli(*options, *[slow, quick][:running], *queued)
+	pids = [tmp_path / f'pid{i + 1}' for i in range(running)]
+	deadline = time.monotonic() + 20
+	while not all(path.exists() and path.read_text().strip() for path in pids):
+		assert time.monotonic() < deadline, 'the commands did not start'
+		time.sleep(0.01)
+	proc.send_signal(getattr(signal, signame))
+	out, err = proc.communicate(timeout=30)
+	assert proc.returncode == 128 + getattr(signal, signame)
+	assert sorted(path.name for path in tmp_path.glob('ran*')) == []
+	assert all(pid_gone(int(path.read_text())) for path in pids)
+	# nothing of the queue is told either, and the last line ( hello ) is ended
+	assert err == '' and 'touch' not in out and out.endswith('\n')
 
 
 @pytest.mark.skipif(shutil.which('nohup') is None, reason='needs nohup')

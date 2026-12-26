@@ -1,3 +1,5 @@
+import pickle
+
 import pytest
 
 import multiCMD
@@ -45,6 +47,16 @@ def test_command_error_lists_failed_commands():
 		'  [rc 1] false',
 		"  [rc 3] sh -c 'echo oops >&2; exit 3': oops",
 	]
+
+
+@pytest.mark.parametrize('protocol', range(pickle.HIGHEST_PROTOCOL + 1))
+def test_command_error_survives_a_pickle(protocol):
+	# as from a worker of a multiprocessing.Pool to its parent, which waited for good on one that could not be loaded ( 1.84 )
+	with pytest.raises(CommandError) as info:
+		run_commands([['true'], ['sh', '-c', 'echo oops >&2; exit 3']], quiet=True, raise_error=True)
+	back = pickle.loads(pickle.dumps(info.value, protocol))
+	assert type(back) is CommandError and str(back) == str(info.value)
+	assert [(task.returncode, task.stderr) for task in back.tasks] == [(3, ['oops'])]
 
 
 def test_command_error_truncates_long_lines():

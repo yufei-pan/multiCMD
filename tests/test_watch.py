@@ -179,6 +179,47 @@ def test_an_inactivity_timeout_is_found_when_it_is_due_not_a_step_later(monkeypa
 		assert 0 < clock.now - due <= 2 * LateClock.LATE, timeout
 
 
+class HeldUpLock(LateLock):
+	'''A LateLock whose try at 10 s on the clock ends 60 s late: the program was stopped, and continued'''
+	def acquire(self, blocking=True, timeout=-1):
+		if self.clock.now - self.clock.start >= 10 and not self.wakes:
+			self.wakes = [float('inf')]
+			self.clock.now += 60
+		return super().acquire(blocking, timeout)
+
+
+@pytest.mark.parametrize('case', ['read, not said', 'silent', 'exited'])
+def test_a_look_that_comes_late_looks_once_more_before_a_timeout(monkeypatch, late_clock, case):
+	# after a stop and a continue the wait can look before the reader that has taken the command's output from the pipe has said
+	# so: nothing waits there, and the last output is a minute old
+	task, slept = _started_task(late_clock), []
+	real_sleep = late_clock.sleep
+	proc = FakeProc(late_clock, late_clock.start + 80)
+	def sleep(seconds):
+		real_sleep(seconds)
+		if seconds == multiCMD._WATCH_STEP and late_clock.now - late_clock.start > 60:
+			slept.append(late_clock.now)
+			if len(slept) == 1 and case == 'read, not said':
+				task._last_output = late_clock.now
+			if case == 'exited':
+				proc.exits_at = late_clock.now
+	monkeypatch.setattr(late_clock, 'sleep', sleep)
+	outcome = multiCMD._watch_steps(task, proc, 30, HeldUpLock(late_clock))
+	assert outcome == ('timeout' if case == 'silent' else None)
+	if case == 'silent':
+		# one step later than the look, not another 30 s
+		assert late_clock.now - late_clock.start < 71
+
+
+def test_output_that_its_reader_takes_as_the_wait_finds_it_is_no_silence(monkeypatch, late_clock):
+	# after a stop and a continue too: the wait sees output in the pipe, and the next moment its reader has taken it, and not said so
+	# yet. Asked twice, the second answer made a timeout of it
+	task, answers = _started_task(late_clock), [True]
+	late_clock.now += 60
+	monkeypatch.setattr(multiCMD, '_output_waits', lambda streams: bool(answers) and answers.pop())
+	assert not multiCMD._silent(task, 30, ())
+
+
 @pytest.mark.parametrize('exits_after', [0.0005, 0.3], ids=['as-its-output-ends', 'after-its-output-ends'])
 def test_a_wake_starts_the_backoff_again(late_clock, exits_after):
 	# 70 s old, so a step is 0.1 s: its output ends ( the wake ) and it exits a moment later, or 0.3 s later. From the
@@ -403,6 +444,30 @@ def test_a_forked_child_forgets_its_parents_waits():
 
 # ---- the wakeups themselves
 
+@pytest.mark.parametrize('age, step', [(0, 0.1), (59, 0.1), (120, 0.2), (300, 0.5), (3600, 1), (86400, 1)])
+def test_the_step_of_the_caller_grows_with_its_waits_age_where_a_signal_ends_it(monkeypatch, age, step):
+	monkeypatch.setattr(sys, 'platform', 'linux')
+	assert multiCMD._call_step(age, True) == pytest.approx(step)
+	# another thread has nothing to look for
+	assert multiCMD._call_step(age, False) == 1
+	# mcmd asks its stdout's pipe, and a signal's handler that runs only once the wait is over waits no longer than before
+	monkeypatch.setattr(multiCMD._display, 'watch', object())
+	assert multiCMD._call_step(age, True) == 0.1
+	monkeypatch.setattr(multiCMD._display, 'watch', None)
+	monkeypatch.setattr(sys, 'platform', 'darwin')
+	assert multiCMD._call_step(age, True) == 0.1
+
+
+@linux_only
+@pytest.mark.parametrize('how', ['serial', 'pool'])
+def test_a_ctrl_c_ends_the_callers_wait_whatever_its_step(monkeypatch, how):
+	monkeypatch.setattr(multiCMD, '_call_step', lambda age, main: 30)
+	begun = time.monotonic()
+	with pytest.raises(KeyboardInterrupt), sigint_main_after(0.5):
+		run_commands([['sleep', '30']] * 2, max_threads=1 if how == 'serial' else 2, quiet=True)
+	assert time.monotonic() - begun < 5 and not multiCMD._live_procs
+
+
 def _voluntary_switches(tid):
 	with open(f'/proc/self/task/{tid}/status') as f:
 		for line in f:
@@ -411,32 +476,52 @@ def _voluntary_switches(tid):
 	raise AssertionError('no voluntary_ctxt_switches line')
 
 
-@linux_only
-@pytest.mark.slow
-def test_a_long_running_command_wakes_its_wait_about_10_times_a_second(monkeypatch):
-	# the 0.1 s cap is reached at 0.6 s here, not 60 s ( the rule's own steps are tested above ), so the count takes seconds.
-	# A serial run waits on this, the main, thread, whose id is the process's; each wait that blocks is one voluntary
-	# context switch
-	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 6)
-	main, samples = os.getpid(), []
+def _wait_rate(monkeypatch, command, first, last):
+	'''
+	The wakeups a second of a command's _watch, on the thread the command runs on, and of the main thread's wait for that
+	thread, from first to last seconds after the start: each wait that blocks is one voluntary context switch
+	'''
+	tids, samples = [os.getpid()], []
+	real_watch = multiCMD._watch
+	def watch(*args):
+		# ( Python 3.6 and 3.7 have no get_native_id )
+		tids.append(getattr(threading, 'get_native_id', lambda: int(os.path.basename(os.readlink('/proc/thread-self'))))())
+		return real_watch(*args)
+	monkeypatch.setattr(multiCMD, '_watch', watch)
 	def sample():
-		for at in (1.0, 3.0):
+		for at in (first, last):
 			time.sleep(max(0, start + at - time.monotonic()))
-			samples.append((time.monotonic(), _voluntary_switches(main)))
+			samples.append((time.monotonic(), [_voluntary_switches(tid) for tid in tids]))
 	start = time.monotonic()
 	sampler = threading.Thread(target=sample)
 	sampler.start()
-	run_command(['sleep', '3.5'], quiet=True)
+	assert run_command(command, quiet=True, return_code_only=True) == 0
 	sampler.join()
-	(t1, s1), (t2, s2) = samples
-	rate = (s2 - s1) / (t2 - t1)
-	# 10 expected ( 1.79: about 590 ): 9.5 to 10.0 in 30 runs on Python 3.6, 3.11 and 3.14 with 16 busy loops beside the test.
-	# At most 12: a wake may also wait for the GIL, as the sampler wakes, once more for each ( 1 a second over this window ).
-	# At least 8: a cap of 0.15 s would give 6.7 ( 6.5 to 7.0 in 3 runs ), and a late wake adds a few ms to a step, not 25
-	assert 8 <= rate <= 12, rate
+	(t1, main1, watch1), (t2, main2, watch2) = [(at, *switches) for at, switches in samples]
+	return (watch2 - watch1) / (t2 - t1), (main2 - main1) / (t2 - t1)
+
+
+# ( Python 3.6 and 3.7 before Linux 3.17, CentOS 7's: a thread cannot tell its own number )
+knows_its_tid = pytest.mark.skipif(not hasattr(threading, 'get_native_id') and not os.path.exists('/proc/thread-self'), reason='no thread number')
 
 
 @linux_only
+@knows_its_tid
+@pytest.mark.slow
+def test_a_long_running_command_wakes_its_wait_about_10_times_a_second(monkeypatch):
+	# the 0.1 s cap is reached at 0.6 s here, not 60 s ( the rule's own steps are tested above ), so the count takes seconds
+	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 6)
+	rate, main = _wait_rate(monkeypatch, ['sleep', '3.5'], 1.0, 3.0)
+	# 10 expected ( 1.79: about 590 ): 9.5 to 10.0 in 30 runs on Python 3.6, 3.11 and 3.14 with 16 busy loops beside the test.
+	# At most 12: a wake may also wait for the GIL, as the sampler wakes, once more for each ( 1 a second over this window ).
+	# At least 8: a cap of 0.15 s would give 6.7 ( 6.5 to 7.0 in 3 runs ), and a late wake adds a few ms to a step, not 25.
+	# The caller's own steps grow on, a 6th of the wait's age here: 6 or 7 in these two seconds, 3.3 a second ( 10 to 20 with
+	# steps of 0.1 s )
+	assert 8 <= rate <= 12 and main <= 7, (rate, main)
+
+
+@linux_only
+@knows_its_tid
 @pytest.mark.slow
 def test_after_an_output_stream_ends_the_wait_wakes_10_times_a_second_again(monkeypatch):
 	# the 0.1 s cap is reached at 2 s here, not 60 s, and the backoff after a wake ends 33 ms after it, not 0.98 s ( the
@@ -444,18 +529,6 @@ def test_after_an_output_stream_ends_the_wait_wakes_10_times_a_second_again(monk
 	# 0.2 to 1.2 s after the close its wait wakes 10 times a second, where 1.80 started its steps over from the close
 	# ( a 20th of 0.2 to 1.2 s: about 36 wakeups in that second )
 	monkeypatch.setattr(multiCMD, '_WATCH_SHARE', 20)
-	main, samples = os.getpid(), []
-	def sample():
-		for at in (2.7, 3.7):
-			time.sleep(max(0, start + at - time.monotonic()))
-			samples.append((time.monotonic(), _voluntary_switches(main)))
-	start = time.monotonic()
-	sampler = threading.Thread(target=sample)
-	sampler.start()
-	task = run_command(['sh', '-c', 'sleep 2.5; exec 2>&-; sleep 2'], quiet=True, return_object=True)
-	sampler.join()
-	assert task.returncode == 0
-	(t1, s1), (t2, s2) = samples
-	rate = (s2 - s1) / (t2 - t1)
+	rate, _ = _wait_rate(monkeypatch, ['sh', '-c', 'sleep 2.5; exec 2>&-; sleep 2'], 2.7, 3.7)
 	# the bounds of the test above, for the same reasons
 	assert 8 <= rate <= 12, rate

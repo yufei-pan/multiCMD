@@ -295,6 +295,97 @@ def test_a_stdout_that_works_changes_nothing(tmp_path, kind):
 		assert (tmp_path / 'out').read_text().count('Running command') == 2
 
 
+_STALLED = r'''
+import fcntl, os, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+read, write = os.pipe()
+# ( F_SETPIPE_SZ: 4 KB, so that little output fills it )
+fcntl.fcntl(write, 1031, 4096)
+sys.stdout = os.fdopen(write, 'w')
+taken = []
+def reader():
+	# a pager left on its first page, a terminal held with Ctrl-S: nothing is read for three times the timeout, then all of it
+	time.sleep(3)
+	while True:
+		data = os.read(read, 65536)
+		if not data:
+			return
+		taken.append(len(data))
+thread = threading.Thread(target=reader)
+thread.start()
+tasks = multiCMD.run_commands([sys.argv[2:]] * 2, timeout=1, max_threads=2, return_object=True)
+sys.stdout.close()
+thread.join()
+sys.stdout = sys.__stdout__
+print([task.returncode for task in tasks], [len(task.stdout) for task in tasks], sum(taken) > sum(len(task.stdout) for task in tasks) * 50)
+'''
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='sets the size of a pipe')
+@pytest.mark.parametrize('lines', [5000, 700], ids=['blocked in its own pipe', 'has exited'])
+def test_a_stdout_that_stalls_is_not_the_commands_silence(lines):
+	# up to 1.84 a command was killed as silent ( 124, `Timeout!` ) while multiCMD's own stdout took nothing for the length of the
+	# timeout: its reader was held up in the display. 255 KB of output fill the command's own pipe ( 64 KB ), and it is held up
+	# too; 36 KB fit there: it has exited, and what it printed is still to be shown
+	proc = subprocess.run([sys.executable, '-c', _STALLED, str(MULTICMD_PY.parent), 'sh', '-c', 'yes %s | head -n %d' % ('x' * 50, lines)],
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+	assert proc.stdout.strip() == '[0, 0] [%d, %d] True' % (lines, lines), (proc.stdout, proc.stderr)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='sets the size of a pipe')
+def test_a_command_that_is_silent_times_out_while_stdout_stalls():
+	# one that prints nothing, beside one whose lines hold up the display: within its 1 s and the kill, not after the 3 s stall ( the
+	# first of the two, so that it has begun by then )
+	script = _STALLED.replace('[sys.argv[2:]] * 2', "[['sleep', '30'], sys.argv[2:]]")
+	script = script.replace('print([', 'print(tasks[0].end_time - tasks[0].start_time < 2.5, [')
+	proc = subprocess.run([sys.executable, '-c', script, str(MULTICMD_PY.parent),
+		'sh', '-c', 'yes %s | head -n 700' % ('x' * 50)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+	assert proc.stdout.strip() == 'True [124, 0] [0, 700] True', (proc.stdout, proc.stderr)
+
+
+@posix_only
+@pytest.mark.slow
+def test_a_stop_and_a_continue_of_mcmd_is_not_the_commands_silence():
+	# ( Ctrl-Z, then fg ) the commands are in groups of their own and print on, and mcmd finds their output when it goes on.
+	# 1.84 took its own pause for their silence in 1 of 10 runs, whichever thread woke first: ten at once, three times
+	command = "sh -c 'i=0; while [ $i -lt 40 ]; do echo $i; sleep 0.1; i=$((i+1)); done'"
+	for _ in range(3):
+		procs = [subprocess.Popen([sys.executable, str(MULTICMD_PY), '-q', '--no-pty', '-t', '2', command], stdout=subprocess.DEVNULL,
+			stderr=subprocess.DEVNULL) for _ in range(10)]
+		time.sleep(1)
+		for proc in procs:
+			proc.send_signal(signal.SIGSTOP)
+		time.sleep(2.5)
+		for proc in procs:
+			proc.send_signal(signal.SIGCONT)
+		assert [proc.wait(60) for proc in procs] == [0] * 10
+
+
+@posix_only
+def test_a_stdout_that_another_program_left_non_blocking_loses_nothing():
+	# the flag is the pipe's own, set by a program that shared it before mcmd. Up to 1.84 the first write that found the pipe
+	# full failed with EAGAIN, and the output was dropped from there on
+	read, write = os.pipe()
+	os.set_blocking(write, False)
+	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), 'seq 1 200000'], stdin=subprocess.DEVNULL, stdout=write,
+		stderr=subprocess.PIPE)
+	os.close(write)
+	try:
+		with os.fdopen(read, 'rb') as out:
+			assert select.select([out], [], [], 20)[0]
+			# read only once it is full: seq prints 1.3 MB, a pipe holds 64 KB
+			time.sleep(0.5)
+			text = out.read()
+		_, err = proc.communicate(timeout=30)
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+			proc.communicate()
+	assert (proc.returncode, err) == (0, b'')
+	assert text.count(b'\n') > 200000 and b'\n200000\n' in text
+
+
 @posix_only
 def test_a_socket_its_peer_reset_ends_the_cli_by_sigpipe_and_stops_its_commands(tmp_path):
 	# a TCP client that goes away with a reset ( SO_LINGER 0 ): the next write gets ECONNRESET, a reader that quit. 1.62 raised it
@@ -449,13 +540,24 @@ def test_a_lost_stdout_points_at_devnull_and_says_so_once(tmp_path, monkeypatch,
 	assert err.count(LOST) == 1 and len(lost_lines(err)) == 1
 
 
+class WrappedFailingStdout(FailingStdout):
+	'''The same with a flush() that goes by another name, as that of tempfile.NamedTemporaryFile's files does'''
+	flush = lambda self: FailingStdout.flush(self)
+
+
+@pytest.mark.parametrize('stdout, error', [
+	pytest.param(FailingStdout, OSError(errno.EIO, 'Input/output error'), id='EIO'),
+	# ( what paramiko's channel says once it is closed )
+	pytest.param(FailingStdout, OSError('Socket is closed'), id='no errno'),
+	pytest.param(WrappedFailingStdout, OSError(errno.ENOSPC, 'No space left on device'), id='wrapped flush'),
+])
 @pytest.mark.parametrize('kwargs', [{}, {'max_threads': 2}], ids=['serial', 'pool'])
-def test_the_library_runs_every_command_when_stdout_fails(tmp_path, monkeypatch, capfd, kwargs):
+def test_the_library_runs_every_command_when_stdout_fails(tmp_path, monkeypatch, capfd, kwargs, stdout, error):
 	# a program that imports multiCMD, not quiet, on a stdout that fails ( hpcp's mkfs runs so ): 1.62 counted each command whose
 	# header could not be written as failed ( -1 ) without running it, and a reader's failed line left a traceback
 	fd = os.open(str(tmp_path / 'out'), os.O_WRONLY | os.O_CREAT)
 	try:
-		monkeypatch.setattr(sys, 'stdout', FailingStdout(fd, OSError(errno.EIO, 'Input/output error')))
+		monkeypatch.setattr(sys, 'stdout', stdout(fd, error))
 		tasks = multiCMD.run_commands([[sys.executable, '-c', 'print(%d)' % i] for i in range(4)], return_object=True, **kwargs)
 	finally:
 		monkeypatch.undo()

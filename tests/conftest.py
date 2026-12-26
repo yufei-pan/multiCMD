@@ -14,6 +14,10 @@ import multiCMD
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MULTICMD_PY = PACKAGE_ROOT / "multiCMD.py"
 
+# the programs that the tests start write to a buffered stdout, whatever the runner's environment asks for: what an unbuffered one
+# fails with, and when, is not the same
+os.environ.pop('PYTHONUNBUFFERED', None)
+
 
 @pytest.fixture(autouse=True)
 def restore_module_globals():

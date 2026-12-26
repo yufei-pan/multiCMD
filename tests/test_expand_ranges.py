@@ -1,3 +1,5 @@
+import pytest
+
 from multiCMD import _expand_ranges, _expand_ranges_fast, run_commands
 
 
@@ -54,6 +56,22 @@ def test_hex_ranges_keep_padding_and_case():
 	assert _expand_ranges('n[08-0b]') == ['n08', 'n09', 'n0a', 'n0b']
 	assert _expand_ranges('n[08-0B]') == ['n08', 'n09', 'n0A', 'n0B']
 	assert _expand_ranges('[a-10]') == ['a', 'b', 'c', 'd', 'e', 'f', '10']
+
+
+@pytest.mark.parametrize('text, expanded', [
+	('ssh [db-1,db-2,web-1] uptime', ['ssh db-1 uptime', 'ssh db-2 uptime', 'ssh web-1 uptime']),
+	('train --lr [1e-5,3e-4]', ['train --lr 1e-5', 'train --lr 3e-4']),
+	('logs-[2024-11,2024-12].tgz', ['logs-2024-11.tgz', 'logs-2024-12.tgz']),
+	('rm -rf /scratch/run[10-5]', ['rm -rf /scratch/run10-5']),
+	('x[c-a]', ['xc-a']), ('x[A-c]', ['xA-c']), ('x[0f-0a]', ['x0f-0a']),
+	('[n:0]host[1-n]', ['host1-n']), ('x[{()}]', ['x{()}']),
+	('node[1-3,9-7]', ['node1', 'node2', 'node3', 'node9-7']),
+])
+def test_what_names_nothing_stays_as_it_is_written(text, expanded):
+	# read as a range, its end comes before its start ( "db" is hex ). Up to 1.84 it was dropped, and the command ran on what was
+	# left of the line: `rm -rf /scratch/run`, web-1 alone
+	assert _expand_ranges(text) == expanded
+	assert run_commands([['echo'] + text.split()], parse=True, quiet=True) == [[line] for line in expanded]
 
 
 def test_range_with_an_empty_end_is_a_plain_token():

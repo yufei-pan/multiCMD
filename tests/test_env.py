@@ -429,22 +429,10 @@ open(%r, 'w').write(repr((task.returncode, sorted(task.stdout))))
 		assert 'A=x' in eval(out.read_text())[1] and 'PATH=' + os.environ['PATH'] in eval(out.read_text())[1], fd
 
 
-def _handed_over():
-	'''The read end of a pipe holding the byte with which a caller hands the exec wrapper its command ( see _popen )'''
-	r, w = os.pipe()
-	os.write(w, b'1')
-	os.close(w)
-	return r
-
-
 def _run_wrapper(code, count, command, **kwargs):
-	'''Run the exec wrapper ( or code that execs it ) as _spawn_process does, the command handed over'''
-	r = _handed_over()
-	try:
-		return subprocess.run([sys.executable, '-I', '-S', '-c', code, count, str(r)] + command, pass_fds=(r,),
-			stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=30, **kwargs)
-	finally:
-		os.close(r)
+	'''Run the exec wrapper ( or code that execs it ) as _spawn_process does'''
+	return subprocess.run([sys.executable, '-I', '-S', '-c', code, count, '-'] + command,
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=30, **kwargs)
 
 
 def test_a_missing_part_of_the_environment_stops_the_wrapper_before_it_runs_anything(tmp_path):
@@ -455,32 +443,6 @@ def test_a_missing_part_of_the_environment_stops_the_wrapper_before_it_runs_anyt
 		assert proc.returncode == 126, (count, proc.stderr)
 		assert 'incomplete environment' in proc.stderr
 		assert not marker.exists()
-
-
-def test_an_interrupt_between_the_spawn_and_the_registration_leaves_no_half_started_command(launcher, monkeypatch, tmp_path):
-	# the environment travels with the exec itself: whenever the spawn is cut short, the command either never ran or has all of it
-	marker = tmp_path / 'env'
-	real_register = multiCMD._register
-	procs = []
-	def interrupt(proc, pgid):
-		real_register(proc, pgid)
-		procs.append(proc)
-		raise KeyboardInterrupt
-	monkeypatch.setattr(multiCMD, '_register', interrupt)
-	try:
-		with pytest.raises(KeyboardInterrupt):
-			run_command(['sh', '-c', 'sleep 0.3; echo "[$A][$B]" > ' + str(marker)], quiet=True, extra_env={'A': 'a', 'B': 'b'}, timeout=5)
-		multiCMD.kill_all()
-		multiCMD.join_threads(timeout=5)
-	finally:
-		# the interrupt came before the command was reaped: reap this test's own and unregister it, nothing else
-		for proc in procs:
-			multiCMD._live_procs.pop(proc, None)
-			proc.kill()
-			proc.wait(timeout=10)
-			proc.stdout.close()
-			proc.stderr.close()
-	assert not marker.exists() or marker.read_text() == '[a][b]\n'
 
 
 def test_a_parent_that_restored_the_default_sigpipe_is_not_killed(launcher):

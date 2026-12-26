@@ -1,9 +1,11 @@
+import os
 import sys
 import time
+from fractions import Fraction
 
 import pytest
 
-from multiCMD import run_command
+from multiCMD import AsyncExecutor, join_threads, run_command, run_commands
 
 
 def test_echo_stdout_list():
@@ -12,6 +14,17 @@ def test_echo_stdout_list():
 
 def test_string_command_form():
 	assert run_command("echo hello", quiet=True) == ["hello"]
+
+
+def test_a_path_and_bytes_in_a_list_are_the_path_they_stand_for(tmp_path):
+	# up to 1.84 the command got their repr: `rm -f` of a Path returned 0 and the file stayed
+	kept, gone = tmp_path / 'kept', tmp_path / 'gone'
+	kept.touch()
+	gone.touch()
+	assert run_command(['rm', '-f', gone], quiet=True, return_code_only=True) == 0
+	assert [path.name for path in tmp_path.iterdir()] == ['kept']
+	assert run_command(['ls', os.fsencode(str(kept)), kept], quiet=True) == [str(kept)] * 2
+	assert run_command(['printf', '%s|', 1, 2.5, None, True, Fraction(1, 2)], quiet=True) == ['1|2.5|None|True|1/2|']
 
 
 def test_dry_run_empty():
@@ -52,6 +65,28 @@ def test_timeout_silent_command():
 	)
 	assert task.returncode == 124
 	assert task.stderr and task.stderr[-1].strip().startswith("Timeout!")
+
+
+@pytest.mark.parametrize('how', ['serial', 'pool', 'fire-and-forget', 'executor'])
+def test_a_timeout_that_is_no_number_is_refused_before_anything_runs_and_none_is_no_timeout(tmp_path, how):
+	# up to 1.84 it was met at the first look at the running command: a serial call killed the command and raised TypeError, and a
+	# pool's workers died of it one by one, with the call returning as usual
+	def run(timeout):
+		commands = [['touch', str(tmp_path / f'{timeout}{i}')] for i in range(3)]
+		if how == 'executor':
+			executor = AsyncExecutor(max_threads=2, timeout=timeout)
+			tasks = executor.run_commands(commands)
+			executor.wait()
+		else:
+			tasks = run_commands(commands, timeout=timeout, max_threads=2 if how == 'pool' else 1, quiet=True, return_object=True,
+				wait_for_return=how != 'fire-and-forget')
+			join_threads()
+		return [task.returncode for task in tasks]
+	for timeout, error in (('soon', ValueError), ([1], TypeError)):
+		with pytest.raises(error):
+			run(timeout)
+	assert list(tmp_path.iterdir()) == []
+	assert run(None) == run('5') == [0] * 3
 
 
 @pytest.mark.slow

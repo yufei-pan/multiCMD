@@ -45,29 +45,6 @@ _HEAD = r'''
 import json, os, resource, subprocess, sys, threading, time
 root, limit, args = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
-if sys.version_info < (3, 11):
-	# Popen before 3.11 keeps what its _get_handles opened before the pipe that failed ( 3.11 closes it ): closed here as
-	# 3.11 does, so that what a case finds left open is multiCMD's own. The leak is Popen's, not multiCMD's: a start that
-	# fails for good leaves at most one more of it than 1.80's did, and a run of many starts far fewer ( 3 to 4 left open
-	# against 13 and 463 in 1,000 )
-	_get_handles = subprocess.Popen._get_handles
-	def _closing_get_handles(self, stdin, stdout, stderr):
-		try:
-			return _get_handles(self, stdin, stdout, stderr)
-		except OSError:
-			tb = sys.exc_info()[2]
-			while tb is not None and tb.tb_frame.f_code is not _get_handles.__code__:
-				tb = tb.tb_next
-			if tb is not None:
-				names = {'p2c': stdin, 'c2p': stdout, 'err': stderr}
-				fds = [tb.tb_frame.f_locals.get(name + end, -1) for name in names if names[name] == subprocess.PIPE
-					for end in ('read', 'write')]
-				fds.append(self.__dict__.pop('_devnull', -1))
-				for fd in fds:
-					if fd != -1:
-						os.close(fd)
-			raise
-	subprocess.Popen._get_handles = _closing_get_handles
 '''
 
 _IMPORT = r'''
@@ -248,7 +225,7 @@ launcher, pty = args[0], args[1] == 'pty'
 multiCMD._HAS_PROCESS_GROUP = launcher == 'native'
 import shutil
 results = []
-# room for nothing, for part of a start ( the pty, the hand-over pipe, /dev/null, the output pipes, Popen's error pipe ),
+# room for nothing, for part of a start ( the pty, /dev/null, the output pipes, Popen's error pipe ),
 # and for a whole one
 for room in range(0, 13):
 	for command in (['true'], [shutil.which('true')]):
@@ -265,12 +242,14 @@ report(results=results)
 '''
 
 
+@pytest.mark.skipif(not multiCMD._STARTS_MAY_WAIT and sys.version_info < (3, 9),
+	reason='a thread ends by pthread_exit here, and libgcc_s.so.1 cannot be loaded ahead: glibc aborts the process, as for 1.80')
 @pytest.mark.parametrize('pty', ['pipes', 'pty'])
 @pytest.mark.parametrize('launcher', ['native', 'wrapper'])
 def test_a_start_that_finds_no_descriptor_and_nothing_to_wait_for_fails_at_once(launcher, pty):
 	if launcher == 'native' and sys.version_info < (3, 11):
 		pytest.skip('Popen(process_group=) needs Python 3.11+')
-	# a serial run, on the main thread, with no other command of multiCMD's: nothing would give a descriptor back
+	# a serial run, with no other command of multiCMD's: nothing would give a descriptor back
 	out, err = run_child(_ROOMS, launcher, pty)
 	for room, command, code, first_line, on_pty, took, unchanged in out['results']:
 		case = (room, command, code, first_line)
@@ -314,36 +293,33 @@ def test_commands_on_threads_fail_at_once_when_the_program_holds_every_descripto
 
 _LOOK = r'''
 results = []
-for wrapper in (False, True):
-	multiCMD._HAS_PROCESS_GROUP = not wrapper
-	for room in range(0, 14):
-		held = hold_all_but(room)
-		before = open_fds()
-		free = multiCMD._descriptors_free()
-		after = open_fds()
-		for fd in held:
-			os.close(fd)
-		results.append([wrapper, room, free, after == before])
+for room in range(0, 14):
+	held = hold_all_but(room)
+	before = open_fds()
+	free = multiCMD._descriptors_free()
+	after = open_fds()
+	for fd in held:
+		os.close(fd)
+	results.append([room, free, after == before])
 report(results=results)
 '''
 
 
 def test_a_look_for_free_descriptors_closes_what_it_opened_wherever_it_fails():
 	out, _ = run_child(_LOOK)
-	for wrapper, room, free, unchanged in out['results']:
-		# A start holds 7 descriptors at most ( Popen's /dev/null, its two output pipes and its error pipe ) and the exec
-		# wrapper's hand-over pipe 2 more: the look wants one descriptor more than that, 8 and 10. Literals, so that a wrong
-		# _START_PIPES fails here and not only as a livelock of the starts under _ROOMS
-		assert free == (room >= (10 if wrapper else 8)), (wrapper, room, free)
-		assert unchanged, (wrapper, room)
+	for room, free, unchanged in out['results']:
+		# A start holds 7 descriptors at most ( Popen's /dev/null, its two output pipes and its error pipe ), through the exec
+		# wrapper too: the look wants one more than that. A literal, so that a wrong _START_PIPES fails here and not only as a
+		# livelock of the starts under _ROOMS
+		assert free == (room >= 8), (room, free)
+		assert unchanged, room
 
 
-def test_a_look_for_free_descriptors_lets_a_handler_exception_through(monkeypatch):
-	# TimeoutError, the program's own timeout say, is an OSError: it is not a lack of descriptors
+def test_a_look_for_free_descriptors_raises_what_is_no_lack_of_them(monkeypatch):
 	def pipe():
-		raise TimeoutError('the program own timeout')
+		raise OSError(errno.EPERM, os.strerror(errno.EPERM))
 	monkeypatch.setattr(os, 'pipe', pipe)
-	with pytest.raises(TimeoutError):
+	with pytest.raises(PermissionError):
 		multiCMD._descriptors_free()
 
 
@@ -353,31 +329,6 @@ def test_a_look_for_free_descriptors_finds_none_in_either_table(monkeypatch, err
 		raise OSError(error, os.strerror(error))
 	monkeypatch.setattr(os, 'pipe', pipe)
 	assert not multiCMD._descriptors_free()
-
-
-_HANDOVER = r'''
-# the exec wrapper's hand-over pipe, where the program has closed 0, 1 and 2: the pipe's ends are numbered from 0, and the
-# read end is moved up past 2 by a dup each, which meets the limit with only those three free
-sys.stdout, sys.stderr = os.fdopen(os.dup(1), 'w'), os.fdopen(os.dup(2), 'w')
-held = hold_all_but(0)
-for fd in (0, 1, 2):
-	os.close(fd)
-before = open_fds()
-try:
-	multiCMD._handover_pipe()
-except OSError as e:
-	error = e.errno
-else:
-	error = None
-report(error=error, left_open=sorted(set(open_fds()) - set(before)))
-'''
-
-
-def test_the_handover_pipe_leaves_nothing_open_when_it_meets_the_limit():
-	out, _ = run_child(_HANDOVER)
-	assert out['error'] == errno.EMFILE
-	# 1.80: its two ends, and the ones it moved on from, stayed open
-	assert out['left_open'] == []
 
 
 _ENFILE = r'''
@@ -489,11 +440,11 @@ class RecordingGate:
 	def locked(self):
 		return self.lock.locked()
 gate = multiCMD._fd_gate = RecordingGate()
-# five commands give back 10 descriptors as they end: room for a look ( 8, or 10 with the exec wrapper )
+# five commands give back 10 descriptors as they end: room for a look ( 8 )
 first = multiCMD.run_commands([['sleep', '1.5']] * 5, max_threads=0, quiet=True, return_object=True, wait_for_return=False)
 wait_until(lambda: all(task.start_time for task in first))
 held = hold_all_but(1)
-# on a thread it meets the limit and holds the gate as it waits; the main thread's serial start then waits beside it
+# it meets the limit and holds the gate as it waits; the main thread's serial start then queues behind it, on its own thread
 behind = multiCMD.run_commands([['true']], quiet=True, return_object=True, wait_for_return=False)[0]
 wait_until(lambda: gate.locked())
 serial = multiCMD.run_command(['true'], quiet=True, return_object=True)
@@ -520,7 +471,7 @@ def test_a_start_waits_behind_running_commands_and_the_main_thread_takes_no_gate
 		assert began + 1.0 <= start < ended + 1
 	# both starts waited ( one that looks again when a start on another thread took its room first waits once more: not pinned )
 	assert out['waited'] >= 2
-	# the main thread looks for itself: a Ctrl-C there could leave a lock held
+	# never on the main thread: a Ctrl-C there could leave a lock held
 	assert out['main'] == 0 and out['others'] >= 1
 
 
@@ -784,7 +735,7 @@ held = hold_all_but(0)
 begun = time.monotonic()
 tasks = []
 if mode == 'serial':
-	# ( a start that waits is ended by the alarm, which raises into it )
+	# ( a start that waits is ended by the alarm, which raises into the wait for it, and stops it )
 	import signal
 	def handler(signum, frame):
 		raise TimeoutError('the start waited')
@@ -814,7 +765,7 @@ report(may_wait=multiCMD._STARTS_MAY_WAIT, codes=[task.returncode for task in ta
 @before_3_14
 @pytest.mark.parametrize('mode', ['serial', 'thread', 'foreign'])
 def test_without_the_load_no_start_waits_for_descriptors(mode):
-	if mode != 'serial' and sys.version_info < (3, 9):
+	if sys.version_info < (3, 9):
 		pytest.skip('a thread ends by pthread_exit here: with every descriptor taken glibc aborts the process, as for 1.80')
 	out, _ = run_child(_NO_LOAD, mode, before="sys.modules['_ctypes'] = None\n")
 	assert out['may_wait'] is False
@@ -929,7 +880,7 @@ report(result=result, raised=raised)
 
 @needs_wait
 def test_a_programs_own_handler_exception_during_a_wait_for_descriptors_is_raised():
-	# a serial run on the main thread waits for the room that another command gives back, with 1.7 s to go
+	# a serial run waits, on the thread of its command, for the room that another command gives back, with 1.7 s to go
 	out, _ = run_child(_ALARM)
 	# 1.81's build recorded it as the start's failure ( -1, with the message ), and the alarm was gone
 	assert out['result'] is None, out
@@ -1165,8 +1116,8 @@ def spawn_meeting_the_limit_twice(argv, *more, **kwargs):
 		no_room_until[0] = time.monotonic() + 0.1
 		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 	return spawn(argv, *more, **kwargs)
-def descriptors_free_later(pipes=None):
-	return time.monotonic() >= no_room_until[0] and descriptors_free(pipes)
+def descriptors_free_later(*pipes):
+	return time.monotonic() >= no_room_until[0] and descriptors_free(*pipes)
 multiCMD._spawn = spawn_meeting_the_limit_twice
 multiCMD._descriptors_free = descriptors_free_later
 # ( another command that runs for 2 s: the start's two waits take 0.2 s and its steps, so the command still runs when it

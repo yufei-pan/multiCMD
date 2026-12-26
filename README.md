@@ -40,7 +40,8 @@ multicmd
 
 You can also just drop `multiCMD.py` into your project and import it directly.
 
-On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier with `No such file or directory: .../bin/multicmd`.
+On a Mac, `pip` stops at an upgrade from, or an uninstall of, 1.83 and earlier with `No such file or directory: .../bin/multicmd`
+([reported to pip](https://github.com/pypa/pip/issues/14550)).
 Remove that file if it is still there and run the same command again, once: later releases have a wheel for macOS, with which both
 go through. With `pipx`, uninstall and install again; `uv` needs none of this. On a case-sensitive volume that wheel has no
 `multiCMD`: use `multicmd`.
@@ -99,7 +100,7 @@ exit status:
   N      one command: its own exit code ( killed by signal S: 128+S )
   N      several commands: how many failed, capped at 101
   2      usage error
-  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP )
+  130    interrupted with Ctrl-C ( 128+S after SIGTERM / SIGHUP / SIGQUIT )
   141    stdout closed ( `mcmd ... | head` ): commands stopped, ended by SIGPIPE ( 1 on Windows )
 ```
 
@@ -183,9 +184,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > it). Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails (`Too many open files`)
 > only when no other command is left to give descriptors back. With a Python before 3.14 on glibc where `_ctypes`
 > or `libgcc_s.so.1` is missing, multiCMD cannot load that library at import, and a start that meets the limit fails at
-> once, as in 1.80. On a Python before 3.11, a start that fails inside Python's own subprocess code leaves some of its
-> descriptors open, so a program that keeps starting commands at the limit loses more each time
-> ([limitations](docs/limitations.md#before-python-311-a-start-that-fails-at-the-open-file-limit-leaves-descriptors-open)).
+> once, as in 1.80.
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -196,21 +195,32 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | Exactly one command (after `-p` expansion and input files) | its own exit code; killed by signal N → `128+N` |
 | Several commands | the number that failed, capped at `101` |
 | Usage error (bad option, unbalanced quote, no commands) | `2` |
-| Ctrl-C | `130` (`128+N` after SIGTERM / SIGHUP) |
+| Ctrl-C | `130` (`128+N` after SIGTERM / SIGHUP / SIGQUIT, the last from `Ctrl-\`) |
 | stdout has no reader (`mcmd ... \| head`) | ended by SIGPIPE, which a shell reports as `141`; `1` on Windows |
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
+A Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops the commands at once, but while stdout takes nothing (a pager left on its first page)
+`mcmd` itself stays until that is read or closed ([limitations](docs/limitations.md#after-a-stop-mcmd-stays-while-nobody-takes-its-stdout)).
+
 ### Input files and templates
 
-`-f FILE` reads one command per line (blank lines and `#` comments are skipped).
+`-f FILE` reads one command per line (blank lines and `#` comments are skipped, a comment behind a command too, as in a
+shell script).
 `-a FILE` turns each positional command into a template and runs it once per line of
 FILE, with `{}` replaced by the line; a template without `{}` gets the line as its
 last argument. `-` reads stdin. The line always stays one argument, and with `-p` only
 the template is range-expanded, never the line.
 
 With `--shell`, an `-a` line is never pasted into the shell code: it is passed to
-`/bin/sh -c` as `"$1"`, so `{}` may be written bare, as `"{}"` or as `'{}'`, and the
-line is still only data. A dry run shows this as `/bin/sh -c 'echo "$1"' mcmd LINE`.
+`/bin/sh -c` as `"$1"`, so `{}` may be written bare, as `"{}"` or as `'{}'`, and is one
+argument either way. Only straight inside `$(( ))` it becomes a number, which mcmd reads itself and
+writes in decimal: the line has to be a whole number, as `-3` or `0x1F`, and `08` and `010` are 8
+and 10 (`seq -w`). Digits or a base next to the `{}` belong to its number (`{}000`, `10#{}`);
+right behind a name, `$v` or `$( )` it is none (`${v}{}`). Where there is no whole number, the command
+does not run, says so and exits 2. Whatever else reads the argument, or a piece of it, as code or as
+a sum still does (`eval`, `sh -c`, a command for `ssh`, `let` and the shell's other arithmetic, a
+`$( )` inside `$(( ))`): put only lines you trust there. A dry run shows this as
+`/bin/sh -c 'echo "$1"' mcmd LINE`.
 
 ### Output in parallel runs
 
@@ -256,6 +266,8 @@ Notes:
 
 - Decimal padding follows the **shorter** endpoint, so `[0-10]` yields
   `0..10` (unpadded) while `[01-10]` yields `01..10`.
+- A range counts up. What would count down stays as it is written: `run[10-5]` is `run10-5`, and `[db-1]` and `[1e-5]`, which
+  read as hexadecimal, are `db-1` and `1e-5`.
 - `name:value` inside brackets assigns a variable (the bracket itself produces
   no output) that later brackets can reference.
 - Variables are shared by the commands of one call (one `mcmd` run, one `run_commands`
@@ -443,11 +455,12 @@ between plain `sudo` and `sudo -n` (as for `mcmd --sudo` above).
 `timeout` is an **inactivity timeout**, not a maximum total runtime. A command is
 killed once it has produced **no output at all** on stdout or stderr for `timeout`
 seconds. Any byte counts, including a progress line redrawn with `\r` and a partial
-line without a newline.
+line without a newline. A command whose output waits to be read is not silent: a pager left on
+its first page, a terminal held with Ctrl-S or a stopped `mcmd` does not time it out (not on Windows).
 
 On timeout, the command **and everything it started** are killed, the task's return
 code is set to `124`, and `Timeout!` is appended to its stderr. `timeout=0` (the
-default, in the API and on the command line) disables it.
+default, in the API and on the command line) disables it, and so does `None`.
 
 ## Process groups and signals
 
@@ -464,7 +477,7 @@ Ctrl-C (or a SIGTERM handler's `sys.exit()`) in a call waiting on the main threa
 and `AsyncExecutor`'s `wait()`, `join()` and `stop()` included, stops its commands (`join_threads()` with no list:
 those of the fire-and-forget threads tracked when the Ctrl-C lands; with a list, only those threads'), skips the
 queued ones and re-raises, giving them up to 5 s to exit; a second Ctrl-C ends that wait at once. `mcmd` stops its
-commands on SIGTERM / SIGHUP (unless started with them ignored, as under `nohup`), and when its stdout
+commands on SIGTERM / SIGHUP / SIGQUIT (unless started with them ignored, as under `nohup`), and when its stdout
 has no reader (see [When stdout fails](#when-stdout-fails)). At interpreter exit
 the commands still running are killed (a Ctrl-C while that waits for them kills them at once), and a command queued, or
 waiting for descriptors, on one of multiCMD's threads fails (-1,
@@ -477,8 +490,9 @@ command the exit cut or killed prints no failure line, no closing line of dashes
 `Process exited` line; tasks record it all. A call made on the main thread from an `atexit` handler after the hook runs
 as usual, and shows its commands while it waits for them; one it does not wait for (`wait_for_return=False`) runs
 quiet, and so do an `AsyncExecutor`'s commands, waited for or not (its dry runs too). `join()`'s report and the lines of
-`run_commands(dry_run=True)` still show. On macOS with Python before 3.10, such a handler that starts a command without
-waiting and returns at once can end the program with SIGSEGV
+`run_commands(dry_run=True)` still show. A command from a `__del__` that runs later still, as the interpreter ends, fails
+(-1; an `AsyncExecutor`'s call raises `RuntimeError`): no thread starts then. On macOS with Python before 3.10, such an
+`atexit` handler that starts a command without waiting and returns at once can end the program with SIGSEGV
 ([limitations](docs/limitations.md#on-macos-before-python-310-a-later-atexit-handlers-command-not-waited-for-can-end-the-program-with-sigsegv)).
 A program that handles SIGTERM itself, or runs
 multiCMD from its own threads (where Ctrl-C never arrives), can call `multiCMD.kill_all()` from its
@@ -486,33 +500,20 @@ handler. A command not seen to exit a second after SIGKILL is no longer tracked;
 stderr, unless quiet. A child made by `os.fork()` stops none of its parent's commands, at its exit or with `kill_all()`;
 it stops its own.
 
-multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP handlers and ignores SIGTTIN / SIGTTOU,
-nothing else). What your handler raises while a call waits for its commands is handled as a Ctrl-C.
+multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP / SIGQUIT handlers, ignores SIGTTIN / SIGTTOU and sets
+SIGCHLD back to its default, nothing else). A program whose parent ignores SIGCHLD does that last itself, or every command
+exits 0 for it, as for `subprocess`: `signal.signal(signal.SIGCHLD, signal.SIG_DFL)`. What your handler raises while a call waits for its commands is handled as a Ctrl-C.
 
-A command is registered from the moment `Popen` returns it. Before Python 3.11 the exec wrapper runs
-the command only once it is registered, so a Ctrl-C that Python raises inside `Popen` as a serial run
-starts a command keeps that command from running at all; on 3.11+ such a Ctrl-C (a window of some
-50-70 µs per start) can leave it running, unknown to `kill_all()`. Two Ctrl-Cs microseconds apart can leave a command running, still registered, until
-`kill_all()` or the exit stops it. On Python 3.6-3.9, which raise a Ctrl-C at nearly any instruction,
-even one at a few points between the steps of a run can leave its command registered but not signalled.
-On Python 3.6-3.9 and 3.14 a Ctrl-C at the wrong instruction of a `with` on a C-level lock can leave it held: one of
-`threading`'s, in your program's own code, can hang the program as its threads end (CPython's own; multiCMD starts
-its threads where no handler runs), and one of multiCMD's (an `AsyncExecutor`'s queue, the live output) hangs that
-executor, or the next call that is not quiet, if the program keeps going.
-A Python-level primitive such as `threading.Semaphore` or `Condition` is reached on every Python, 3.10 to 3.13
-included: if your program passes its own `Semaphore` as `sem=` to a serial `run_command()` or `run_commands()` on the
-main thread, and keeps going after it catches a Ctrl-C, the Ctrl-C can lose a permit (with `Semaphore(1)` the next
-call waits for ever) or leave the semaphore's internal lock held (every later `acquire()` or `release()` of it blocks,
-on any thread). Measured at 0.02 to 0.42 % of the Ctrl-Cs that land during a 0.2 to 5 ms command, and the same in
-1.59. In the first milliseconds of a fire-and-forget batch (`wait_for_return=False`) a first Ctrl-C can also be
-dropped, about 1 in 700 of those that land there on 3.12 and 3.14 (1.59: 1 in 1,400, and it hung on 3.14): Python
-ignores an exception raised in a weakref callback and prints "Exception ignored", the program goes on, and the next
-Ctrl-C works. A serial run can drop one too, in `Popen`'s cleanup (`Popen.__del__`) of a command that has finished (12 of
-about 6,000 aimed Ctrl-Cs with 1.60, 3 with 1.61): the same message, and the next Ctrl-C works. On Python 3.6-3.10 a
-Ctrl-C that arrives as a command starts waits for the exec wrapper's `Popen`, normally about 1 ms (2-5 ms at p99); if the
-exec of the Python binary itself hangs (a venv on an NFS mount that stopped answering), it does nothing until the mount
-answers.
-For programs that use `AsyncExecutor` (no cas tool does): a `wait()` on another thread can return before a command
+Python raises a Ctrl-C on the main thread only, and no command starts or runs there (but for the one `sudo -v` before `--sudo`
+commands): a call made there runs its commands on threads of multiCMD's, one at a time too, and waits. So a Ctrl-C lands in the
+wait, never in the middle of a start.
+
+In the first milliseconds of a fire-and-forget batch (`wait_for_return=False`) a first Ctrl-C can be dropped, about 1 in 700
+of those that land there on 3.12 and 3.14: Python ignores an exception raised in a weakref callback and prints "Exception
+ignored", the program goes on, and the next Ctrl-C works.
+For programs that use `AsyncExecutor` (no cas tool does): on Python 3.6-3.9 and 3.14 a Ctrl-C at one instruction of its
+`run_commands()` or `cleanup()` can leave its lock held, which hangs that executor if the program keeps going; a `wait()` on
+another thread can return before a command
 another thread's `run_commands()` is still starting; a signal handler that calls the executor while its own thread is inside
 it waits for good; a call's commands can wait behind an earlier call's command whose own semaphore is busy; and an executor
 busy at a `fork()` runs nothing in the child.
@@ -562,7 +563,7 @@ run_commands(commands, timeout=0, max_threads=1, quiet=False, dry_run=False,
              raise_error=False, prefix=False, color=None, pty=False, shell=False,
              env=None, extra_env=None, pass_fds=())
 
-ping(hosts, timeout=1, max_threads=0, ...)   # returns True/False reachability
+ping(hosts, timeout=1, max_threads=0, ...)   # whether each answered: True, False, or None where it is not known
 join_threads(threads=..., timeout=None)      # join fire-and-forget threads
 kill_all(sig=None)                           # stop every running command and what it started
 set_sudo(use_sudo)                           # enable/disable sudo globally
@@ -601,6 +602,46 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.85 from 1.84
+
+- Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
+  starts a comment, as in a shell script (up to 1.84 it and the words behind it were arguments): quote one that begins an
+  argument. With `-p` / `parse=True`, `host[1-0]` now runs on `host1-0`, before on `host`. With `--shell -a`, a `{}` inside
+  `$(( ))` takes whole numbers only, no name and no sum, and none right behind a variable (`${v}{}`); a leading 0 no longer
+  makes one octal (`010` is 10, before 8). And an `RLock` that the main thread holds, passed as `sem=`, now blocks its call.
+- Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
+  raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
+  after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
+  Such a command is not stopped: it can still run once the mount answers.
+- Changed: while a serial call waits for your own busy `sem=`, a Ctrl-C is raised after up to 5 s (up to 1.84 at once), and a
+  second one at once.
+- For the fix, a serial call on the main thread starts one more thread a command: a `true` took 0.58 ms against 0.51 on a quiet host
+  (Python 3.14), and where other programs keep every CPU busy a short command takes 1.2 to 1.6 times as long as before, up to 2.6
+  times where four share each CPU. Pools, and calls on any other thread, cost what they did.
+- Fix: after a SIGTERM or SIGHUP `mcmd` starts no queued command any more, and `Ctrl-\` stops its commands too (131). What they
+  stop under `-m` shows no closing lines any more.
+- Fix: `mcmd` sets a stdout or stderr that another program left non-blocking back to blocking instead of losing its output, sees
+  its commands' failures under a parent that ignores SIGCHLD, and no longer keeps their output in memory.
+- Fix: no `Timeout!` while a command's output waits to be read (a pager, Ctrl-S, a stopped `mcmd`); not on Windows.
+- Fix: with `-p` / `parse=True`, a part of a bracket that names nothing (`[10-5]`; `[db-1]` and `[1e-5]`, which read as hexadecimal)
+  stays in the word, without the brackets: `rm -rf run[10-5]` runs as `rm -rf run10-5`, up to 1.84 as `rm -rf run`.
+- Fix: with `--shell -a`, the line stays one argument where `{}` stands inside `"$( ... )"` or backticks, and `$(( {} + 1 ))` works
+  in every shell, with zero-padded lines too (`08` was an error). Changed: there the command of a line that is no whole number
+  (`x`, `3.5`, `10-20`) fails (2) before it begins; up to 1.84 the shell read such text as a sum of its own. `$((` always begins a
+  sum: write `$( (a; b) | c)` for a subshell.
+- Fix: a line of an `-a` or `-f` file ends at a newline (or CR LF; at a carriage return only in a file with no newline at all), so
+  a form feed or a carriage return inside a name of an `-a` list stays in it. A name that is not UTF-8 reaches the command as it is
+  (up to 1.84 one could refuse the whole run), and a byte-order mark is not part of the first line.
+- Fix: a stop gives all that a command started up to 1 s to end, not only the command itself, so it can take 1 s longer.
+- Changed, in the library: `timeout=None` is no timeout, and one that is no number is refused; `ping()` is None, not True, where
+  nothing is known (a dry run, a call that does not wait); a `Path` or bytes in a command's list is the path it stands for,
+  and any other object what `str()` makes of it, not its `repr()`.
+- Fix: a `CommandError` can be pickled, so one raised in a `multiprocessing.Pool` worker reaches the parent. Before Python
+  3.11.4, a start that fails at the open-file limit leaves no descriptor open.
+- Changed: before Python 3.12, a command run from a `__del__` as the interpreter ends does not run and fails (-1), as on later
+  Pythons. Up to 1.84 the program hung there; only a serial call with a `timeout` came back, that much later (124), its command
+  run. Use an `atexit` handler: it can run commands.
 
 ## Upgrading to 1.84 from 1.83
 
@@ -1109,7 +1150,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - The `multiCMD` command is now a script file, not an entry point, so `entry_points.txt` no longer has two names that differ only in case. All three commands still work the same way, except in the venv case below. From 1.58 on, stock pip 9 on EL7 and EL8 upgrades and uninstalls multiCMD without `configparser.DuplicateOptionError`.
 - With pip 9, the pip of EL7 and EL8 (`pip3 --version`), upgrading from 1.57 or earlier and `pip3 uninstall multiCMD` of those releases stop with `configparser.DuplicateOptionError: ... option 'multicmd' in section 'console_scripts' already exists`, and nothing changes: the installed release keeps working. Run `pip3 install -U pip` once, then upgrade or uninstall.
 - With `--user` the same happens, except that `pip3 install --user -U multiCMD` with no version does not stop: it installs the new release, which works, and leaves the old release's metadata behind. `pip3 list` then shows the old release after `pip3 uninstall multiCMD`, and the next uninstall stops with that error. To avoid this, run `pip3 install --user -U pip` once first. If it has already happened, run that, run `pip3 uninstall multiCMD` until it says multiCMD is not installed, and install again. From 1.58 on the same upgrade leaves the metadata too, but with no error: `pip3 uninstall multiCMD` takes one run per release left.
-- Without `--user`, with multiCMD 1.57 or earlier installed, `pip3 install -U hpcp`, `statblk` or `statbtrfs` stops the same way once a newer multiCMD is out, because pip 9 upgrades dependencies too. `pip3 install -U --no-deps hpcp` gets past it.
+- Without `--user`, with multiCMD 1.57 or earlier installed, `pip3 install -U hpcp`, `statblk` or `statbtrfs` stops the same way once a newer multiCMD is out, because pip 9 upgrades dependencies too (up to hpcp 9.88, statblk 1.61 and statbtrfs 0.44: later ones require no multiCMD). `pip3 install -U --no-deps hpcp` gets past it.
 - With pip 10 or later, in a venv whose path has a space or is too long for the kernel's `#!` line, the `multiCMD` spelling does not start (the error varies: "bad interpreter", `import: command not found`), because pip gives a script file a plain `#!` line: use `multicmd`. With pip 9 no spelling starts in such a venv, as in 1.57. uv and system or `--user` installs are not affected.
 - An embedded copy made by the generator now falls back from any failure to import the installed multiCMD, not only the three errors it named.
 
