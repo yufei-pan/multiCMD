@@ -192,6 +192,26 @@ def test_a_group_with_nothing_left_in_it_is_never_signalled(monkeypatch, tmp_pat
 
 @linux_only
 @pytest.mark.slow
+def test_a_group_whose_last_process_ends_after_the_command_is_not_signalled_either(monkeypatch, tmp_path):
+	# the same, but something of the command's group is still there as the command exits, and ends before the timeout is due: up to 1.85
+	# the group was looked at once, as the command exited
+	sent = []
+	real = os.killpg
+	monkeypatch.setattr(os, 'killpg', lambda pgid, sig: (sent.append(sig), real(pgid, sig))[1])
+	task = run_command(['sh', '-c', 'setsid sh -c "$1" sh "$0" & until [ -e "$0" ]; do sleep 0.02; done; sleep 0.5 > /dev/null 2>&1 &', str(tmp_path / 'left'),
+		'echo $$; : > "$1"; exec sleep 30'], timeout=2, quiet=True, return_object=True)
+	left = checked_pid(task.stdout[0])
+	try:
+		assert task.returncode == 124
+		assert not multiCMD._draining and [sig for sig in sent if sig] == []
+		# ( it was asked for while there was something of it )
+		assert sent.count(0) > 2
+	finally:
+		os.kill(left, signal.SIGKILL)
+
+
+@linux_only
+@pytest.mark.slow
 def test_timeout_reaches_what_a_finished_command_left_running():
 	start = time.monotonic()
 	task = run_command(LEAVES_A_BACKGROUND_JOB, timeout=1, quiet=True, return_object=True)

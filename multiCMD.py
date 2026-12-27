@@ -2542,11 +2542,12 @@ def _join(thread, timeout=None):
 		if step <= 0:
 			return False
 
-def _drain(task, readers, timeout, streams):
+def _drain(task, proc, readers, timeout, streams):
 	'''
 	Read a command's output to its end after its own process exited ( internal )
 	@params:
 		task: The Task ( its stop flag and _last_output are watched )
+		proc: The command's process: its group's number is forgotten ( _draining ) once nothing is left in the group
 		readers: The reader threads
 		timeout: Inactivity timeout in seconds ( 0: none )
 		streams: The streams they read, asked before a timeout is one ( _silent )
@@ -2554,6 +2555,10 @@ def _drain(task, readers, timeout, streams):
 		None | str: None once all output ended, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
 	while _any_alive(readers):
+		if _draining[proc] is not None and not _group_alive(proc, _draining[proc]):
+			# what holds its output open has left the group: nothing to signal, and from now on the system may give the number to
+			# another process. Asked at each step, as the last of the group can end after the command
+			_draining[proc] = None
 		if _stops(task):
 			return 'stop'
 		for reader in readers:
@@ -2882,14 +2887,11 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	if reason is None:
 		# the command exited, but something it started may still hold its output open: keep reading, while a stop, the
 		# inactivity timeout or kill_all() can still end it ( tracked as draining before it leaves the live registry )
-		if pgid is not None and not _group_alive(proc, pgid):
-			# nothing of its group is left, so what holds its output open has left it: nothing to signal, and from now on the
-			# system may give the number to another process
-			pgid = None
 		_draining[proc] = pgid
 		_unregister(proc)
 		task.returncode = proc.poll()
-		reason = _drain(task, readers, timeout, streams)
+		reason = _drain(task, proc, readers, timeout, streams)
+		pgid = _draining[proc]
 	if reason is not None:
 		# ( where the timeout's 'Timeout!' goes, see below )
 		marker_at = len(task.stderr)
