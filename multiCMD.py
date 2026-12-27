@@ -561,6 +561,17 @@ def _check_started(threads):
 		if not isinstance(thread, _Thread) and thread.ident is None:
 			raise RuntimeError('cannot join thread before it is started')
 
+def _of_stdout(name):
+	'''
+	A flag of _Display's about the stdout it was set for ( internal ): False for another that the program puts in its place
+	( contextlib.redirect_stdout ), and still set once the first is back
+	'''
+	def get(self):
+		return self.__dict__.get(name) is not None and self.__dict__[name] is sys.stdout
+	def put(self, value):
+		self.__dict__[name] = sys.stdout if value else None
+	return property(get, put)
+
 class _Display:
 	'''
 	Writes multiCMD's live output to sys.stdout, one write per call under one lock ( internal )
@@ -585,12 +596,14 @@ class _Display:
 	What the main thread writes still shows.
 	@attributes:
 		cli: Whether this is mcmd's run ( set by main() for its run ): its rule is _reader_quit's, and it names itself on stderr
-		closed: Whether stdout's reader quit, as a write or the watch found it; writes dropped
+		closed: Whether stdout's reader quit, as a write or the watch found it; writes dropped ( this and lost: see _of_stdout )
 		lost: Whether a write failed for another reason; writes dropped
 		watch: A select.poll() with stdout's descriptor in it, that the main thread's waits ask whether the reader quit
 			( see _reader_quit; the CLI's, from _watch_stdout ). None: only a write finds out
 		shut: Whether the exit hook has shut it ( shut_at_exit ); the writes it drops then are _cut's
 	'''
+	closed, lost = _of_stdout('_closed'), _of_stdout('_lost')
+
 	def __init__(self):
 		self.lock = threading.Lock()
 		self.redrawable = False
