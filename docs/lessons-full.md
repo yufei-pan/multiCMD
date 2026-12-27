@@ -258,3 +258,28 @@
 - Original design was wrong because: it took what it inherits for the default, listed the signals a service manager sends and not the one a terminal can, and signalled the group but waited for its leader.
 - Not taken: the SIGCHLD part in the library. The disposition belongs to the program that imports it; the README says what to set.
 - Lesson: a program that owns its process sets every signal its own work depends on, not only those it handles. Wait for whatever you signalled.
+
+## 2026-12-26 multiCMD: a thread for a command's output only where output comes
+- Changed: on Linux a command's output readers no longer start with it. The thread that waits for the command looks at both streams itself (`poll`); a reader starts once its stream has something to read, a stream that ends with nothing in it is closed with no thread for it, and what is still silent after 0.1 s gets its readers then. A silent command no longer fails because no thread can be made for its output.
+- Why we had to change: 1.85 runs a serial command beside the main thread, so that a signal's handler never lands inside its start. That third thread cost a caller of many short commands about a sixth more CPU time than 1.83 (hpcp runs one `cp` for each small file, in worker processes).
+- Original design was wrong because: it paid for output before there was any. Most short commands print nothing, and each had two threads made, woken and ended for that.
+- Not taken: leaving the thread beside the main one out in a worker process of `multiprocessing`. hpcp's workers have a handler that raises there too: of 2,000 signals in such a worker 1.83 left a command running after 195 to 384, 1.85 and 1.86 after none. Nor an option to run a command on the calling thread: the program's handler would have to record its stop only and end the command by another way, one more path for every stop, and nothing is left to gain by it.
+- Lesson: when a safeguard costs too much, look for what else the same path pays for and does not need, before making the safeguard optional.
+
+## 2026-12-26 multiCMD: a stop that the kernel refuses goes through what started the command
+- Changed: where the kernel refuses a stop's signal (EPERM) to a command that multiCMD started with `--sudo` / `use_sudo` and that still runs, `sudo -n kill` sends it, one call for all such commands. Where sudo runs no `kill` for the user, the command runs on as before.
+- Why we had to change: sudo 1.8.23 (CentOS 7) runs with no user id but root's, so no signal of the user's reached it: a timeout, a stop, a Ctrl-C and a program's exit each gave up after 2 to 5 s, and the command ran on as root.
+- Original design was wrong because: it took "sudo relays the signal" for "the signal reaches sudo", which holds for newer versions only, and dropped the refusal without a word.
+- Lesson: a refused signal is an answer, not "already gone". What was started with another's rights is stopped with the same rights, and only while it is certain that the number still names what was started.
+
+## 2026-12-26 multiCMD: a stop ends the program too, not only what it runs
+- Changed: after a Ctrl-C, SIGTERM, SIGHUP or SIGQUIT `mcmd` tries a flush of its stdout on a thread, and where that is not through within 1 s it leaves by `os._exit()` with the stop's status. The output that waited is lost.
+- Why we had to change: with a pager left on its first page the commands were stopped at once, but a thread was inside a write to that stdout, and the last flush waited for it where no signal is heard: only `kill -9` ended `mcmd`.
+- Original design was wrong because: it counted a stop as done once the commands were gone, and left the program's own end to a write that somebody else controls.
+- Lesson: whatever a stopped program still does on its way out has a bound, its last flush too.
+
+## 2026-12-26 multiCMD: what names something else than was typed is refused or read whole
+- Changed: `mcmd -a FILE ''` is a usage error (2); up to 1.85 it ran each line of FILE as a program (`'{}'` still does). With `-p` / `parse=True` a comma inside `{...}` belongs to the expression, and a range from a digit to one of A-F is hexadecimal (`[0-F]`: 16 names, before 42). A line that ends in CR CR LF is recorded and shown as its text, before as an empty line. With `--shell -a` a comment in the template has no quotes.
+- Why we had to change: an unset variable in `mcmd -a hosts "$CMD"` ran whatever the list named. `host[{range(1,4)}]` became `host{range(1` and `host4)}`. `ssh -t`, `docker exec -t` and serial consoles end lines in CR CR LF, and every such line was lost. An apostrophe in a comment left a later `{}` as the text `"$1"`.
+- Original design was wrong because: each reader split or counted without the one thing around it: an empty template checked in one place and not the other, a comma without its braces, an order of characters where hexadecimal was meant, a carriage return without the one before it, a quote without the comment it stands in.
+- Lesson: check a value where it is read, on every path that takes it; and read a separator only outside what can hold it.

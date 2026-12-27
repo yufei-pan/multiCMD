@@ -262,6 +262,7 @@ product of all options:
 | `[1-2]-[a-b]`        | `1-a`, `1-b`, `2-a`, `2-b` (multiple groups) |
 | `host[A-C]`          | `hostA`, `hostB`, `hostC` (case kept)       |
 | `n[08-0b]`           | `n08`, `n09`, `n0a`, `n0b` (hex, padded)    |
+| `n[8-B]`             | `n8`, `n9`, `nA`, `nB` (a digit to A-F: hex) |
 | `[web1\:8080]`       | `web1:8080` (`\:` is a literal colon)        |
 | `[n:3]host[1-n]`     | `host1`, `host2`, `host3` (variables)        |
 | `host[{2+3}]`        | `host5` (`{...}` is evaluated as Python)     |
@@ -607,6 +608,26 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
+## Upgrading to 1.86 from 1.85
+
+- Two things a script may meet; otherwise nothing needs doing. `mcmd -a FILE ''`, as with an unset `"$CMD"`, is a usage error
+  (2), where it ran each line of FILE as a program: write `'{}'` if that is meant. With `-p` / `parse=True`, a range from a digit
+  to one of A-F is hexadecimal: `[0-F]` gives 16 names, before 42.
+- Fix: with sudo 1.8.23 (CentOS 7), a timeout, a stop or a Ctrl-C stops a command under `--sudo` / `use_sudo`; up to 1.85 it ran
+  on as root ([where it still does](#examples)).
+- Fix: after a Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP, `mcmd` ends within seconds while nobody takes its stdout (a pager left on
+  its first page); up to 1.85 it stayed until somebody read. The output that waited is lost.
+- On Linux a short command that prints nothing costs less CPU time: a `true` 0.58 ms, in 1.85 0.71 to 0.77 and in 1.83 0.59 to 0.63
+  (Python 3.11 and 3.14, other programs keeping every CPU busy; in a worker process). So a program that runs one after
+  another (one `cp` for each small file) no longer pays for the thread that 1.85 brought.
+- Fix: a line that ends in CR CR LF (`ssh -t`, `docker exec -t`, a serial console) is recorded and shown as its text, not empty.
+- Fix: with `-p`, a comma inside `{...}` belongs to the expression: `host[{range(1,4)}]`. With `--shell -a`, an apostrophe in a
+  comment of the template no longer leaves a later `{}` unfilled.
+- Fix: the summary names each command whole where stdout is no terminal; it was cut at 240 columns.
+- Fix, in the library: after a stdout that failed, output shows again on one that the program puts in its place
+  (`contextlib.redirect_stdout`). At a terminal, `input_with_timeout_and_countdown()` keeps the cursor behind what is typed.
+- Fix: once nothing is left of the process group of a command that has exited, a timeout or a stop no longer signals its number.
+
 ## Upgrading to 1.85 from 1.84
 
 - Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
@@ -617,7 +638,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
   raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
   after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
-  Such a command is not stopped: it can still run once the mount answers.
+  Such a command is not stopped: it can still run once the mount answers. The stopped command's closing lines show too
+  (`Process exited with return code -2`).
 - Changed: while a serial call waits for your own busy `sem=`, a Ctrl-C is raised after up to 5 s (up to 1.84 at once), and a
   second one at once.
 - For the fix, a serial call on the main thread starts one more thread a command: a `true` took 0.58 ms against 0.51 on a quiet host
