@@ -2752,48 +2752,70 @@ def _child_env(task, pager=False):
 
 def _start_readers(task, proc, timeout, unread):
 	'''
-	Start the reader of each output stream of a command once the stream has something to read ( internal; Linux ). One that ends with nothing in
-	it is closed here, with no thread for it: most short commands ( cp, rm, mkdir ) print nothing, and the two threads were a quarter of
-	the CPU time that such a command cost. The readers of a command that is still silent after 0.1 s start then: next to so long a run
-	their start costs nothing ( 0.1 ms ), and from there on a stop and the end of the output wake the wait ( _watch ) as they always do.
+	Start the reader of each output stream of a command once the stream has something to read, the one that got it first before the
+	other ( internal; Linux ). One that ends with nothing in it is closed here, with no thread for it: most short commands ( cp, rm, mkdir )
+	print nothing, and the two threads were a quarter of the CPU time that such a command cost. The readers of a command that is still
+	silent after 0.1 s start then: next to so long a run their start costs nothing ( 0.1 ms ), and from there on a stop and the end of the
+	output wake the wait ( _watch ) as they always do.
 	Where no thread is to be had by then ( a limit on processes ), a silent command runs on without, and is not stopped for want of one
 	@params:
 		task, proc, timeout: As for _watch
-		unread: The ( stream, reader ) pairs ( a list: those done with leave it )
+		unread: The ( stream, reader ) pairs
 	'''
-	until = time.monotonic() + (0.1 if timeout <= 0 else min(timeout, 0.1))
-	while unread:
-		watch = select.poll()
+	try:
+		# ( it tells the streams in the order in which they got something, so a line on stderr shows before the one that stdout got next; poll()
+		# knows no order )
+		watch = select.epoll()
 		for stream, _ in unread:
-			watch.register(stream, select.POLLIN)
-		# ( asked first: the end of its output comes before a command's exit )
-		exited = proc.poll() is not None
-		# ( 2 ms: 1.79's step of 1.6 ms in whole ones, for what does not end it: a stop, an exit while something holds the output open )
-		ready = dict(watch.poll(0 if exited else 2))
-		over = not ready and (exited or _stops(task))
-		for pair in unread[:]:
-			stream, reader = pair
-			waits = ready.get(stream.fileno(), 0)
-			if waits & ~select.POLLIN:
-				try:
-					# ( only once what wrote to it has gone, so that this cannot wait: a command can take back what it wrote ( `read x < /dev/stderr` ),
-					# and no timeout or stop would end that wait. What it finds stays in the stream's buffer, for the reader )
-					ended = not stream.peek(1)
-				except OSError as e:
-					# ( a pty whose command has gone; the reader meets and tells any other )
-					ended = e.errno == errno.EIO
+			# ( each is told once: none has to be taken out again before its reader closes it )
+			watch.register(stream, select.EPOLLIN | select.EPOLLONESHOT)
+	except OSError:
+		# ( no descriptor is left for it: they start at once, as off Linux )
+		for _, reader in unread:
+			reader.start()
+		return
+	unread = {stream.fileno(): (stream, reader) for stream, reader in unread}
+	until = time.monotonic() + (0.1 if timeout <= 0 else min(timeout, 0.1))
+	with watch:
+		while unread:
+			# ( asked first: the end of its output comes before a command's exit )
+			exited = proc.poll() is not None
+			# ( 2 ms: 1.79's step of 1.6 ms, for what does not end it: a stop, an exit while something holds the output open. One stream at a
+			# time, so that its reader is under way before the next one starts )
+			ready = watch.poll(0 if exited else 0.002, 1)
+			over = not ready and (exited or _stops(task))
+			if over or not ready and time.monotonic() >= until:
+				ready = [(fd, 0) for fd in unread]
+			for fd, waits in ready:
+				# ( one that started before anything came is still told once )
+				if fd not in unread:
+					continue
+				stream, reader = unread[fd]
+				ended = False
+				if waits & ~select.EPOLLIN:
+					try:
+						# ( only once what wrote to it has gone, so that this cannot wait: a command can take back what it wrote ( `read x < /dev/stderr` ),
+						# and no timeout or stop would end that wait. What it finds stays in the stream's buffer, for the reader )
+						ended = not stream.peek(1)
+					except OSError as e:
+						# ( a pty whose command has gone; the reader meets and tells any other )
+						ended = e.errno == errno.EIO
 				if ended:
 					stream.close()
-					unread.remove(pair)
-					continue
-			if waits or over or time.monotonic() >= until:
-				try:
-					reader.start()
-				except _CANNOT_START:
-					if waits or over or 0 < timeout < time.monotonic() - task._last_output:
-						raise
 				else:
-					unread.remove(pair)
+					before = task._last_output
+					try:
+						reader.start()
+					except _CANNOT_START:
+						if waits or over or 0 < timeout < time.monotonic() - task._last_output:
+							raise
+						continue
+					# ( a start returns before the thread has run: the next reader waits until this one has read, else its line can show first. 2 ms,
+					# as the step above, where a command has taken its line back )
+					late = time.monotonic() + 0.002
+					while waits and len(unread) > 1 and task._last_output == before and time.monotonic() < late:
+						time.sleep(0.00005)
+				del unread[fd]
 
 def _stop_command(proc, pgid, quiet=False):
 	'''Kill a command with everything it started ( _kill_commands; quiet as there ) ( internal )'''

@@ -187,6 +187,21 @@ def readers(monkeypatch):
 linux_only = pytest.mark.skipif(not sys.platform.startswith('linux'), reason='elsewhere both readers start with the command')
 
 
+class _Epoll:
+	'''select.epoll(), for a test that steps in between ( the C type takes no attribute )'''
+	real = getattr(select, 'epoll', None)
+
+	def __init__(self):
+		self.watch = _Epoll.real()
+		self.register = self.watch.register
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *_):
+		self.watch.close()
+
+
 @linux_only
 @pytest.mark.parametrize('pty', [False, True], ids=['pipes', 'pty'])
 def test_a_command_that_prints_nothing_starts_no_reader(readers, pty):
@@ -242,18 +257,52 @@ def test_a_short_timeout_and_an_early_stop_end_a_silent_command():
 def test_a_command_that_takes_its_output_back_still_times_out(monkeypatch):
 	# a script's `read x < /dev/stderr` takes its own prompt out of the pipe, here right after the first look that found it: a wait for
 	# more of it there, before a reader was started, was one that no timeout and no stop ended
-	real, taken = select.poll, []
-	class Poll:
-		def __init__(self):
-			self.watch = real()
-			self.register = self.watch.register
-
+	taken = []
+	class Watch(_Epoll):
 		def poll(self, *args):
 			ready = self.watch.poll(*args)
 			if ready and not taken:
 				taken.append(os.read(ready[0][0], 100))
 			return ready
-	monkeypatch.setattr(select, 'poll', Poll)
+	monkeypatch.setattr(select, 'epoll', Watch)
 	task = run_command(['sh', '-c', 'echo prompt; sleep 5'], timeout=1, quiet=True, return_object=True)
 	# ( on a host short of CPU the readers can start first, after 0.1 s: then one of them has it )
 	assert task.returncode == 124 and (taken == [b'prompt\n'] or task.stdout == ['prompt'])
+
+
+@linux_only
+@pytest.mark.parametrize('order', [('err', 'out'), ('out', 'err')], ids=['err first', 'out first'])
+def test_the_stream_that_got_a_line_first_shows_it_first(monkeypatch, order):
+	# both lines are there by the time the wait for them wakes, as with `echo err >&2; echo out` in one script: the reader of the first one
+	# starts first ( poll() tells no order: with it stdout's always did, and out showed before err in most runs )
+	pipes = {name: os.pipe() for name in ('out', 'err')}
+	streams = {name: open(pipes[name][0], 'rb') for name in pipes}
+	written, started = [], []
+	class Watch(_Epoll):
+		def poll(self, *args):
+			if not written:
+				for name in order:
+					written.append(os.write(pipes[name][1], b'line\n'))
+			return self.watch.poll(*args)
+	class Reader:
+		def __init__(self, name):
+			self.start = lambda: started.append(name)
+	class Process:
+		poll = staticmethod(lambda: None)
+	monkeypatch.setattr(select, 'epoll', Watch)
+	try:
+		multiCMD._start_readers(multiCMD.Task(['x']), Process, 0, [(streams[name], Reader(name)) for name in ('out', 'err')])
+	finally:
+		for name in pipes:
+			streams[name].close()
+			os.close(pipes[name][1])
+	assert tuple(started) == order
+
+
+@linux_only
+def test_a_command_runs_where_no_descriptor_is_left_to_watch_its_output(monkeypatch):
+	def none_left():
+		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+	monkeypatch.setattr(select, 'epoll', none_left)
+	task = run_command(['sh', '-c', 'echo out; echo err >&2'], quiet=True, return_object=True)
+	assert (task.returncode, task.stdout, task.stderr) == (0, ['out'], ['err'])
