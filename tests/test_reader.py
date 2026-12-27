@@ -61,7 +61,7 @@ class Chunked(io.RawIOBase):
 
 
 CASES = [
-	b'a\nb\n', b'x\r1\r2\r3\n', b'a\r\nb\r\n', b'\r\rp\n\n', b'no-newline', b'a\n\nb',
+	b'a\nb\n', b'x\r1\r2\r3\n', b'a\r\nb\r\n', b'\rp\n\n', b'no-newline', b'a\n\nb',
 	b'p\rq', '✓ ok\n'.encode(), b'\n\n\n', b'p\r\n\nq\n', b'p\rq\nr\n',
 	# invalid UTF-8, and one 200 KB line
 	b'\xff\xfe bad utf8\n', b'x' * 200000 + b'\n',
@@ -86,6 +86,16 @@ def _run(reader, data, size, monkeypatch, quiet):
 def test_reader_matches_1_51(data, size, monkeypatch):
 	assert _run(multiCMD._read_stream, data, size, monkeypatch, quiet=False) == \
 		_run(_reference_handle_stream, data, size, monkeypatch, quiet=False)
+
+
+@pytest.mark.parametrize('size', [1, 2, 3, 5, 65536])
+@pytest.mark.parametrize('data, lines, shown', [
+	(b'one\r\r\ntwo\r\r\n', ['one', 'two'], '\none\ntwo'), (b'50%\r\r100%\r\r\r\nend', ['100%', 'end'], '\n50%\r100%\nend'),
+	(b'\r\rp\n\n', ['p', ''], '\n\rp\n'), (b'a\n\r\r\nb\r\r', ['a', '', 'b'], '\na\n\nb')])
+def test_a_carriage_return_behind_another_leaves_the_line_as_it_is(data, lines, shown, size, monkeypatch):
+	# as on a terminal: `ssh -t`, `docker exec -t` and serial consoles end their lines in \r\r\n. Up to 1.85 such a line was
+	# recorded, and shown, empty
+	assert _run(multiCMD._read_stream, data, size, monkeypatch, quiet=False) == (lines, shown)
 
 
 def test_reader_quiet_shows_nothing(monkeypatch):

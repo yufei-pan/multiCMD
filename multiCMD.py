@@ -1485,9 +1485,10 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 					else:
 						settle()
 					committed = True
-				else:  # '\r'
+				elif current or committed:  # '\r'
 					emit([bytes(current)], not committed, True)
 					committed = False
+				# ( else a '\r' right behind another: the line stays as it is, as on a terminal. `ssh -t` ends its lines in \r\r\n )
 				current = bytearray()
 				pos = end + 1
 		if current:
