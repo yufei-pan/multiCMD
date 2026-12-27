@@ -3951,6 +3951,8 @@ def _summary(tasks, show_all=False):
 				'-' if duration is None else f'{duration:.2f}s'])
 		# ( in a log or a pipe whole: what tells two commands apart is often at their end )
 		table = pretty_format_table(data, full=not _stdout_isatty())
+		# ( and one long command does not fill the rows of the others with blanks: 240, the width of a log's table up to 1.85 )
+		table = re.sub(' {240,}(?=[|] )', ' ', table)
 	if failed:
 		tally = f'{len(tasks)} commands: {len(tasks) - len(failed)} succeeded, {len(failed)} failed'
 	else:

@@ -108,3 +108,6 @@ def test_the_summary_in_a_log_names_each_command_whole():
 	commands = ['false ' + 'a' * 300 + end for end in ('x', 'y')]
 	proc = run_cli(['-q'] + commands, env=dict(os.environ, COLUMNS='80'))
 	assert [row[1] for row in _rows(proc.stdout)] == commands
+	# the row of a short one beside them is no wider for it
+	proc = run_cli(['-q', 'false', commands[0]], env=dict(os.environ, COLUMNS='80'))
+	assert [row[1] for row in _rows(proc.stdout)] == ['false', commands[0]] and len(proc.stdout.splitlines()[2]) < 80
