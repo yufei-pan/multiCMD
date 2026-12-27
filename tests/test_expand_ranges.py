@@ -74,6 +74,24 @@ def test_what_names_nothing_stays_as_it_is_written(text, expanded):
 	assert run_commands([['echo'] + text.split()], parse=True, quiet=True) == [[line] for line in expanded]
 
 
+@pytest.mark.parametrize('text, expanded', [
+	('host[{range(1,4)}]', ['host1', 'host2', 'host3']),
+	('[n:{max(1,3)}]host[1-n]', ['host1', 'host2', 'host3']),
+	('h[a,{max(1,4)}-{4+1},b]', ['ha', 'h4', 'h5', 'hb']),
+	('h[{,}]', ['h{,}']), ('h[a,{b]', ['ha', 'h{b']),
+])
+def test_a_comma_inside_an_expression_is_the_expressions(text, expanded):
+	# up to 1.85 it cut the expression in two: `host{range(1` and `host4)}`
+	assert _expand_ranges(text) == expanded
+
+
+@pytest.mark.parametrize('text, expanded', [('[0-F]', '0123456789ABCDEF'), ('[8-B]', '89AB'), ('[0-f]', '0123456789abcdef'),
+	('[A-C]', 'ABC'), ('[y-B]', 'yzAB'), ('[8-b]', '89ab')])
+def test_a_digit_to_an_upper_case_hex_digit_is_a_hex_range(text, expanded):
+	# up to 1.85 [0-F] gave 42 names: the lower case letters lie between
+	assert _expand_ranges(text) == list(expanded)
+
+
 def test_range_with_an_empty_end_is_a_plain_token():
 	assert _expand_ranges('[-5]') == ['-5']
 

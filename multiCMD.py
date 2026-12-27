@@ -66,6 +66,8 @@ _ALPHANUM     = string.digits + string.ascii_letters
 _ALPHA_IDX    = {c: i for i, c in enumerate(_ALPHANUM)}
 # a ':' not preceded by a backslash; '\:' is a literal colon inside [...]
 _UNESCAPED_COLON_RX = re.compile(r'(?<!\\):')
+# a ',' that separates two elements inside [...]: not one inside an {expression}
+_COMMA_RX = re.compile(r',(?![^{}]*\})')
 
 SUDO_PATH = shutil.which("sudo")
 USE_SUDO = False
@@ -1321,8 +1323,8 @@ def _expand_piece(piece, vars_):
 			pad = min(len(start), len(end))
 			return [f"{i:0{pad}d}" for i in range(int(start), int(end) + 1)] or [piece]
 
-		# single characters in 0-9a-zA-Z order, case kept ( before hex, so [A-C] stays upper case )
-		if start in _ALPHA_IDX and end in _ALPHA_IDX:
+		# single characters in 0-9a-zA-Z order, case kept ( before hex, so [A-C] stays upper case ); a digit to A-F is hex: [0-F]
+		if start in _ALPHA_IDX and end in _ALPHA_IDX and not (start.isdigit() and end in 'ABCDEF'):
 			return [_ALPHANUM[i] for i in range(_ALPHA_IDX[start], _ALPHA_IDX[end] + 1)] or [piece]
 
 		# hex, zero-padded to the shorter end like decimal; upper case only when the input is
@@ -1360,7 +1362,9 @@ def _expand_ranges_fast(inStr, variables=None):
 		if match.start() > pos:
 			segments.append([inStr[pos:match.start()]])
 		choices = []
-		for sub in match.group(1).split(','):
+		inside = match.group(1)
+		# ( not the pattern for a plain list: it looks to the list's end at each comma )
+		for sub in _COMMA_RX.split(inside) if '{' in inside else inside.split(','):
 			expandedPieces = _expand_piece(sub, variables)
 			if expandedPieces:
 				choices.extend(expandedPieces)
