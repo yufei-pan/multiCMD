@@ -272,9 +272,10 @@ def test_a_command_that_takes_its_output_back_still_times_out(monkeypatch):
 
 @linux_only
 @pytest.mark.parametrize('order', [('err', 'out'), ('out', 'err')], ids=['err first', 'out first'])
-def test_the_stream_that_got_a_line_first_shows_it_first(monkeypatch, order):
+def test_the_stream_that_got_a_line_first_shows_it_first(monkeypatch, fake_clock, order):
 	# both lines are there by the time the wait for them wakes, as with `echo err >&2; echo out` in one script: the reader of the first one
-	# starts first ( poll() tells no order: with it stdout's always did, and out showed before err in most runs )
+	# starts first ( poll() tells no order: with it stdout's always did, and out showed before err in most runs ), and the second one gives it up
+	# to 2 ms to read ( these never do )
 	pipes = {name: os.pipe() for name in ('out', 'err')}
 	streams = {name: open(pipes[name][0], 'rb') for name in pipes}
 	written, started = [], []
@@ -286,7 +287,7 @@ def test_the_stream_that_got_a_line_first_shows_it_first(monkeypatch, order):
 			return self.watch.poll(*args)
 	class Reader:
 		def __init__(self, name):
-			self.start = lambda: started.append(name)
+			self.start = lambda: started.append((name, len(fake_clock.slept)))
 	class Process:
 		poll = staticmethod(lambda: None)
 	monkeypatch.setattr(select, 'epoll', Watch)
@@ -296,13 +297,32 @@ def test_the_stream_that_got_a_line_first_shows_it_first(monkeypatch, order):
 		for name in pipes:
 			streams[name].close()
 			os.close(pipes[name][1])
-	assert tuple(started) == order
+	assert [name for name, _ in started] == list(order) and started[0][1] == 0 < started[1][1]
 
 
 @linux_only
-def test_a_command_runs_where_no_descriptor_is_left_to_watch_its_output(monkeypatch):
+@pytest.mark.parametrize('epoll', ['no descriptor left', 'gone'])
+def test_a_command_runs_where_its_output_cannot_be_watched(monkeypatch, epoll):
 	def none_left():
 		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
-	monkeypatch.setattr(select, 'epoll', none_left)
+	if epoll == 'gone':
+		# ( as in a program that gevent or eventlet patched )
+		monkeypatch.delattr(select, 'epoll')
+	else:
+		monkeypatch.setattr(select, 'epoll', none_left)
 	task = run_command(['sh', '-c', 'echo out; echo err >&2'], quiet=True, return_object=True)
 	assert (task.returncode, task.stdout, task.stderr) == (0, ['out'], ['err'])
+
+
+@linux_only
+def test_a_command_is_read_on_where_only_one_reader_found_a_thread(monkeypatch):
+	# ( under a limit on processes ) stdout's reader started after 0.1 s of silence, stderr's never can: the watch goes on for stderr, and
+	# still tells once of what stdout got
+	start = multiCMD._BareThread.start
+	def none_for_stderr(self):
+		if self._target is multiCMD._read_stream and self._args[1] is self._args[2].stderr:
+			raise RuntimeError("can't start new thread")
+		start(self)
+	monkeypatch.setattr(multiCMD._BareThread, 'start', none_for_stderr)
+	task = run_command(['sh', '-c', 'sleep 0.3; echo a; sleep 0.1; echo b'], quiet=True, return_object=True)
+	assert (task.returncode, task.stdout, task.stderr) == (0, ['a', 'b'], [])

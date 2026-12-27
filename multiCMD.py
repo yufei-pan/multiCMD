@@ -2833,8 +2833,8 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	Sets task.returncode ( 124 after a timeout ), start_time and end_time. An exception is a failure of multiCMD's: the command
 	is stopped and the caller records it ( -1 ). Never on the main thread ( _run_serial, _run_pool ... ): no
 	signal handler runs: an interrupt ( a Ctrl-C ) reaches it as the task's stop, never as an exception.
-	An open-file limit met before the command exists ( EMFILE, from the pty or Popen; nothing opens a
-	descriptor after that ) leaves nothing open: _start, which calls this, waits for descriptors and calls it again.
+	An open-file limit met before the command exists ( EMFILE, from the pty or Popen; _start_readers does
+	without the one it asks for after that ) leaves nothing open: _start, which calls this, waits for descriptors and calls it again.
 
 	@params:
 		task: The Task
@@ -2877,10 +2877,10 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		task.start_time = time.time()
 		task._last_output = time.monotonic()
 		readers = [_BareThread(_read_stream, (stream, target, task, decor, quiet)) for stream, target in streams]
-		if sys.platform.startswith('linux'):
+		if hasattr(select, 'epoll'):
 			_start_readers(task, proc, timeout, [(stream, reader) for (stream, _), reader in zip(streams, readers)])
 		else:
-			# ( a Mac's poll() does not know every terminal, and Windows has none )
+			# ( a Mac and Windows have none, and gevent and eventlet take it out of a program they patch )
 			for reader in readers:
 				reader.start()
 		reason = _watch(task, proc, timeout, streams)
