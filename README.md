@@ -203,8 +203,8 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | stdout has no reader (`mcmd ... \| head`) | ended by SIGPIPE, which a shell reports as `141`; `1` on Windows |
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
-A Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops the commands at once, but while stdout takes nothing (a pager left on its first page)
-`mcmd` itself stays until that is read or closed ([limitations](docs/limitations.md#after-a-stop-mcmd-stays-while-nobody-takes-its-stdout)).
+A Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops the commands at once. Where stdout takes nothing (a pager left on its first page),
+`mcmd` itself ends some seconds later, and the output that still waited is lost.
 
 ### Input files and templates
 

@@ -3820,6 +3820,7 @@ def _install_cli_signal_handlers():
 		global _exiting
 		_exiting = True
 		kill_all(signum)
+		_leave_a_stuck_stdout(128 + signum)
 		# ( as the exit hook does for what it cuts: the last line ends )
 		_display.shut_at_exit(True)
 		sys.exit(128 + signum)
@@ -3831,6 +3832,30 @@ def _install_cli_signal_handlers():
 			signal.signal(signum, handler)
 	for signum in _TTY_SIGNALS:
 		signal.signal(signum, signal.SIG_IGN)
+
+def _leave_a_stuck_stdout(status, text=None):
+	'''
+	Once a stop has reached mcmd's commands: end the process with status at once where its stdout takes nothing ( a pager left on its first
+	page ), after text on stderr ( internal ). A thread of ours that waits in a write there, and Python's own last flush, would hold the
+	process until somebody reads; what waits to be shown is lost. A flush of its own, on a thread, finds that out, in _EXIT_START_WAIT
+	'''
+	def last():
+		# ( in here, as stderr can be the same pipe )
+		if text is not None:
+			_write_error(text)
+		_display.flush()
+	flush = _BareThread(last)
+	try:
+		flush.start()
+		flush.join(_EXIT_START_WAIT)
+	except _CANNOT_START:
+		# ( no thread to be had: as Python ends )
+		pass
+	finally:
+		# ( also when a second Ctrl-C ends the wait )
+		if flush.is_alive():
+			_kill_running_at_exit()
+			os._exit(status)
 
 def _point_at_devnull(stream):
 	'''
@@ -4133,7 +4158,7 @@ def _run_cli():
 		_write_error(f'mcmd: {e}')
 		return 2
 	except KeyboardInterrupt:
-		_write_error('\nInterrupted')
+		_leave_a_stuck_stdout(130, '\nInterrupted')
 		return 130
 	if args.dry_run:
 		return 0

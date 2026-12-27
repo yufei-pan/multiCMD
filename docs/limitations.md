@@ -115,15 +115,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it, or Python tells the number before the exec is over.
 - Approved: chief's decision C1358, 2026-12-25, not the user's words: a known limitation.
 
-### After a stop, `mcmd` stays while nobody takes its stdout
-- Kind: deferred, for 1.86
-- What the operator sees: `mcmd`'s stdout is a full pipe or a terminal that takes nothing (a pager left on its first page,
-  Ctrl-S), and a Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops it. Its commands are gone within 0.02 s, but `mcmd` itself ends only
-  once its stdout is read or closed (`kill -9` ends it). 1.84 the same (its `Ctrl-\` ended `mcmd` at once, and its commands ran on).
-- Why: a thread of its own is inside a write to that stdout, and Python's last flush as it exits waits for that write. The
-  cure is small: where the display's lock is not free within 1 s, flush stderr and leave by `os._exit()` with the status.
-- Revisit when: 1.86 is built.
-
 ### Where stdout's pipe is not asked, a reader that quit is found only by a failed write
 - Kind: known limitation
 - What the operator sees: on Linux and macOS `mcmd` asks its stdout's pipe as it waits, so `mcmd 'sleep 3' | head -1` ends as

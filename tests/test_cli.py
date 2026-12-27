@@ -201,6 +201,41 @@ def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, si
 	assert err == '' and 'touch' not in out and out.endswith('\n')
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
+@pytest.mark.parametrize('signals, status, within', [(['SIGTERM'], 143, 4), (['SIGINT'], 130, 9), (['SIGINT'] * 3, 130, 4)],
+	ids=['SIGTERM', 'SIGINT', 'SIGINT-thrice'])
+@pytest.mark.parametrize('streams', ['stdout', 'both'])
+def test_a_stop_ends_mcmd_while_nobody_takes_its_stdout(tmp_path, signals, status, within, streams):
+	# a pager left on its first page: up to 1.85 the commands were stopped at once, and mcmd itself stayed until somebody read, deaf to
+	# every further Ctrl-C
+	import fcntl, struct, termios
+	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), '-m', '2'] + [f"sh -c 'echo $$ > {tmp_path}/pid{i}; exec yes'" for i in (1, 2)],
+		stdout=subprocess.PIPE, stderr=subprocess.STDOUT if streams == 'both' else subprocess.PIPE)
+	try:
+		# ( the pipe is full once what waits in it no longer grows )
+		waiting, deadline = [0, -1], time.monotonic() + 20
+		while waiting[-1] != waiting[-2] or not waiting[-1]:
+			assert time.monotonic() < deadline
+			time.sleep(0.3)
+			waiting.append(struct.unpack('i', fcntl.ioctl(proc.stdout.fileno(), termios.FIONREAD, b'\0' * 4))[0])
+		begun = time.monotonic()
+		for signame in signals:
+			proc.send_signal(getattr(signal, signame))
+			time.sleep(0.5)
+		assert proc.wait(timeout=20) == status and time.monotonic() - begun < within
+		# ( the first can fill the pipe before the second has shown its header, and so started )
+		pids = [int(path.read_text()) for path in tmp_path.glob('pid*')]
+		assert pids and all(pid_gone(pid) for pid in pids)
+		if streams == 'stdout' and signals == ['SIGINT']:
+			assert proc.stderr.read() == b'\nInterrupted\n'
+	finally:
+		proc.kill()
+		proc.stdout.close()
+		proc.wait()
+
+
 @pytest.mark.skipif(shutil.which('nohup') is None, reason='needs nohup')
 def test_nohup_keeps_the_commands_running_after_a_hangup():
 	# nohup leaves SIGHUP ignored; mcmd must not replace that with its kill-everything handler
