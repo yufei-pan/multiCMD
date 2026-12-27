@@ -563,13 +563,13 @@ def _check_started(threads):
 
 def _of_stdout(name):
 	'''
-	A flag of _Display's about the stdout it was set for ( internal ): False for another that the program puts in its place
-	( contextlib.redirect_stdout ), and still set once the first is back
+	A flag of _Display's about the stdout it was set for ( internal; set with that stream, or with True for sys.stdout ): False
+	for another that the program puts in its place ( contextlib.redirect_stdout ), and still set once the first is back
 	'''
 	def get(self):
 		return self.__dict__.get(name) is not None and self.__dict__[name] is sys.stdout
 	def put(self, value):
-		self.__dict__[name] = sys.stdout if value else None
+		self.__dict__[name] = sys.stdout if value is True else None if value is False else value
 	return property(get, put)
 
 class _Display:
@@ -643,18 +643,19 @@ class _Display:
 		except (OSError, ValueError) as e:
 			# ( ValueError: a sys.stdout the program closed, which loses the output as any other failed write )
 			if isinstance(e, OSError) and _no_reader(e):
-				self.closed = True
+				# ( the stream that failed: another thread may have put its own in sys.stdout by now )
+				self.closed = stdout
 			else:
-				self.lose(e)
+				self.lose(e, stdout)
 
-	def lose(self, error):
+	def lose(self, error, stdout=True):
 		'''
-		Drop every later write, and say once on stderr that error lost the output ( internal )
+		Drop every later write to stdout ( True: sys.stdout ), and say once on stderr that error lost the output ( internal )
 		'''
 		if self.lost:
 			# another thread met the failure first ( a bar frame racing a live line ) and said so
 			return
-		self.lost = True
+		self.lost = stdout
 		_write_error(f'{"mcmd" if self.cli else "multiCMD"}: cannot write to stdout ({error}): its output is dropped from here on')
 
 	def flush(self):

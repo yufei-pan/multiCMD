@@ -335,6 +335,22 @@ def test_a_stdout_that_failed_takes_no_output_from_the_next_one(monkeypatch, cap
 	assert failing.writes == 1 and capfd.readouterr().err.count('cannot write to stdout') == (error == errno.ENOSPC)
 
 
+@pytest.mark.parametrize('error', [errno.EPIPE, errno.ENOSPC], ids=['EPIPE', 'ENOSPC'])
+def test_a_failed_write_is_held_against_the_stream_that_failed(monkeypatch, capfd, error):
+	# another thread puts its own stdout in place while a write waits in one that then fails: that one's output is not lost with it
+	healthy = io.StringIO()
+	class FailsOnceReplaced(FailingStdout):
+		def write(self, text):
+			monkeypatch.setattr(sys, 'stdout', healthy)
+			super().write(text)
+	monkeypatch.setattr(sys, 'stdout', FailsOnceReplaced(OSError(error, 'failed')))
+	display = multiCMD._Display()
+	display.message('lost')
+	assert not display.closed and not display.lost
+	display.message('shown')
+	assert healthy.getvalue() == 'shown\n'
+
+
 def test_flush_meets_the_same_rule(monkeypatch):
 	# what argparse left in the buffer: main()'s final flush goes through the display
 	class FlushFails:
