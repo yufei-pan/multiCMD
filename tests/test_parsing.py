@@ -64,7 +64,10 @@ _TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'e
 	'for i in $(echo 1); do printf "<%s>" "$(printf %s {})"; done', 'case x in x) printf "<%s>" {};; esac',
 	'echo "$(case x in (x) printf "<%s>" {};; esac)"', '{ printf "<%s>" {}; } | cat', 'echo "$(printf "<%s>" {}; echo "$((2*3))")" {}',
 	'f() { printf "<%s>" "$1"; }; f {}', 'echo "`(printf \\"<%s>\\" \\"{}\\")`"', 'x=$( (printf "<%s>" {}; :) | cat); echo "$x" $((1+2))',
-	'printf "<%s>" "$(printf %s {})" $(( $(printf %s {} | wc -c) * (2+3) ))']
+	'printf "<%s>" "$(printf %s {})" $(( $(printf %s {} | wc -c) * (2+3) ))',
+	# a comment, whose quotes and brackets are none ( up to 1.85 a later {} stayed text ), and a # that begins no word
+	"# don't\nprintf '<%s>' {}", 'echo a;#"\nprintf "<%s>" {}', 'echo "$(printf "<%s>" {} # it\'s\n)" {}', "echo `printf 'x' # it's` >/dev/null; printf '<%s>' {}",
+	"printf '<%s>' a#'b {} c' {}", "printf '<%s>' \\ #'b {} c' {}", "printf '<%s>' $#'b {} c' {}"]
 # the same where a pattern's ) has no ( before it: macOS's sh and bash ( 3.2 ) end the "$( ... )" there themselves
 _BARE_PATTERNS = ['echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
 	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}',

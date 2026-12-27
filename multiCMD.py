@@ -3160,6 +3160,12 @@ def _shell_template(template):
 				out.append(template[i:i + 2])
 				i += 2
 				continue
+			if quote is None and char == '#' and (not out or out[-1] in tuple(' \t\n;&|()<>`')):
+				# a comment, to the end of its line, or of the backticks it stands in: a quote in it ( don't ) begins nothing
+				comment = re.compile('[^\n`]*' if '`' in [end] + [around[1] for around in outer] else '[^\n]*').match(template, i)
+				out.append(comment.group())
+				i = comment.end()
+				continue
 			if template.startswith('$((', i):
 				outer += [(quote, end), ('((', ')')]
 				quote, end = '((', ')'
