@@ -3870,8 +3870,11 @@ def _leave_a_stuck_stdout(status, text=None):
 	finally:
 		# ( also when a second Ctrl-C ends the wait )
 		if flush.is_alive():
-			_kill_running_at_exit()
-			os._exit(status)
+			try:
+				_kill_running_at_exit()
+			finally:
+				# ( and when one more ends that )
+				os._exit(status)
 
 def _point_at_devnull(stream):
 	'''

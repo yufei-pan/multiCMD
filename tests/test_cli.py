@@ -204,8 +204,8 @@ def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, si
 @pytest.mark.slow
 @pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
-@pytest.mark.parametrize('signals, status, within', [(['SIGTERM'], 143, 4), (['SIGINT'], 130, 9), (['SIGINT'] * 3, 130, 4)],
-	ids=['SIGTERM', 'SIGINT', 'SIGINT-thrice'])
+@pytest.mark.parametrize('signals, status, within', [(['SIGTERM'], 143, 4), (['SIGINT'], 130, 9), (['SIGINT'] * 3, 130, 4), (['SIGINT'] * 6, 130, 9)],
+	ids=['SIGTERM', 'SIGINT', 'SIGINT-thrice', 'SIGINT-six-times'])
 @pytest.mark.parametrize('streams', ['stdout', 'both'])
 def test_a_stop_ends_mcmd_while_nobody_takes_its_stdout(tmp_path, signals, status, within, streams):
 	# a pager left on its first page: up to 1.85 the commands were stopped at once, and mcmd itself stayed until somebody read, deaf to
