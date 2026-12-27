@@ -651,7 +651,10 @@ def test_countdown_at_a_terminal_leaves_the_cursor_behind_what_is_typed(tmp_path
 		os.write(master, b"/da")
 		written += read_until(master, b"Answer [9s]: ")
 		os.write(master, b"ta")
-		written += read_until(master, b"Answer [8s]: ") + read_until(master, None)
+		# ( a test stalled for a second has read the [8s] redraw with the [9s] one )
+		if b"Answer [8s]: " not in written:
+			written += read_until(master, b"Answer [8s]: ")
+		written += read_until(master, None)
 		os.write(master, b"\n")
 		proc.wait(30)
 		ended = read_until(master, None)
@@ -662,8 +665,8 @@ def test_countdown_at_a_terminal_leaves_the_cursor_behind_what_is_typed(tmp_path
 		os.close(slave)
 		os.close(master)
 	assert b"GOT '/data' " in ended
-	# ( a count one digit shorter leaves a blank )
-	assert last_line_on_screen(written.decode()).split(": ") == ["Answer [8s]", " /data"]
+	# ( the text behind the prompt alone: which second shows depends on the test's own pace; a count one digit shorter leaves a blank )
+	assert last_line_on_screen(written.decode()).split(": ")[1:] == [" /data"]
 	# the lines above the prompt's last one are written once: a redraw would put them where what is typed stands
 	assert written.count(b"Pick a folder.") == prompt.count("\n")
 

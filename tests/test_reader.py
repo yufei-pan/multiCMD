@@ -2,6 +2,7 @@ import errno
 import io
 import os
 import select
+import signal
 import sys
 import time
 
@@ -190,16 +191,18 @@ linux_only = pytest.mark.skipif(not sys.platform.startswith('linux'), reason='el
 @pytest.mark.parametrize('pty', [False, True], ids=['pipes', 'pty'])
 def test_a_command_that_prints_nothing_starts_no_reader(readers, pty):
 	# hpcp runs one cp for each small file: 1.85 started two readers for each, a quarter of the CPU time that a `true` cost
-	assert run_commands([['true'], ['sh', '-c', 'exit 3']] * 10, quiet=True, pty=pty, return_code_only=True) == [0, 3] * 10
-	assert readers == []
+	for command, status in [(['true'], 0), (['sh', '-c', 'exit 3'], 3)] * 10:
+		readers.clear()
+		task = run_command(command, quiet=True, pty=pty, return_object=True)
+		# ( on a host short of CPU even a `true` can take the 0.1 s after which the readers start )
+		assert task.returncode == status and (readers == [] or task.duration >= 0.1)
 
 
 @linux_only
-def test_a_reader_starts_for_the_stream_that_has_something_to_read(readers):
-	task = run_command(['sh', '-c', 'echo out'], quiet=True, return_object=True)
-	assert (task.stdout, task.stderr, readers) == (['out'], [], [0])
-	task = run_command(['sh', '-c', 'exec >&-; echo err >&2'], quiet=True, return_object=True)
-	assert (task.stdout, task.stderr, readers) == ([], ['err'], [0, 1])
+@pytest.mark.parametrize('script, out, err, started', [('echo out', ['out'], [], [0]), ('exec >&-; echo err >&2', [], ['err'], [1])], ids=['stdout', 'stderr'])
+def test_a_reader_starts_for_the_stream_that_has_something_to_read(readers, script, out, err, started):
+	task = run_command(['sh', '-c', script], quiet=True, return_object=True)
+	assert (task.stdout, task.stderr) == (out, err) and (readers == started or task.duration >= 0.1)
 
 
 def test_what_a_command_prints_as_it_ends_is_read_whole():
@@ -220,16 +223,19 @@ def test_a_command_that_leaves_its_output_to_another_is_read_to_the_end():
 	assert (task.returncode, task.stdout) == (4, ['left'])
 
 
-def test_a_stop_and_a_timeout_reach_a_command_whose_readers_have_not_started():
+def test_a_short_timeout_and_an_early_stop_end_a_silent_command():
+	# a timeout under 0.1 s starts the readers with it; a stop can come before there is any
 	begun = time.monotonic()
 	task = run_command(['sleep', '30'], timeout=0.03, quiet=True, return_object=True)
 	assert (task.returncode, task.stderr) == (124, ['Timeout!'])
 	task = run_commands([['sleep', '30']], quiet=True, wait_for_return=False, return_object=True)[0]
-	while task.start_time is None:
+	# ( a command that could not start has a return code and no start time )
+	while task.start_time is None and task.returncode is None:
 		time.sleep(0.001)
 	task.stop = True
 	task.thread.join(10)
-	assert task.returncode == -2 and time.monotonic() - begun < 3
+	# ( before Python 3.11 the wrapper starts with SIGINT blocked: a stop this early can end it by the SIGTERM that follows )
+	assert task.returncode in (-signal.SIGINT, -signal.SIGTERM) and time.monotonic() - begun < 3
 
 
 @linux_only

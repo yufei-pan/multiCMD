@@ -76,7 +76,7 @@ _TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'e
 	# with a {} behind a # no comment is skipped, so that two quotes which paired up to 1.85 still do; a # inside a word is no such one
 	"# it's\n# {} it's\nprintf '<%s>' {}", "v=; : ${#v} {}\n# don't\nprintf '<%s>' {}"]
 # the same where a pattern's ) has no ( before it, or a comment a lone quote, inside "$( ... )": macOS's sh and bash ( 3.2 ) misread that themselves
-_BARE_PATTERNS = ['echo "$(printf "<%s>" {} # it\'s\n)" {}', 'echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
+_BARE_PATTERNS = ['echo "$(: # it\'s\n)" "<{}>"', 'echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
 	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}',
 	'echo "$(echo in case of x; case x in x) echo y;; esac)" "<{}>"', 'echo "$(case "$(case {} in *) echo y;; esac)" in y) echo y;; esac)" "<{}>"']
 

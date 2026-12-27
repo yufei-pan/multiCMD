@@ -198,8 +198,10 @@ def test_a_group_whose_last_process_ends_after_the_command_is_not_signalled_eith
 	sent = []
 	real = os.killpg
 	monkeypatch.setattr(os, 'killpg', lambda pgid, sig: (sent.append(sig), real(pgid, sig))[1])
-	task = run_command(['sh', '-c', 'setsid sh -c "$1" sh "$0" & until [ -e "$0" ]; do sleep 0.02; done; sleep 0.5 > /dev/null 2>&1 &', str(tmp_path / 'left'),
-		'echo $$; : > "$1"; exec sleep 30'], timeout=2, quiet=True, return_object=True)
+	# what is still there, `sleep 1`, has its parent outside the group to reap it: in a container, the first process may reap nothing, and
+	# a zombie keeps its group answering
+	task = run_command(['sh', '-c', 'sh -c "$1" sh "$0" "$2" & until [ -e "$0" ]; do sleep 0.02; done', str(tmp_path / 'left'),
+		'sleep 1 > /dev/null 2>&1 & exec setsid sh -c "$2" sh "$1"', 'echo $$; : > "$1"; sleep 30; :'], timeout=3, quiet=True, return_object=True)
 	left = checked_pid(task.stdout[0])
 	try:
 		assert task.returncode == 124
@@ -207,7 +209,8 @@ def test_a_group_whose_last_process_ends_after_the_command_is_not_signalled_eith
 		# ( it was asked for while there was something of it )
 		assert sent.count(0) > 2
 	finally:
-		os.kill(left, signal.SIGKILL)
+		# ( the session of its own, with its `sleep 30` )
+		real(left, signal.SIGKILL)
 
 
 @linux_only
@@ -285,21 +288,25 @@ def test_a_pid_read_from_a_file_or_a_child_is_signalled_only_when_it_names_one_p
 	assert checked_pid(' 4242\n') == 4242
 
 
-def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch):
+@pytest.mark.parametrize('failing', [1, 2], ids=['the first reader', 'the second while the first runs'])
+def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch, failing):
 	real_start = multiCMD._BareThread.start
+	count = [0]
 	def start(self):
 		if self._target is multiCMD._read_stream:
-			raise RuntimeError("can't start new thread")
+			count[0] += 1
+			if count[0] >= failing:
+				raise RuntimeError("can't start new thread")
 		real_start(self)
 	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
 	procs = []
 	real_register = multiCMD._register
 	monkeypatch.setattr(multiCMD, '_register', lambda proc, pgid: (procs.append(proc), real_register(proc, pgid)))
 	try:
-		task = run_command(['sh', '-c', 'echo x; sleep 30'], quiet=True, return_object=True)
+		task = run_command(['sh', '-c', 'echo x; echo y >&2; sleep 30'], quiet=True, return_object=True)
 		assert task.returncode == -1 and task._error and "can't start new thread" in task.stderr[0]
 		assert not multiCMD._live_procs
-		assert procs and procs[0].poll() is not None
+		assert procs and procs[0].poll() is not None and procs[0].stdout.closed and procs[0].stderr.closed
 	finally:
 		multiCMD.kill_all(signal.SIGKILL)
 
@@ -315,7 +322,7 @@ def test_a_command_that_prints_nothing_needs_no_thread_for_its_output(monkeypatc
 	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
 	begun = time.monotonic()
 	assert run_command(['sleep', '0.3'], quiet=True, return_code_only=True) == 0
-	# ( a timeout still ends it )
+	# ( a timeout still ends it: as the failure to start its readers then, -1, not 124 )
 	assert run_command(['sleep', '30'], timeout=0.3, quiet=True, return_code_only=True) == -1
 	assert time.monotonic() - begun < 5 and not multiCMD._live_procs
 
