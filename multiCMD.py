@@ -49,9 +49,9 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.85'
+version = '1.86'
 __version__ = version
-COMMIT_DATE = '2026-12-25'
+COMMIT_DATE = '2026-12-26'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -3923,9 +3923,11 @@ def _summary(tasks, show_all=False):
 			data.append([str(index), _quote_command(task.command), _format_returncode(task),
 				'-' if duration is None else f'{duration:.2f}s'])
 		# ( in a log or a pipe whole: what tells two commands apart is often at their end )
-		table = pretty_format_table(data, full=not _stdout_isatty())
-		# ( and one long command does not fill the rows of the others with blanks: 240, the width of a log's table up to 1.85 )
-		table = re.sub(' {240,}(?=[|] )', ' ', table)
+		tty = _stdout_isatty()
+		table = pretty_format_table(data, full=not tty)
+		if not tty:
+			# ( and one long command does not fill the rows of the others with blanks: 240, the width of a log's table up to 1.85 )
+			table = re.sub(' {240,}(?=[|] )', ' ', table)
 	if failed:
 		tally = f'{len(tasks)} commands: {len(tasks) - len(failed)} succeeded, {len(failed)} failed'
 	else:
@@ -4204,14 +4206,6 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		except Exception:
 			# not a terminal, one that is gone, or no termios
 			pass
-	# on a terminal a redraw puts the cursor back behind what has been typed by then: the next key showed over its first ones
-	try:
-		save, back = ('\x1b7', '\x1b8') if _IS_POSIX and sys.stderr.isatty() else ('', '')
-	except (AttributeError, ValueError):
-		# ( no stderr, or one the program closed )
-		save = back = ''
-	# ( a redraw writes the prompt's last line alone: the lines above it stay as they are )
-	last = str(prompt).rsplit('\n', 1)[-1]
 	deadline = time.monotonic() + timeout
 	typed = bytearray()
 	shown = None
@@ -4220,7 +4214,7 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		seconds = max(math.ceil(remaining), 0)
 		if seconds and seconds != shown:
 			shown = seconds
-			_write_error(f"{save}\r{last} [{seconds}s]: {back}", end='')
+			_write_error(f"\r{prompt} [{seconds}s]: ", end='')
 		# stdin is watched until the next whole second, and asked once more when the countdown ends
 		wait = remaining - (seconds - 1) if seconds else 0
 		# ended: nothing waited for stdin this second ( none to watch, the console, or its end ), so time.sleep() waits

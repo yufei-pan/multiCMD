@@ -115,12 +115,23 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it, or Python tells the number before the exec is over.
 - Approved: chief's decision C1358, 2026-12-25, not the user's words: a known limitation.
 
-### A stop does not reach a command under `--sudo` on sudo 1.8.23
+### A stop may not reach a command under `--sudo`
 - Kind: deferred, for the version after 1.86
-- What the operator sees: on CentOS 7, after a timeout, a stop or a Ctrl-C a command under `--sudo` / `use_sudo` runs on as
-  root. An `mcmd` that is root stops it: `sudo "$(command -v mcmd)" ...`.
-- Why: that sudo takes no signal from the user. The stop through sudo comes as a version of its own.
+- What the operator sees: after a timeout, a stop or a Ctrl-C a command under `--sudo` / `use_sudo` runs on as root: on sudo
+  1.8.23 (CentOS 7) every one; on newer sudo one that ignores SIGINT and SIGTERM, and what a shell had started. An `mcmd`
+  that is root stops it: `sudo "$(command -v mcmd)" ...`.
+- Why: you cannot send a root command SIGKILL through sudo, and through 1.8.23 no signal at all. The stop through sudo comes
+  as a version of its own.
 - Revisit when: that version is built.
+
+### With `--shell -a`, a lone quote in a comment of the template keeps a later `{}` as it is
+- Kind: known limitation
+- What the operator sees: in a template of several lines with a comment that holds one quote (`# don't`), a `{}` behind it
+  reaches the command as the text `"$1"`, not as the line. Leave the quote out of the comment.
+- Why: what the shell takes for a comment cannot be told without reading the template as the shell does. A rule that skipped
+  comments broke templates that work (`${v%% #*}`, a here-document's line that begins with `#`).
+- Revisit when: somebody meets it.
+- Approved: chief's decision C1564, 2026-12-26, not the user's words: a known limitation.
 
 ### Where stdout's pipe is not asked, a reader that quit is found only by a failed write
 - Kind: known limitation
@@ -394,7 +405,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - What the operator sees: under `ulimit -u`, a unit's TasksMax or a container's limit some commands of a very wide run fail at
   once with -1, `Resource temporarily unavailable` or `can't start new thread`. Of 500 `sleep 0.2` under a limit of 256, 20 to
   50 fail in most runs and about half in some, on a busy host; in 1.85 about half in most. On Linux none is stopped after its
-  start for it but one that prints for the first time while still no thread is to be had.
+  start for it but one that prints for the first time, or exits leaving something that holds its output open, while still no
+  thread is to be had.
 - Way out: `-m N` (`max_threads=N`): all 500 ran with 50.
 - Why: the threads that wait count against the same limit, so waiting alone can stand still.
 - Revisit when: somebody hits it and `-m N` does not help.

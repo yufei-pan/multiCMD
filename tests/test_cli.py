@@ -205,7 +205,7 @@ def _until_nobody_takes_more(pipe):
 	# the pipe is full once what waits in it no longer grows
 	import fcntl, struct, termios
 	waiting, deadline = [0, -1], time.monotonic() + 20
-	while waiting[-1] != waiting[-2] or not waiting[-1]:
+	while waiting[-1] != waiting[-2] or waiting[-1] < 2048:
 		assert time.monotonic() < deadline
 		time.sleep(0.3)
 		waiting.append(struct.unpack('i', fcntl.ioctl(pipe.fileno(), termios.FIONREAD, b'\0' * 4))[0])

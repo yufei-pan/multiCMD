@@ -255,4 +255,5 @@ def test_a_command_that_takes_its_output_back_still_times_out(monkeypatch):
 			return ready
 	monkeypatch.setattr(select, 'poll', Poll)
 	task = run_command(['sh', '-c', 'echo prompt; sleep 5'], timeout=1, quiet=True, return_object=True)
-	assert (task.returncode, taken) == (124, [b'prompt\n'])
+	# ( on a host short of CPU the readers can start first, after 0.1 s: then one of them has it )
+	assert task.returncode == 124 and (taken == [b'prompt\n'] or task.stdout == ['prompt'])

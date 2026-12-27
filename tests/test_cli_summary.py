@@ -111,3 +111,11 @@ def test_the_summary_in_a_log_names_each_command_whole():
 	# the row of a short one beside them is no wider for it
 	proc = run_cli(['-q', 'false', commands[0]], env=dict(os.environ, COLUMNS='80'))
 	assert [row[1] for row in _rows(proc.stdout)] == ['false', commands[0]] and len(proc.stdout.splitlines()[2]) < 80
+
+
+def test_the_summary_on_a_wide_terminal_stays_a_table(monkeypatch):
+	import multiCMD
+	monkeypatch.setattr(multiCMD, '_stdout_isatty', lambda: True)
+	monkeypatch.setattr(multiCMD, 'get_terminal_size', lambda: (400, 50))
+	tasks = multiCMD.run_commands([['false'], ['false', 'a' * 300]], quiet=True, return_object=True)
+	assert len({len(row) for row in multiCMD._summary(tasks).splitlines()[:4]}) == 1

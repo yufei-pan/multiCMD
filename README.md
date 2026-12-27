@@ -147,8 +147,9 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 (every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
 ([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
-On sudo 1.8.23 (CentOS 7) a command under `--sudo` takes no signal from you: after a timeout, a stop or a Ctrl-C it runs on
-as root. An `mcmd` that is root stops it: `sudo "$(command -v mcmd)" ...`.
+A timeout, a stop or a Ctrl-C may not reach a command under `--sudo`, which then runs on as root: on sudo 1.8.23 (CentOS 7) it
+takes no signal from you; on newer sudo one that ignores SIGINT and SIGTERM, or what a shell started, can run on. An `mcmd` that
+is root stops it: `sudo "$(command -v mcmd)" ...`.
 
 Preview what a range expands to without running anything:
 
@@ -205,8 +206,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
 A Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops the commands at once. Where a write to stdout is not through within 1 s after the
-commands are stopped (a pager left on its first page, a reader that slow, a log on a stalled mount), `mcmd` ends without it,
-and that output is lost.
+commands are stopped (a pager left on its first page, a reader that slow), `mcmd` ends without it, and that output is lost.
 
 ### Input files and templates
 
@@ -545,7 +545,7 @@ Closed at start: test_cli_failed_stdout.py ( test_a_stdout_closed_at_start_drops
 
 | What happened to stdout | `mcmd` | A program that imports multiCMD |
 |---|---|---|
-| Its reader quit (`... \| head`, a socket its peer closed or reset) | Stops every command as a Ctrl-C does and ends by SIGPIPE (141; 1 on Windows), with nothing on stderr | A shown command whose output keeps coming after the quit is stopped, and so is the rest of its call: its queued commands are skipped and, if it waits, the call raises `BrokenPipeError`. A call whose commands print nothing more, or only their last words (all within 1 s), runs them all to their end, queued commands included. A quiet call never looks at stdout |
+| Its reader quit (`... \| head`, a socket its peer closed or reset) | Stops every command as a Ctrl-C does and ends by SIGPIPE (141; 1 on Windows), with nothing on stderr | A shown command whose output keeps coming after the quit is stopped, and so is the rest of its call: its queued commands are skipped and, if it waits, the call raises `BrokenPipeError`. A call whose commands print nothing more, or only their last words (all within 1 s), runs them all to their end, queued commands included. A quiet call never looks at stdout. A `sys.stdout` that the program puts in its place is written to again, and a call that shows there is not stopped for the first one's reader |
 | Any other failed write (a terminal that hung up, a full disk; in a program, a `sys.stdout` it closed) | The output is dropped from then on, one line on stderr says so if stderr can still take it, every command runs, and the exit status is the commands' own | The same, and nothing is raised; a `sys.stdout` that the program puts in its place is written to again; the program's own writes still meet the error (a library does not redirect its caller's stdout) |
 | Closed at start (`>&-`) | The output is dropped silently; every command runs | The same (`sys.stdout` is `None`) |
 
@@ -616,16 +616,16 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   (2), where it ran each line of FILE as a program: write `'{}'` if that is meant. With `-p` / `parse=True`, a range from a digit
   to one of A-F is hexadecimal: `[0-F]` gives 16 names, before 42.
 - Fix: after a Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP, where a write to stdout is not through within 1 s after the commands are
-  stopped (a pager left on its first page, a reader that slow, a log on a stalled mount), `mcmd` ends without it, and that
-  output is lost; up to 1.85 it waited for such a reader.
+  stopped (a pager left on its first page, a reader that slow), `mcmd` ends without it, and that output is lost; up to 1.85 it
+  waited for such a reader.
 - Fix: a line that ends in CR CR LF (`ssh -tt`, `docker exec -t`, a serial console) is recorded and shown as its text, not empty.
 - Fix: with `-p`, a comma inside `{...}` belongs to the expression: `host[{range(1,4)}]`.
 - Fix: the summary names each command whole where stdout is no terminal; up to 1.85 it was cut to the width of stdin's terminal
   or `COLUMNS`, else at 240 columns.
-- Fix, in the library: after a stdout that failed, output shows again on one that the program puts in its place
-  (`contextlib.redirect_stdout`). At a terminal, `input_with_timeout_and_countdown()` keeps the cursor behind what is typed.
+- Fix, in the library: after a stdout whose reader quit, or that failed otherwise, output shows again on one that the program
+  puts in its place (`contextlib.redirect_stdout`), and calls there are no longer stopped; up to 1.85 nothing later showed.
 - Fix: once nothing is left of the process group of a command that has exited, a timeout or a stop no longer signals its number.
-- On Linux a short command that prints nothing costs less CPU time: a `true` 0.58 ms, in 1.85 0.71 to 0.77.
+- On Linux a short command that prints nothing costs about a fifth less CPU time than in 1.85.
 
 ## Upgrading to 1.85 from 1.84
 
