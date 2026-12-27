@@ -389,6 +389,17 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-12-13 (C695), not the user's words: option (A), a known limitation with the README
   sentence 1.81 has.
 
+### Very many commands at once under a limit on processes can fail to start
+- Kind: known limitation
+- What the operator sees: under `ulimit -u`, a unit's TasksMax or a container's limit some commands of a very wide run fail at
+  once with -1, `Resource temporarily unavailable` or `can't start new thread`. Of 500 `sleep 0.2` under a limit of 256, 20 to
+  50 fail in most runs and about half in some, on a busy host; in 1.85 about half in most. On Linux none is stopped after its
+  start for it but one that prints for the first time while still no thread is to be had.
+- Way out: `-m N` (`max_threads=N`): all 500 ran with 50.
+- Why: the threads that wait count against the same limit, so waiting alone can stand still.
+- Revisit when: somebody hits it and `-m N` does not help.
+- Approved: chief's decision C1557, 2026-12-26 (not the user's words; to undo: "QM2 again"). Asked for: no.
+
 ### An empty line after the program's own last line, when the exit cut a command short
 - Kind: known limitation
 - What the operator sees: when the exit cuts a shown command short (one starting, running or still being read as the
