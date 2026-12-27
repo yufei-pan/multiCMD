@@ -101,3 +101,21 @@ def test_empty_command_is_a_usage_error():
 	proc = run_cli(['-q', ''])
 	assert proc.returncode == 2
 	assert 'empty command' in proc.stderr
+
+
+def test_the_summary_in_a_log_names_each_command_whole():
+	# up to 1.85 it cut a row at 240 columns there too: two rsync lines that differ in their target alone read the same
+	commands = ['false ' + 'a' * 300 + end for end in ('x', 'y')]
+	proc = run_cli(['-q'] + commands, env=dict(os.environ, COLUMNS='80'))
+	assert [row[1] for row in _rows(proc.stdout)] == commands
+	# the row of a short one beside them is no wider for it
+	proc = run_cli(['-q', 'false', commands[0]], env=dict(os.environ, COLUMNS='80'))
+	assert [row[1] for row in _rows(proc.stdout)] == ['false', commands[0]] and len(proc.stdout.splitlines()[2]) < 80
+
+
+def test_the_summary_on_a_wide_terminal_stays_a_table(monkeypatch):
+	import multiCMD
+	monkeypatch.setattr(multiCMD, '_stdout_isatty', lambda: True)
+	monkeypatch.setattr(multiCMD, 'get_terminal_size', lambda: (400, 50))
+	tasks = multiCMD.run_commands([['false'], ['false', 'a' * 300]], quiet=True, return_object=True)
+	assert len({len(row) for row in multiCMD._summary(tasks).splitlines()[:4]}) == 1

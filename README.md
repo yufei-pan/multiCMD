@@ -147,6 +147,10 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 (every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
 ([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
+A timeout, a stop or a Ctrl-C may not reach a command under `--sudo`, which then runs on as root: on sudo 1.8.23 (CentOS 7) it
+takes no signal from you; on newer sudo one that ignores SIGINT and SIGTERM, or what a shell started, can run on. An `mcmd` that
+is root stops it: `sudo "$(command -v mcmd)" ...`.
+
 Preview what a range expands to without running anything:
 
 ```bash
@@ -173,7 +177,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 
 > Each positional argument is one command. It is split into arguments with shell
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
-> With `-m/--max_threads > 1`, at most that many commands run at once, each with two
+> With `-m/--max_threads > 1`, at most that many commands run at once, each with up to two
 > threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at
 > once, as far as the open-file limit (`ulimit -n`) lets them: on pipes a running command holds two descriptors, so
 > about 500 run at once under a limit of 1,024 (about 1,000 on a pty, which holds one), and the rest start as others end
@@ -184,7 +188,9 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 > it). Raise `ulimit -n` to run more at once. When the limit is the process's own, a start fails (`Too many open files`)
 > only when no other command is left to give descriptors back. With a Python before 3.14 on glibc where `_ctypes`
 > or `libgcc_s.so.1` is missing, multiCMD cannot load that library at import, and a start that meets the limit fails at
-> once, as in 1.80.
+> once, as in 1.80. Under a limit on processes (`ulimit -u`, a unit's TasksMax, a container) some commands of a very wide run
+> can fail to start: give a smaller `-m`
+> ([limitations](docs/limitations.md#very-many-commands-at-once-under-a-limit-on-processes-can-fail-to-start)).
 > `stdin` is connected to `/dev/null` — multiCMD does not feed input to commands.
 
 ### Exit status
@@ -199,8 +205,8 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 | stdout has no reader (`mcmd ... \| head`) | ended by SIGPIPE, which a shell reports as `141`; `1` on Windows |
 | stdout fails otherwise (a full disk; a terminal that hung up, on a job its hang-up does not signal) | the commands' own status, as if it had not: every command runs, and one line on stderr says the output was lost (unless stderr is the same dead target, as with `> log 2>&1` on a full disk: then the log just stops) |
 
-A Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops the commands at once, but while stdout takes nothing (a pager left on its first page)
-`mcmd` itself stays until that is read or closed ([limitations](docs/limitations.md#after-a-stop-mcmd-stays-while-nobody-takes-its-stdout)).
+A Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP stops the commands at once. Where a write to stdout is not through within 1 s after the
+commands are stopped (a pager left on its first page, a reader that slow), `mcmd` ends without it, and that output is lost.
 
 ### Input files and templates
 
@@ -258,6 +264,7 @@ product of all options:
 | `[1-2]-[a-b]`        | `1-a`, `1-b`, `2-a`, `2-b` (multiple groups) |
 | `host[A-C]`          | `hostA`, `hostB`, `hostC` (case kept)       |
 | `n[08-0b]`           | `n08`, `n09`, `n0a`, `n0b` (hex, padded)    |
+| `n[8-B]`             | `n8`, `n9`, `nA`, `nB` (a digit to A-F: hex) |
 | `[web1\:8080]`       | `web1:8080` (`\:` is a literal colon)        |
 | `[n:3]host[1-n]`     | `host1`, `host2`, `host3` (variables)        |
 | `host[{2+3}]`        | `host5` (`{...}` is evaluated as Python)     |
@@ -538,8 +545,8 @@ Closed at start: test_cli_failed_stdout.py ( test_a_stdout_closed_at_start_drops
 
 | What happened to stdout | `mcmd` | A program that imports multiCMD |
 |---|---|---|
-| Its reader quit (`... \| head`, a socket its peer closed or reset) | Stops every command as a Ctrl-C does and ends by SIGPIPE (141; 1 on Windows), with nothing on stderr | A shown command whose output keeps coming after the quit is stopped, and so is the rest of its call: its queued commands are skipped and, if it waits, the call raises `BrokenPipeError`. A call whose commands print nothing more, or only their last words (all within 1 s), runs them all to their end, queued commands included. A quiet call never looks at stdout |
-| Any other failed write (a terminal that hung up, a full disk; in a program, a `sys.stdout` it closed) | The output is dropped from then on, one line on stderr says so if stderr can still take it, every command runs, and the exit status is the commands' own | The same, and nothing is raised; the program's own writes still meet the error (a library does not redirect its caller's stdout) |
+| Its reader quit (`... \| head`, a socket its peer closed or reset) | Stops every command as a Ctrl-C does and ends by SIGPIPE (141; 1 on Windows), with nothing on stderr | A shown command whose output keeps coming after the quit is stopped, and so is the rest of its call: its queued commands are skipped and, if it waits, the call raises `BrokenPipeError`. A call whose commands print nothing more, or only their last words (all within 1 s), runs them all to their end, queued commands included. A quiet call never looks at stdout. A `sys.stdout` that the program puts in its place is written to again, and a call that shows there is not stopped for the first one's reader |
+| Any other failed write (a terminal that hung up, a full disk; in a program, a `sys.stdout` it closed) | The output is dropped from then on, one line on stderr says so if stderr can still take it, every command runs, and the exit status is the commands' own | The same, and nothing is raised; a `sys.stdout` that the program puts in its place is written to again; the program's own writes still meet the error (a library does not redirect its caller's stdout) |
 | Closed at start (`>&-`) | The output is dropped silently; every command runs | The same (`sys.stdout` is `None`) |
 
 On Linux and macOS, with stdout on a pipe, `mcmd` asks the pipe as it waits, so a command that prints nothing more is
@@ -603,6 +610,23 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
+## Upgrading to 1.86 from 1.85
+
+- Two things a script may meet; otherwise nothing needs doing. `mcmd -a FILE ''`, as with an unset `"$CMD"`, is a usage error
+  (2), where it ran each line of FILE as a program: write `'{}'` if that is meant. With `-p` / `parse=True`, a range from a digit
+  to one of A-F is hexadecimal: `[0-F]` gives 16 names, before 42.
+- Fix: after a Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP, where a write to stdout is not through within 1 s after the commands are
+  stopped (a pager left on its first page, a reader that slow), `mcmd` ends without it, and that output is lost; up to 1.85 it
+  waited for such a reader.
+- Fix: a line that ends in CR CR LF (`ssh -tt`, `docker exec -t`, a serial console) is recorded and shown as its text, not empty.
+- Fix: with `-p`, a comma inside `{...}` belongs to the expression: `host[{range(1,4)}]`.
+- Fix: the summary names each command whole where stdout is no terminal; up to 1.85 it was cut to the width of stdin's terminal
+  or `COLUMNS`, else at 240 columns.
+- Fix, in the library: after a stdout whose reader quit, or that failed otherwise, output shows again on one that the program
+  puts in its place (`contextlib.redirect_stdout`), and calls there are no longer stopped; up to 1.85 nothing later showed.
+- Fix: once nothing is left of the process group of a command that has exited, a timeout or a stop no longer signals its number.
+- On Linux a short command that prints nothing costs about a fifth less CPU time than in 1.85.
+
 ## Upgrading to 1.85 from 1.84
 
 - Look at four things first; otherwise nothing needs doing. In an `-f` file run without `--shell`, a `#` that begins a word now
@@ -613,7 +637,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: in a serial run (`run_command()`, or `run_commands()` with `max_threads=1`) a Ctrl-C, or what your own signal handler
   raises, no longer orphans, loses or jams a command: the main thread, where Python raises it, now only waits. It is raised
   after up to 5 s also where a command's exec hangs (a dead mount); up to 1.84, on Python 3.11 and later, it waited for the mount.
-  Such a command is not stopped: it can still run once the mount answers.
+  Such a command is not stopped: it can still run once the mount answers. At a Ctrl-C a serial run also prints the closing
+  lines of the command it stopped (`Process exited with return code -2`).
 - Changed: while a serial call waits for your own busy `sem=`, a Ctrl-C is raised after up to 5 s (up to 1.84 at once), and a
   second one at once.
 - For the fix, a serial call on the main thread starts one more thread a command: a `true` took 0.58 ms against 0.51 on a quiet host

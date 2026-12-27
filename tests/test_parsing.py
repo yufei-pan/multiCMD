@@ -117,8 +117,9 @@ def test_inside_a_sum_a_line_is_a_whole_number_or_its_command_does_not_run(tmp_p
 		('{}50', '0', 50), ('{}000', '3 ', 3000), ('{}00', '0x1F', 7936), ('0x{}00', '1F', 7936), ('16#{}00', 'ff', 65280), ('0{}0', '7', 56), ('{}#ff', '16', 255), ('{}0{}', '08', 8008),
 		('v-{}', '-3', 3), ('v +{}', '+3', 3), ('{}-{}', '-3', 0), ('100 {}', '+5', 105), ('100 {}', '-0', 100), ('100 {}00', '+5', 600), ('v+{}', '+5', 5)] + ([('a[0]-{}', '-3', 3)] if shell[0] == 'bash' else [])
 	wrong += [(template, line) for template, line, answer in sums if _ran(shell, 'echo $(( %s ))' % template, line, tmp_path).stdout != f'{answer}\n']
-	# no blank before the number, which would be a part of a key or a pattern
-	wrong += [(template, line) for template, line, answer in [('v=1238; echo $(( ${v%{}} + 1 ))', '8', 124), ('v=00; echo $(( {}$v + {}${v} + 10#{}$(echo 0) ))', '08', 1680)] + ([('declare -A p; p[8]=80; echo $(( p[{}] + ${p[{}]} ))', '08', 160)] if shell[0] == 'bash' else [])
+	# no blank before the number, which would be a part of a key or a pattern. ( bash has keys from version 4: a Mac's own is 3.2 )
+	keys = shell[0] == 'bash' and _ran(shell, 'declare -A p && echo {}', 'y', tmp_path).stdout == 'y\n'
+	wrong += [(template, line) for template, line, answer in [('v=1238; echo $(( ${v%{}} + 1 ))', '8', 124), ('v=00; echo $(( {}$v + {}${v} + 10#{}$(echo 0) ))', '08', 1680)] + ([('declare -A p; p[8]=80; echo $(( p[{}] + ${p[{}]} ))', '08', 160)] if keys else [])
 		if _ran(shell, template, line, tmp_path).stdout != f'{answer}\n']
 	# beside the sum the line stays as it is, and in a function, whose $1 is its own, the sum has the line's number too
 	assert _ran(shell, 'f() { echo "$1" $(( {} + 1 )); }; f "{}"; f a', '08', tmp_path).stdout == '08 9\na 9\n'

@@ -49,9 +49,9 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.85'
+version = '1.86'
 __version__ = version
-COMMIT_DATE = '2026-12-25'
+COMMIT_DATE = '2026-12-26'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -66,6 +66,8 @@ _ALPHANUM     = string.digits + string.ascii_letters
 _ALPHA_IDX    = {c: i for i, c in enumerate(_ALPHANUM)}
 # a ':' not preceded by a backslash; '\:' is a literal colon inside [...]
 _UNESCAPED_COLON_RX = re.compile(r'(?<!\\):')
+# a ',' that separates two elements inside [...]: not one inside an {expression}
+_COMMA_RX = re.compile(r',(?![^{}]*\})')
 
 SUDO_PATH = shutil.which("sudo")
 USE_SUDO = False
@@ -559,6 +561,17 @@ def _check_started(threads):
 		if not isinstance(thread, _Thread) and thread.ident is None:
 			raise RuntimeError('cannot join thread before it is started')
 
+def _of_stdout(name):
+	'''
+	A flag of _Display's about the stdout it was set for ( internal; set with that stream, or with True for sys.stdout ): False
+	for another that the program puts in its place ( contextlib.redirect_stdout ), and still set once the first is back
+	'''
+	def get(self):
+		return self.__dict__.get(name) is not None and self.__dict__[name] is sys.stdout
+	def put(self, value):
+		self.__dict__[name] = sys.stdout if value is True else None if value is False else value
+	return property(get, put)
+
 class _Display:
 	'''
 	Writes multiCMD's live output to sys.stdout, one write per call under one lock ( internal )
@@ -583,12 +596,14 @@ class _Display:
 	What the main thread writes still shows.
 	@attributes:
 		cli: Whether this is mcmd's run ( set by main() for its run ): its rule is _reader_quit's, and it names itself on stderr
-		closed: Whether stdout's reader quit, as a write or the watch found it; writes dropped
+		closed: Whether stdout's reader quit, as a write or the watch found it; writes dropped ( this and lost: see _of_stdout )
 		lost: Whether a write failed for another reason; writes dropped
 		watch: A select.poll() with stdout's descriptor in it, that the main thread's waits ask whether the reader quit
 			( see _reader_quit; the CLI's, from _watch_stdout ). None: only a write finds out
 		shut: Whether the exit hook has shut it ( shut_at_exit ); the writes it drops then are _cut's
 	'''
+	closed, lost = _of_stdout('_closed'), _of_stdout('_lost')
+
 	def __init__(self):
 		self.lock = threading.Lock()
 		self.redrawable = False
@@ -628,18 +643,19 @@ class _Display:
 		except (OSError, ValueError) as e:
 			# ( ValueError: a sys.stdout the program closed, which loses the output as any other failed write )
 			if isinstance(e, OSError) and _no_reader(e):
-				self.closed = True
+				# ( the stream that failed: another thread may have put its own in sys.stdout by now )
+				self.closed = stdout
 			else:
-				self.lose(e)
+				self.lose(e, stdout)
 
-	def lose(self, error):
+	def lose(self, error, stdout=True):
 		'''
-		Drop every later write, and say once on stderr that error lost the output ( internal )
+		Drop every later write to stdout ( True: sys.stdout ), and say once on stderr that error lost the output ( internal )
 		'''
 		if self.lost:
 			# another thread met the failure first ( a bar frame racing a live line ) and said so
 			return
-		self.lost = True
+		self.lost = stdout
 		_write_error(f'{"mcmd" if self.cli else "multiCMD"}: cannot write to stdout ({error}): its output is dropped from here on')
 
 	def flush(self):
@@ -1321,8 +1337,8 @@ def _expand_piece(piece, vars_):
 			pad = min(len(start), len(end))
 			return [f"{i:0{pad}d}" for i in range(int(start), int(end) + 1)] or [piece]
 
-		# single characters in 0-9a-zA-Z order, case kept ( before hex, so [A-C] stays upper case )
-		if start in _ALPHA_IDX and end in _ALPHA_IDX:
+		# single characters in 0-9a-zA-Z order, case kept ( before hex, so [A-C] stays upper case ); a digit to A-F is hex: [0-F]
+		if start in _ALPHA_IDX and end in _ALPHA_IDX and not (start.isdigit() and end in 'ABCDEF'):
 			return [_ALPHANUM[i] for i in range(_ALPHA_IDX[start], _ALPHA_IDX[end] + 1)] or [piece]
 
 		# hex, zero-padded to the shorter end like decimal; upper case only when the input is
@@ -1360,7 +1376,9 @@ def _expand_ranges_fast(inStr, variables=None):
 		if match.start() > pos:
 			segments.append([inStr[pos:match.start()]])
 		choices = []
-		for sub in match.group(1).split(','):
+		inside = match.group(1)
+		# ( not the pattern for a plain list: it looks to the list's end at each comma )
+		for sub in _COMMA_RX.split(inside) if '{' in inside else inside.split(','):
 			expandedPieces = _expand_piece(sub, variables)
 			if expandedPieces:
 				choices.extend(expandedPieces)
@@ -1485,9 +1503,10 @@ def _read_stream(stream, target, task, decor=('', '', ''), quiet=False):
 					else:
 						settle()
 					committed = True
-				else:  # '\r'
+				elif current or committed:  # '\r'
 					emit([bytes(current)], not committed, True)
 					committed = False
+				# ( else a '\r' right behind another: the line stays as it is, as on a terminal. `ssh -tt` ends its lines in \r\r\n )
 				current = bytearray()
 				pos = end + 1
 		if current:
@@ -2503,11 +2522,12 @@ def _join(thread, timeout=None):
 		if step <= 0:
 			return False
 
-def _drain(task, readers, timeout, streams):
+def _drain(task, proc, readers, timeout, streams):
 	'''
 	Read a command's output to its end after its own process exited ( internal )
 	@params:
 		task: The Task ( its stop flag and _last_output are watched )
+		proc: The command's process: its group's number is forgotten ( _draining ) once nothing is left in the group
 		readers: The reader threads
 		timeout: Inactivity timeout in seconds ( 0: none )
 		streams: The streams they read, asked before a timeout is one ( _silent )
@@ -2515,6 +2535,10 @@ def _drain(task, readers, timeout, streams):
 		None | str: None once all output ended, 'stop' when it is to stop ( _stops ), 'timeout' after timeout seconds without output
 	'''
 	while _any_alive(readers):
+		if _draining[proc] is not None and not _group_alive(proc, _draining[proc]):
+			# what holds its output open has left the group: nothing to signal, and from now on the system may give the number to
+			# another process. Asked at each step, as the last of the group can end after the command
+			_draining[proc] = None
 		if _stops(task):
 			return 'stop'
 		for reader in readers:
@@ -2726,6 +2750,73 @@ def _child_env(task, pager=False):
 		_apply_extra_env(env, extra)
 	return env
 
+def _start_readers(task, proc, timeout, unread):
+	'''
+	Start the reader of each output stream of a command once the stream has something to read, the one that got it first before the
+	other ( internal; Linux ). One that ends with nothing in it is closed here, with no thread for it: most short commands ( cp, rm, mkdir )
+	print nothing, and the two threads were a quarter of the CPU time that such a command cost. The readers of a command that is still
+	silent after 0.1 s start then: next to so long a run their start costs nothing ( 0.1 ms ), and from there on a stop and the end of the
+	output wake the wait ( _watch ) as they always do.
+	Where no thread is to be had by then ( a limit on processes ), a silent command runs on without, and is not stopped for want of one
+	@params:
+		task, proc, timeout: As for _watch
+		unread: The ( stream, reader ) pairs
+	'''
+	try:
+		# ( it tells the streams in the order in which they got something, so a line on stderr shows before the one that stdout got next; poll()
+		# knows no order )
+		watch = select.epoll()
+		for stream, _ in unread:
+			# ( each is told once: none has to be taken out again before its reader closes it )
+			watch.register(stream, select.EPOLLIN | select.EPOLLONESHOT)
+	except OSError:
+		# ( no descriptor is left for it: they start at once, as off Linux )
+		for _, reader in unread:
+			reader.start()
+		return
+	unread = {stream.fileno(): (stream, reader) for stream, reader in unread}
+	until = time.monotonic() + (0.1 if timeout <= 0 else min(timeout, 0.1))
+	with watch:
+		while unread:
+			# ( asked first: the end of its output comes before a command's exit )
+			exited = proc.poll() is not None
+			# ( 2 ms: 1.79's step of 1.6 ms, for what does not end it: a stop, an exit while something holds the output open. One stream at a
+			# time, so that its reader is under way before the next one starts )
+			ready = watch.poll(0 if exited else 0.002, 1)
+			over = not ready and (exited or _stops(task))
+			if over or not ready and time.monotonic() >= until:
+				ready = [(fd, 0) for fd in unread]
+			for fd, waits in ready:
+				# ( one that started before anything came is still told once )
+				if fd not in unread:
+					continue
+				stream, reader = unread[fd]
+				ended = False
+				if waits & ~select.EPOLLIN:
+					try:
+						# ( only once what wrote to it has gone, so that this cannot wait: a command can take back what it wrote ( `read x < /dev/stderr` ),
+						# and no timeout or stop would end that wait. What it finds stays in the stream's buffer, for the reader )
+						ended = not stream.peek(1)
+					except OSError as e:
+						# ( a pty whose command has gone; the reader meets and tells any other )
+						ended = e.errno == errno.EIO
+				if ended:
+					stream.close()
+				else:
+					before = task._last_output
+					try:
+						reader.start()
+					except _CANNOT_START:
+						if waits or over or 0 < timeout < time.monotonic() - task._last_output:
+							raise
+						continue
+					# ( a start returns before the thread has run: the next reader waits until this one has read, else its line can show first. 2 ms,
+					# as the step above, where a command has taken its line back )
+					late = time.monotonic() + 0.002
+					while waits and len(unread) > 1 and task._last_output == before and time.monotonic() < late:
+						time.sleep(0.00005)
+				del unread[fd]
+
 def _stop_command(proc, pgid, quiet=False):
 	'''Kill a command with everything it started ( _kill_commands; quiet as there ) ( internal )'''
 	_kill_commands([(proc, pgid)], signal.SIGINT, quiet)
@@ -2742,8 +2833,8 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	Sets task.returncode ( 124 after a timeout ), start_time and end_time. An exception is a failure of multiCMD's: the command
 	is stopped and the caller records it ( -1 ). Never on the main thread ( _run_serial, _run_pool ... ): no
 	signal handler runs: an interrupt ( a Ctrl-C ) reaches it as the task's stop, never as an exception.
-	An open-file limit met before the command exists ( EMFILE, from the pty or Popen; nothing opens a
-	descriptor after that ) leaves nothing open: _start, which calls this, waits for descriptors and calls it again.
+	An open-file limit met before the command exists ( EMFILE, from the pty or Popen; _start_readers does
+	without the one it asks for after that ) leaves nothing open: _start, which calls this, waits for descriptors and calls it again.
 
 	@params:
 		task: The Task
@@ -2786,8 +2877,12 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		task.start_time = time.time()
 		task._last_output = time.monotonic()
 		readers = [_BareThread(_read_stream, (stream, target, task, decor, quiet)) for stream, target in streams]
-		for reader in readers:
-			reader.start()
+		if hasattr(select, 'epoll'):
+			_start_readers(task, proc, timeout, [(stream, reader) for (stream, _), reader in zip(streams, readers)])
+		else:
+			# ( a Mac and Windows have none, and gevent and eventlet take it out of a program they patch )
+			for reader in readers:
+				reader.start()
 		reason = _watch(task, proc, timeout, streams)
 	except BaseException:
 		# ( it may never have started: the caller records why, 127, 126 or -1 )
@@ -2805,14 +2900,11 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 	if reason is None:
 		# the command exited, but something it started may still hold its output open: keep reading, while a stop, the
 		# inactivity timeout or kill_all() can still end it ( tracked as draining before it leaves the live registry )
-		if pgid is not None and not _group_alive(proc, pgid):
-			# nothing of its group is left, so what holds its output open has left it: nothing to signal, and from now on the
-			# system may give the number to another process
-			pgid = None
 		_draining[proc] = pgid
 		_unregister(proc)
 		task.returncode = proc.poll()
-		reason = _drain(task, readers, timeout, streams)
+		reason = _drain(task, proc, readers, timeout, streams)
+		pgid = _draining[proc]
 	if reason is not None:
 		# ( where the timeout's 'Timeout!' goes, see below )
 		marker_at = len(task.stderr)
@@ -3735,6 +3827,7 @@ def _install_cli_signal_handlers():
 		global _exiting
 		_exiting = True
 		kill_all(signum)
+		_leave_a_stuck_stdout(128 + signum)
 		# ( as the exit hook does for what it cuts: the last line ends )
 		_display.shut_at_exit(True)
 		sys.exit(128 + signum)
@@ -3746,6 +3839,33 @@ def _install_cli_signal_handlers():
 			signal.signal(signum, handler)
 	for signum in _TTY_SIGNALS:
 		signal.signal(signum, signal.SIG_IGN)
+
+def _leave_a_stuck_stdout(status, text=None):
+	'''
+	Once a stop has reached mcmd's commands: end the process with status at once where its stdout takes nothing ( a pager left on its first
+	page ), after text on stderr ( internal ). A thread of ours that waits in a write there, and Python's own last flush, would hold the
+	process until somebody reads; what waits to be shown is lost. A flush of its own, on a thread, finds that out, in _EXIT_START_WAIT
+	'''
+	def last():
+		# ( in here, as stderr can be the same pipe )
+		if text is not None:
+			_write_error(text)
+		_display.flush()
+	flush = _BareThread(last)
+	try:
+		flush.start()
+		flush.join(_EXIT_START_WAIT)
+	except _CANNOT_START:
+		# ( no thread to be had: as Python ends )
+		pass
+	finally:
+		# ( also when a second Ctrl-C ends the wait )
+		if flush.is_alive():
+			try:
+				_kill_running_at_exit()
+			finally:
+				# ( and when one more ends that )
+				os._exit(status)
 
 def _point_at_devnull(stream):
 	'''
@@ -3824,7 +3944,12 @@ def _summary(tasks, show_all=False):
 			duration = task.duration
 			data.append([str(index), _quote_command(task.command), _format_returncode(task),
 				'-' if duration is None else f'{duration:.2f}s'])
-		table = pretty_format_table(data)
+		# ( in a log or a pipe whole: what tells two commands apart is often at their end )
+		tty = _stdout_isatty()
+		table = pretty_format_table(data, full=not tty)
+		if not tty:
+			# ( and one long command does not fill the rows of the others with blanks: 240, the width of a log's table up to 1.85 )
+			table = re.sub(' {240,}(?=[|] )', ' ', table)
 	if failed:
 		tally = f'{len(tasks)} commands: {len(tasks) - len(failed)} succeeded, {len(failed)} failed'
 	else:
@@ -3902,6 +4027,9 @@ def _cli_commands(args):
 		for path in args.arg_file:
 			lines.extend(line for line in _read_input(path) if line.strip())
 		templates = [template for command in args.commands for template in expand(command)]
+		if not all(template.strip() for template in templates):
+			# ( it would run each line as a program: an unset variable in "$CMD". '{}' does that )
+			raise ValueError('empty command')
 		commands = _fill_templates(templates, lines, args.shell)
 	else:
 		commands = [expanded for command in args.commands for expanded in expand(command)]
@@ -3950,6 +4078,10 @@ def main():
 	_display.watch = _watch_stdout()
 	try:
 		status = _run_cli()
+	except KeyboardInterrupt:
+		# ( wherever in the run it comes: also as the summary is written )
+		_leave_a_stuck_stdout(130, '\nInterrupted')
+		status = 130
 	finally:
 		# what argparse's -h and -V left in the buffer, under the same rule ( Python's own flush at exit would fail with a
 		# message and status 120 )
@@ -4043,9 +4175,6 @@ def _run_cli():
 			raise
 		_write_error(f'mcmd: {e}')
 		return 2
-	except KeyboardInterrupt:
-		_write_error('\nInterrupted')
-		return 130
 	if args.dry_run:
 		return 0
 	if len(tasks) > 1 and args.summary != 'none':

@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import io
 import sys
@@ -7,6 +8,7 @@ import time
 import pytest
 
 import multiCMD
+from multiCMD import run_command
 
 
 @pytest.fixture
@@ -313,6 +315,40 @@ def test_a_failed_write_is_classified_once_where_it_is_written(monkeypatch, capf
 		assert err == ''
 	else:
 		assert err.count('multiCMD: cannot write to stdout') == 1 and len(err.splitlines()) == 1
+
+
+@pytest.mark.parametrize('error', [errno.EPIPE, errno.ENOSPC], ids=['EPIPE', 'ENOSPC'])
+def test_a_stdout_that_failed_takes_no_output_from_the_next_one(monkeypatch, capfd, error):
+	# a program whose stdout failed captures what a command shows ( contextlib.redirect_stdout ), or writes on to a log: up to 1.85
+	# nothing of any later call showed there
+	failing, healthy = FailingStdout(OSError(error, 'failed')), io.StringIO()
+	monkeypatch.setattr(sys, 'stdout', failing)
+	run_command(['echo', 'lost'])
+	assert multiCMD._display.closed or multiCMD._display.lost
+	with contextlib.redirect_stdout(healthy):
+		# ( a call of its own, that prints for longer than a command's last words: it is not stopped for the reader of the other )
+		task = run_command(['sh', '-c', 'echo shown; sleep 1.2; echo too; sleep 0.1; echo end'], return_object=True)
+		assert not multiCMD._display.closed and not multiCMD._display.lost
+	assert task.returncode == 0 and '\nshown\ntoo\nend\n' in healthy.getvalue()
+	# back at the first: it is asked no more, and nothing is said twice
+	run_command(['echo', 'lost'])
+	assert failing.writes == 1 and capfd.readouterr().err.count('cannot write to stdout') == (error == errno.ENOSPC)
+
+
+@pytest.mark.parametrize('error', [errno.EPIPE, errno.ENOSPC], ids=['EPIPE', 'ENOSPC'])
+def test_a_failed_write_is_held_against_the_stream_that_failed(monkeypatch, capfd, error):
+	# another thread puts its own stdout in place while a write waits in one that then fails: that one's output is not lost with it
+	healthy = io.StringIO()
+	class FailsOnceReplaced(FailingStdout):
+		def write(self, text):
+			monkeypatch.setattr(sys, 'stdout', healthy)
+			super().write(text)
+	monkeypatch.setattr(sys, 'stdout', FailsOnceReplaced(OSError(error, 'failed')))
+	display = multiCMD._Display()
+	display.message('lost')
+	assert not display.closed and not display.lost
+	display.message('shown')
+	assert healthy.getvalue() == 'shown\n'
 
 
 def test_flush_meets_the_same_rule(monkeypatch):

@@ -192,6 +192,29 @@ def test_a_group_with_nothing_left_in_it_is_never_signalled(monkeypatch, tmp_pat
 
 @linux_only
 @pytest.mark.slow
+def test_a_group_whose_last_process_ends_after_the_command_is_not_signalled_either(monkeypatch, tmp_path):
+	# the same, but something of the command's group is still there as the command exits, and ends before the timeout is due: up to 1.85
+	# the group was looked at once, as the command exited
+	sent = []
+	real = os.killpg
+	monkeypatch.setattr(os, 'killpg', lambda pgid, sig: (sent.append(sig), real(pgid, sig))[1])
+	# what is still there, `sleep 1`, has its parent outside the group to reap it: in a container, the first process may reap nothing, and
+	# a zombie keeps its group answering
+	task = run_command(['sh', '-c', 'sh -c "$1" sh "$0" "$2" & until [ -e "$0" ]; do sleep 0.02; done', str(tmp_path / 'left'),
+		'sleep 1 > /dev/null 2>&1 & exec setsid sh -c "$2" sh "$1"', 'echo $$; : > "$1"; sleep 30; :'], timeout=3, quiet=True, return_object=True)
+	left = checked_pid(task.stdout[0])
+	try:
+		assert task.returncode == 124
+		assert not multiCMD._draining and [sig for sig in sent if sig] == []
+		# ( it was asked for while there was something of it )
+		assert sent.count(0) > 2
+	finally:
+		# ( the session of its own, with its `sleep 30` )
+		real(left, signal.SIGKILL)
+
+
+@linux_only
+@pytest.mark.slow
 def test_timeout_reaches_what_a_finished_command_left_running():
 	start = time.monotonic()
 	task = run_command(LEAVES_A_BACKGROUND_JOB, timeout=1, quiet=True, return_object=True)
@@ -265,13 +288,14 @@ def test_a_pid_read_from_a_file_or_a_child_is_signalled_only_when_it_names_one_p
 	assert checked_pid(' 4242\n') == 4242
 
 
-def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch):
+@pytest.mark.parametrize('failing', [1, 2], ids=['the first reader', 'the second while the first runs'])
+def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch, failing):
 	real_start = multiCMD._BareThread.start
 	count = [0]
 	def start(self):
 		if self._target is multiCMD._read_stream:
 			count[0] += 1
-			if count[0] == 2:
+			if count[0] >= failing:
 				raise RuntimeError("can't start new thread")
 		real_start(self)
 	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
@@ -279,12 +303,28 @@ def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch):
 	real_register = multiCMD._register
 	monkeypatch.setattr(multiCMD, '_register', lambda proc, pgid: (procs.append(proc), real_register(proc, pgid)))
 	try:
-		task = run_command(['sleep', '30'], quiet=True, return_object=True)
+		task = run_command(['sh', '-c', 'echo x; echo y >&2; sleep 30'], quiet=True, return_object=True)
 		assert task.returncode == -1 and task._error and "can't start new thread" in task.stderr[0]
 		assert not multiCMD._live_procs
-		assert procs and procs[0].poll() is not None
+		assert procs and procs[0].poll() is not None and procs[0].stdout.closed and procs[0].stderr.closed
 	finally:
 		multiCMD.kill_all(signal.SIGKILL)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='elsewhere both readers start with the command')
+def test_a_command_that_prints_nothing_needs_no_thread_for_its_output(monkeypatch):
+	# where a limit on processes leaves none ( `mcmd -m 0` with very many ), 1.85 stopped such a command as it began
+	real_start = multiCMD._BareThread.start
+	def start(self):
+		if self._target is multiCMD._read_stream:
+			raise RuntimeError("can't start new thread")
+		real_start(self)
+	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
+	begun = time.monotonic()
+	assert run_command(['sleep', '0.3'], quiet=True, return_code_only=True) == 0
+	# ( a timeout still ends it: as the failure to start its readers then, -1, not 124 )
+	assert run_command(['sleep', '30'], timeout=0.3, quiet=True, return_code_only=True) == -1
+	assert time.monotonic() - begun < 5 and not multiCMD._live_procs
 
 
 def test_a_serial_command_whose_thread_cannot_start_fails_and_the_next_is_tried(monkeypatch, capfd):

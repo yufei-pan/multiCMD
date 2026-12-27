@@ -201,6 +201,65 @@ def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, si
 	assert err == '' and 'touch' not in out and out.endswith('\n')
 
 
+def _until_nobody_takes_more(pipe):
+	# the pipe is full once what waits in it no longer grows
+	import fcntl, struct, termios
+	waiting, deadline = [0, -1], time.monotonic() + 20
+	while waiting[-1] != waiting[-2] or waiting[-1] < 2048:
+		assert time.monotonic() < deadline
+		time.sleep(0.3)
+		waiting.append(struct.unpack('i', fcntl.ioctl(pipe.fileno(), termios.FIONREAD, b'\0' * 4))[0])
+
+
+@pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='asks a pipe how much waits in it')
+@pytest.mark.parametrize('streams', ['stdout', 'both'])
+def test_a_ctrl_c_ends_mcmd_while_nobody_takes_its_summary(streams):
+	# the summary is written after every command has ended: up to 1.85 a Ctrl-C there ended in a traceback, and with 2>&1 mcmd stayed until
+	# somebody read
+	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), '-q', '-m', '8'] + ['false ' + 'a' * 1000] * 200,
+		stdout=subprocess.PIPE, stderr=subprocess.STDOUT if streams == 'both' else subprocess.PIPE)
+	try:
+		_until_nobody_takes_more(proc.stdout)
+		proc.send_signal(signal.SIGINT)
+		assert proc.wait(timeout=20) == 130
+		if streams == 'stdout':
+			assert proc.stderr.read() == b'\nInterrupted\n'
+	finally:
+		proc.kill()
+		proc.stdout.close()
+		proc.wait()
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
+@pytest.mark.parametrize('signals, status, within', [(['SIGTERM'], 143, 10), (['SIGINT'], 130, 15), (['SIGINT'] * 3, 130, 7), (['SIGINT'] * 6, 130, 9)],
+	ids=['SIGTERM', 'SIGINT', 'SIGINT-thrice', 'SIGINT-six-times'])
+@pytest.mark.parametrize('streams', ['stdout', 'both'])
+def test_a_stop_ends_mcmd_while_nobody_takes_its_stdout(tmp_path, signals, status, within, streams):
+	# a pager left on its first page: up to 1.85 the commands were stopped at once, and mcmd itself stayed until somebody read, deaf to
+	# every further Ctrl-C
+	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), '-m', '2'] + [f"sh -c 'echo $$ > {tmp_path}/pid{i}; exec yes'" for i in (1, 2)],
+		stdout=subprocess.PIPE, stderr=subprocess.STDOUT if streams == 'both' else subprocess.PIPE)
+	try:
+		_until_nobody_takes_more(proc.stdout)
+		begun = time.monotonic()
+		for signame in signals:
+			proc.send_signal(getattr(signal, signame))
+			time.sleep(0.5)
+		assert proc.wait(timeout=20) == status and time.monotonic() - begun < within
+		# ( the first can fill the pipe before the second has shown its header, and so started )
+		pids = [int(path.read_text()) for path in tmp_path.glob('pid*')]
+		assert pids and all(pid_gone(pid) for pid in pids)
+		if streams == 'stdout' and signals == ['SIGINT']:
+			assert proc.stderr.read() == b'\nInterrupted\n'
+	finally:
+		proc.kill()
+		proc.stdout.close()
+		proc.wait()
+
+
 @pytest.mark.skipif(shutil.which('nohup') is None, reason='needs nohup')
 def test_nohup_keeps_the_commands_running_after_a_hangup():
 	# nohup leaves SIGHUP ignored; mcmd must not replace that with its kill-everything handler

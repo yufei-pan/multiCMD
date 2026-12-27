@@ -80,6 +80,23 @@ def test_arg_file_without_placeholder_appends_the_line(tmp_path):
 	assert run_cli(['-n', '-a', str(hosts), 'echo']).stdout.splitlines() == ['echo web1', 'echo web2']
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='a program to run')
+@pytest.mark.parametrize('shell', [[], ['--shell']], ids=['argv', 'shell'])
+def test_an_empty_template_is_a_usage_error_and_runs_no_line(tmp_path, shell):
+	# "$CMD" with CMD unset: up to 1.85 each line of the file was run as a program
+	program = tmp_path / 'program'
+	program.write_text('#!/bin/sh\ntouch "$0.ran"\n')
+	program.chmod(0o755)
+	names = tmp_path / 'names.txt'
+	names.write_text(str(program) + '\n')
+	for templates in (['']), (['  ']), (['echo', '']):
+		proc = run_cli(shell + ['-a', str(names)] + templates)
+		assert (proc.returncode, proc.stdout) == (2, '') and 'empty command' in proc.stderr
+	assert not (tmp_path / 'program.ran').exists()
+	# '{}' is no slip
+	assert run_cli(shell + ['-a', str(names), '{}']).returncode == 0 and (tmp_path / 'program.ran').exists()
+
+
 def test_arg_file_lines_are_not_range_expanded(tmp_path):
 	values = tmp_path / 'values.txt'
 	values.write_text('[1-2]\n')
