@@ -287,24 +287,37 @@ def test_a_pid_read_from_a_file_or_a_child_is_signalled_only_when_it_names_one_p
 
 def test_a_reader_start_that_fails_still_stops_the_command(monkeypatch):
 	real_start = multiCMD._BareThread.start
-	count = [0]
 	def start(self):
 		if self._target is multiCMD._read_stream:
-			count[0] += 1
-			if count[0] == 2:
-				raise RuntimeError("can't start new thread")
+			raise RuntimeError("can't start new thread")
 		real_start(self)
 	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
 	procs = []
 	real_register = multiCMD._register
 	monkeypatch.setattr(multiCMD, '_register', lambda proc, pgid: (procs.append(proc), real_register(proc, pgid)))
 	try:
-		task = run_command(['sleep', '30'], quiet=True, return_object=True)
+		task = run_command(['sh', '-c', 'echo x; sleep 30'], quiet=True, return_object=True)
 		assert task.returncode == -1 and task._error and "can't start new thread" in task.stderr[0]
 		assert not multiCMD._live_procs
 		assert procs and procs[0].poll() is not None
 	finally:
 		multiCMD.kill_all(signal.SIGKILL)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='elsewhere both readers start with the command')
+def test_a_command_that_prints_nothing_needs_no_thread_for_its_output(monkeypatch):
+	# where a limit on processes leaves none ( `mcmd -m 0` with very many ), 1.85 stopped such a command as it began
+	real_start = multiCMD._BareThread.start
+	def start(self):
+		if self._target is multiCMD._read_stream:
+			raise RuntimeError("can't start new thread")
+		real_start(self)
+	monkeypatch.setattr(multiCMD._BareThread, 'start', start)
+	begun = time.monotonic()
+	assert run_command(['sleep', '0.3'], quiet=True, return_code_only=True) == 0
+	# ( a timeout still ends it )
+	assert run_command(['sleep', '30'], timeout=0.3, quiet=True, return_code_only=True) == -1
+	assert time.monotonic() - begun < 5 and not multiCMD._live_procs
 
 
 def test_a_serial_command_whose_thread_cannot_start_fails_and_the_next_is_tried(monkeypatch, capfd):
