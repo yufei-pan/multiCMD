@@ -66,10 +66,10 @@ _TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'e
 	'f() { printf "<%s>" "$1"; }; f {}', 'echo "`(printf \\"<%s>\\" \\"{}\\")`"', 'x=$( (printf "<%s>" {}; :) | cat); echo "$x" $((1+2))',
 	'printf "<%s>" "$(printf %s {})" $(( $(printf %s {} | wc -c) * (2+3) ))',
 	# a comment, whose quotes and brackets are none ( up to 1.85 a later {} stayed text ), and a # that begins no word
-	"# don't\nprintf '<%s>' {}", 'echo a;#"\nprintf "<%s>" {}', 'echo "$(printf "<%s>" {} # it\'s\n)" {}', "echo `printf 'x' # it's` >/dev/null; printf '<%s>' {}",
+	"# don't\nprintf '<%s>' {}", 'echo a;#"\nprintf "<%s>" {}', "echo `printf 'x' # it's` >/dev/null; printf '<%s>' {}",
 	"printf '<%s>' a#'b {} c' {}", "printf '<%s>' \\ #'b {} c' {}", "printf '<%s>' $#'b {} c' {}"]
-# the same where a pattern's ) has no ( before it: macOS's sh and bash ( 3.2 ) end the "$( ... )" there themselves
-_BARE_PATTERNS = ['echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
+# the same where a pattern's ) has no ( before it, or a comment a lone quote, inside "$( ... )": macOS's sh and bash ( 3.2 ) misread that themselves
+_BARE_PATTERNS = ['echo "$(printf "<%s>" {} # it\'s\n)" {}', 'echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
 	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}',
 	'echo "$(echo in case of x; case x in x) echo y;; esac)" "<{}>"', 'echo "$(case "$(case {} in *) echo y;; esac)" in y) echo y;; esac)" "<{}>"']
 
@@ -120,8 +120,9 @@ def test_inside_a_sum_a_line_is_a_whole_number_or_its_command_does_not_run(tmp_p
 		('{}50', '0', 50), ('{}000', '3 ', 3000), ('{}00', '0x1F', 7936), ('0x{}00', '1F', 7936), ('16#{}00', 'ff', 65280), ('0{}0', '7', 56), ('{}#ff', '16', 255), ('{}0{}', '08', 8008),
 		('v-{}', '-3', 3), ('v +{}', '+3', 3), ('{}-{}', '-3', 0), ('100 {}', '+5', 105), ('100 {}', '-0', 100), ('100 {}00', '+5', 600), ('v+{}', '+5', 5)] + ([('a[0]-{}', '-3', 3)] if shell[0] == 'bash' else [])
 	wrong += [(template, line) for template, line, answer in sums if _ran(shell, 'echo $(( %s ))' % template, line, tmp_path).stdout != f'{answer}\n']
-	# no blank before the number, which would be a part of a key or a pattern
-	wrong += [(template, line) for template, line, answer in [('v=1238; echo $(( ${v%{}} + 1 ))', '8', 124), ('v=00; echo $(( {}$v + {}${v} + 10#{}$(echo 0) ))', '08', 1680)] + ([('declare -A p; p[8]=80; echo $(( p[{}] + ${p[{}]} ))', '08', 160)] if shell[0] == 'bash' else [])
+	# no blank before the number, which would be a part of a key or a pattern. ( bash has keys from version 4: a Mac's own is 3.2 )
+	keys = shell[0] == 'bash' and _ran(shell, 'declare -A p && echo {}', 'y', tmp_path).stdout == 'y\n'
+	wrong += [(template, line) for template, line, answer in [('v=1238; echo $(( ${v%{}} + 1 ))', '8', 124), ('v=00; echo $(( {}$v + {}${v} + 10#{}$(echo 0) ))', '08', 1680)] + ([('declare -A p; p[8]=80; echo $(( p[{}] + ${p[{}]} ))', '08', 160)] if keys else [])
 		if _ran(shell, template, line, tmp_path).stdout != f'{answer}\n']
 	# beside the sum the line stays as it is, and in a function, whose $1 is its own, the sum has the line's number too
 	assert _ran(shell, 'f() { echo "$1" $(( {} + 1 )); }; f "{}"; f a', '08', tmp_path).stdout == '08 9\na 9\n'
