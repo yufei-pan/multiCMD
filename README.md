@@ -147,6 +147,10 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 (every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
 ([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
+On sudo 1.8.23 (CentOS 7) a command under `--sudo` takes no signal from you, so there a timeout, a stop or a Ctrl-C has
+`sudo -n kill` send it. Where sudo runs no `kill` for you (a remembered password ran out, or your rules allow some commands
+only), the command runs on as root; `sudo mcmd ...` stops it in any case.
+
 Preview what a range expands to without running anything:
 
 ```bash

@@ -1,5 +1,7 @@
+import errno
 import os
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -8,7 +10,7 @@ import pytest
 
 import multiCMD
 from conftest import PACKAGE_ROOT, has_sudo_binary
-from multiCMD import run_command, set_sudo
+from multiCMD import run_command, run_commands, set_sudo
 
 
 def test_set_sudo_false():
@@ -185,6 +187,53 @@ def test_with_no_terminal_sudo_v_decides_the_prefix(tmp_path, validates, expecte
 		stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, universal_newlines=True, timeout=60)
 	assert (proc.stdout, proc.stderr) == ('None [0, 0]\n', '')
 	assert log.read_text().splitlines() == expected
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='process groups are POSIX only')
+def test_where_no_signal_of_ours_reaches_sudo_it_sends_the_stops_itself(monkeypatch, tmp_path):
+	# sudo 1.8.23 ( CentOS 7 ) runs with no uid but root's, and the kernel refuses it every signal of the user's but SIGCONT. Up to
+	# 1.85 a stop gave up after 2 s, and the command ran on as root
+	log, sudo = tmp_path / 'sudo.log', tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\n[ "$1" != -v ] || exit 0\n[ "$1" != -n ] || shift\n[ "$1" = kill ] || exec "$@"\necho "$*" >> %s\n'
+		'shift\nkill "$@"\n' % log)
+	sudo.chmod(0o755)
+	real = os.killpg
+	def killpg(pgid, sig):
+		real(pgid, sig if sig == signal.SIGCONT else 0)
+		if sig != signal.SIGCONT:
+			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+	monkeypatch.setattr(os, 'killpg', killpg)
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(sudo))
+	begun = time.monotonic()
+	task = run_command(['sleep', '30'], timeout=1, quiet=True, use_sudo=True, return_object=True)
+	assert task.returncode == 124 and time.monotonic() - begun < 2.9
+	# one sudo a signal, however many commands it goes to
+	run_commands([['sleep', '30']] * 2, max_threads=2, quiet=True, use_sudo=True, wait_for_return=False)
+	deadline = time.monotonic() + 20
+	while [os.getpgid(proc.pid) == proc.pid for proc in multiCMD._live_procs.copy()] != [True] * 2 and time.monotonic() < deadline:
+		time.sleep(0.01)
+	groups = ['-%d' % proc.pid for proc in multiCMD._live_procs.copy()]
+	multiCMD.kill_all()
+	multiCMD.join_threads(timeout=10)
+	assert not multiCMD._live_procs and 'kill -s 15 -- ' + ' '.join(groups) in log.read_text().splitlines()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='process groups are POSIX only')
+def test_sudo_is_asked_to_signal_only_a_running_command_that_it_was_started_for(monkeypatch):
+	# a refusal alone says nothing: the number of a command that was reaped may be another's by now, and a command that runs no
+	# sudo of ours is not root's by our doing
+	def refused(pgid, sig):
+		raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+	monkeypatch.setattr(os, 'killpg', refused)
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	for command, runs, asked in ((['/usr/bin/sudo', 'x'], True, True), (['/usr/bin/sudo', 'x'], False, False), (['x'], True, False)):
+		proc = subprocess.Popen(['sleep', '30' if runs else '0'])
+		proc._multicmd_task = multiCMD.Task(command)
+		if not runs:
+			proc.wait()
+		assert multiCMD._send(proc, proc.pid, signal.SIGTERM) is asked
+		proc.kill()
+		proc.wait()
 
 
 @pytest.mark.parametrize('where', [True, False], ids=['foreground', 'background'])
