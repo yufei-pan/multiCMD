@@ -808,22 +808,33 @@ def _child_env(task,pager=False):
 	if extra:_apply_extra_env(env,extra)
 	return env
 def _start_readers(task,proc,timeout,unread):
-	until=time.monotonic()+(.1 if timeout<=0 else min(timeout,.1))
-	while unread:
-		watch=select.poll()
-		for(stream,_)in unread:watch.register(stream,select.POLLIN)
-		exited=proc.poll()is not None;ready=dict(watch.poll(0 if exited else 2));over=not ready and(exited or _stops(task))
-		for pair in unread[:]:
-			stream,reader=pair;waits=ready.get(stream.fileno(),0)
-			if waits&~select.POLLIN:
-				try:ended=not stream.peek(1)
-				except OSError as e:ended=e.errno==errno.EIO
-				if ended:stream.close();unread.remove(pair);continue
-			if waits or over or time.monotonic()>=until:
-				try:reader.start()
-				except _CANNOT_START:
-					if waits or over or 0<timeout<time.monotonic()-task._last_output:raise
-				else:unread.remove(pair)
+	try:
+		watch=select.epoll()
+		for(stream,_)in unread:watch.register(stream,select.EPOLLIN|select.EPOLLONESHOT)
+	except OSError:
+		for(_,reader)in unread:reader.start()
+		return
+	unread={stream.fileno():(stream,reader)for(stream,reader)in unread};until=time.monotonic()+(.1 if timeout<=0 else min(timeout,.1))
+	with watch:
+		while unread:
+			exited=proc.poll()is not None;ready=watch.poll(0 if exited else .002,1);over=not ready and(exited or _stops(task))
+			if over or not ready and time.monotonic()>=until:ready=[(fd,0)for fd in unread]
+			for(fd,waits)in ready:
+				if fd not in unread:continue
+				stream,reader=unread[fd];ended=False
+				if waits&~select.EPOLLIN:
+					try:ended=not stream.peek(1)
+					except OSError as e:ended=e.errno==errno.EIO
+				if ended:stream.close()
+				else:
+					before=task._last_output
+					try:reader.start()
+					except _CANNOT_START:
+						if waits or over or 0<timeout<time.monotonic()-task._last_output:raise
+						continue
+					late=time.monotonic()+.002
+					while waits and len(unread)>1 and task._last_output==before and time.monotonic()<late:time.sleep(5e-05)
+				del unread[fd]
 def _stop_command(proc,pgid,quiet=False):_kill_commands([(proc,pgid)],signal.SIGINT,quiet)
 def _execute(task,timeout,quiet,decor,use_pty=False):
 	explicit=task._env is not None or task._extra_env is not None;master=None;proc=pgid=None;streams=[];readers=[]
@@ -837,7 +848,7 @@ def _execute(task,timeout,quiet,decor,use_pty=False):
 		proc._multicmd_quiet,proc._multicmd_task=quiet,task;_register(proc,pgid);_starting.pop(task,None)
 		if _cut_by_exit(task):task.stop=True
 		task._env=task._extra_env=None;task.start_time=time.time();task._last_output=time.monotonic();readers=[_BareThread(_read_stream,(stream,target,task,decor,quiet))for(stream,target)in streams]
-		if sys.platform.startswith('linux'):_start_readers(task,proc,timeout,[(stream,reader)for((stream,_),reader)in zip(streams,readers)])
+		if hasattr(select,'epoll'):_start_readers(task,proc,timeout,[(stream,reader)for((stream,_),reader)in zip(streams,readers)])
 		else:
 			for reader in readers:reader.start()
 		reason=_watch(task,proc,timeout,streams)
