@@ -3981,6 +3981,9 @@ def _cli_commands(args):
 		for path in args.arg_file:
 			lines.extend(line for line in _read_input(path) if line.strip())
 		templates = [template for command in args.commands for template in expand(command)]
+		if not all(template.strip() for template in templates):
+			# ( it would run each line as a program: an unset variable in "$CMD". '{}' does that )
+			raise ValueError('empty command')
 		commands = _fill_templates(templates, lines, args.shell)
 	else:
 		commands = [expanded for command in args.commands for expanded in expand(command)]
