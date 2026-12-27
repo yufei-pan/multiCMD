@@ -2794,10 +2794,11 @@ def _start_readers(task, proc, timeout, unread):
 		over = not ready and (exited or _stops(task))
 		for pair in unread[:]:
 			stream, reader = pair
-			waits = stream.fileno() in ready
-			if waits:
+			waits = ready.get(stream.fileno(), 0)
+			if waits & ~select.POLLIN:
 				try:
-					# ( what it finds stays in the stream's buffer, for the reader; it cannot wait, as there is something or the end )
+					# ( only once what wrote to it has gone, so that this cannot wait: a command can take back what it wrote ( `read x < /dev/stderr` ),
+					# and no timeout or stop would end that wait. What it finds stays in the stream's buffer, for the reader )
 					ended = not stream.peek(1)
 				except OSError as e:
 					# ( a pty whose command has gone; the reader meets and tells any other )

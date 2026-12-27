@@ -1,5 +1,7 @@
 import errno
 import io
+import os
+import select
 import sys
 import time
 
@@ -228,3 +230,23 @@ def test_a_stop_and_a_timeout_reach_a_command_whose_readers_have_not_started():
 	task.stop = True
 	task.thread.join(10)
 	assert task.returncode == -2 and time.monotonic() - begun < 3
+
+
+@linux_only
+def test_a_command_that_takes_its_output_back_still_times_out(monkeypatch):
+	# a script's `read x < /dev/stderr` takes its own prompt out of the pipe, here right after the first look that found it: a wait for
+	# more of it there, before a reader was started, was one that no timeout and no stop ended
+	real, taken = select.poll, []
+	class Poll:
+		def __init__(self):
+			self.watch = real()
+			self.register = self.watch.register
+
+		def poll(self, *args):
+			ready = self.watch.poll(*args)
+			if ready and not taken:
+				taken.append(os.read(ready[0][0], 100))
+			return ready
+	monkeypatch.setattr(select, 'poll', Poll)
+	task = run_command(['sh', '-c', 'echo prompt; sleep 5'], timeout=1, quiet=True, return_object=True)
+	assert (task.returncode, taken) == (124, [b'prompt\n'])
