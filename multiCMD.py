@@ -4188,6 +4188,12 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		except Exception:
 			# not a terminal, one that is gone, or no termios
 			pass
+	# on a terminal a redraw puts the cursor back behind what has been typed by then: the next key showed over its first ones
+	try:
+		save, back = ('\x1b7', '\x1b8') if _IS_POSIX and sys.stderr.isatty() else ('', '')
+	except (AttributeError, ValueError):
+		# ( no stderr, or one the program closed )
+		save = back = ''
 	deadline = time.monotonic() + timeout
 	typed = bytearray()
 	shown = None
@@ -4196,7 +4202,7 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		seconds = max(math.ceil(remaining), 0)
 		if seconds and seconds != shown:
 			shown = seconds
-			_write_error(f"\r{prompt} [{seconds}s]: ", end='')
+			_write_error(f"{save}\r{prompt} [{seconds}s]: {back}", end='')
 		# stdin is watched until the next whole second, and asked once more when the countdown ends
 		wait = remaining - (seconds - 1) if seconds else 0
 		# ended: nothing waited for stdin this second ( none to watch, the console, or its end ), so time.sleep() waits

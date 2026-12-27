@@ -619,6 +619,52 @@ def test_countdown_at_a_terminal_with_readline_loaded_returns_at_its_end_after_c
 	assert 1.0 <= float(got.group(2)) < 6.0, got
 
 
+def last_line_on_screen(written):
+	# what a terminal shows of it in its last line: \r, and the cursor saved ( ESC 7 ) and put back ( ESC 8 )
+	line, column, saved = [], 0, 0
+	for part in re.findall("\x1b[78]|.", written.rsplit("\n", 1)[-1], re.S):
+		if part == "\r":
+			column = 0
+		elif part == "\x1b7":
+			saved = column
+		elif part == "\x1b8":
+			column = saved
+		else:
+			line[column:column + 1] = [part]
+			column += 1
+	return "".join(line)
+
+
+@posix_only
+def test_countdown_at_a_terminal_leaves_the_cursor_behind_what_is_typed(tmp_path):
+	# "/da" typed in the first second of 11 and "ta" in the third: up to 1.85 the redraw put the cursor back onto the text, which then
+	# read "taa", and who mended what the screen showed answered something else ( hpcp asks for a destination path so )
+	import pty
+	master, slave = pty.openpty()
+	program = tmp_path / "ask.py"
+	program.write_text(ASK % ("", 11))
+	proc = subprocess.Popen([sys.executable, str(program)], stdin=slave, stdout=slave, stderr=slave,
+		env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])))
+	try:
+		written = read_until(master, b"\rAnswer [11s]: ")
+		os.write(master, b"/da")
+		written += read_until(master, b"Answer [9s]: ")
+		os.write(master, b"ta")
+		written += read_until(master, b"Answer [8s]: ") + read_until(master, None)
+		os.write(master, b"\n")
+		proc.wait(30)
+		ended = read_until(master, None)
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+			proc.wait()
+		os.close(slave)
+		os.close(master)
+	assert b"GOT '/data' " in ended
+	# ( a count one digit shorter leaves a blank )
+	assert last_line_on_screen(written.decode()).split(": ") == ["Answer [8s]", " /data"]
+
+
 @posix_only
 def test_countdown_at_a_terminal_returns_at_its_end_with_a_line_not_ended(terminal, fake_clock, monkeypatch):
 	# "ye" typed, then Ctrl-D: the terminal hands over the text with no Enter, and the line is not ended, so it is no answer: the
