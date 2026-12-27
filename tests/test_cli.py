@@ -201,6 +201,36 @@ def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, si
 	assert err == '' and 'touch' not in out and out.endswith('\n')
 
 
+def _until_nobody_takes_more(pipe):
+	# the pipe is full once what waits in it no longer grows
+	import fcntl, struct, termios
+	waiting, deadline = [0, -1], time.monotonic() + 20
+	while waiting[-1] != waiting[-2] or not waiting[-1]:
+		assert time.monotonic() < deadline
+		time.sleep(0.3)
+		waiting.append(struct.unpack('i', fcntl.ioctl(pipe.fileno(), termios.FIONREAD, b'\0' * 4))[0])
+
+
+@pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='asks a pipe how much waits in it')
+@pytest.mark.parametrize('streams', ['stdout', 'both'])
+def test_a_ctrl_c_ends_mcmd_while_nobody_takes_its_summary(streams):
+	# the summary is written after every command has ended: up to 1.85 a Ctrl-C there ended in a traceback, and with 2>&1 mcmd stayed until
+	# somebody read
+	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), '-q', '-m', '8'] + ['false ' + 'a' * 1000] * 200,
+		stdout=subprocess.PIPE, stderr=subprocess.STDOUT if streams == 'both' else subprocess.PIPE)
+	try:
+		_until_nobody_takes_more(proc.stdout)
+		proc.send_signal(signal.SIGINT)
+		assert proc.wait(timeout=20) == 130
+		if streams == 'stdout':
+			assert proc.stderr.read() == b'\nInterrupted\n'
+	finally:
+		proc.kill()
+		proc.stdout.close()
+		proc.wait()
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, reason='SIGINT is ignored here')
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks processes through /proc')
@@ -210,16 +240,10 @@ def test_no_queued_command_starts_after_a_sigterm(tmp_path, options, running, si
 def test_a_stop_ends_mcmd_while_nobody_takes_its_stdout(tmp_path, signals, status, within, streams):
 	# a pager left on its first page: up to 1.85 the commands were stopped at once, and mcmd itself stayed until somebody read, deaf to
 	# every further Ctrl-C
-	import fcntl, struct, termios
 	proc = subprocess.Popen([sys.executable, str(MULTICMD_PY), '-m', '2'] + [f"sh -c 'echo $$ > {tmp_path}/pid{i}; exec yes'" for i in (1, 2)],
 		stdout=subprocess.PIPE, stderr=subprocess.STDOUT if streams == 'both' else subprocess.PIPE)
 	try:
-		# ( the pipe is full once what waits in it no longer grows )
-		waiting, deadline = [0, -1], time.monotonic() + 20
-		while waiting[-1] != waiting[-2] or not waiting[-1]:
-			assert time.monotonic() < deadline
-			time.sleep(0.3)
-			waiting.append(struct.unpack('i', fcntl.ioctl(proc.stdout.fileno(), termios.FIONREAD, b'\0' * 4))[0])
+		_until_nobody_takes_more(proc.stdout)
 		begun = time.monotonic()
 		for signame in signals:
 			proc.send_signal(getattr(signal, signame))

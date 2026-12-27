@@ -4085,6 +4085,10 @@ def main():
 	_display.watch = _watch_stdout()
 	try:
 		status = _run_cli()
+	except KeyboardInterrupt:
+		# ( wherever in the run it comes: also as the summary is written )
+		_leave_a_stuck_stdout(130, '\nInterrupted')
+		status = 130
 	finally:
 		# what argparse's -h and -V left in the buffer, under the same rule ( Python's own flush at exit would fail with a
 		# message and status 120 )
@@ -4178,9 +4182,6 @@ def _run_cli():
 			raise
 		_write_error(f'mcmd: {e}')
 		return 2
-	except KeyboardInterrupt:
-		_leave_a_stuck_stdout(130, '\nInterrupted')
-		return 130
 	if args.dry_run:
 		return 0
 	if len(tasks) > 1 and args.summary != 'none':
