@@ -636,13 +636,14 @@ def last_line_on_screen(written):
 
 
 @posix_only
-def test_countdown_at_a_terminal_leaves_the_cursor_behind_what_is_typed(tmp_path):
+@pytest.mark.parametrize('prompt', ['Answer', 'Pick a folder.\nAnswer'], ids=['one-line', 'two-lines'])
+def test_countdown_at_a_terminal_leaves_the_cursor_behind_what_is_typed(tmp_path, prompt):
 	# "/da" typed in the first second of 11 and "ta" in the third: up to 1.85 the redraw put the cursor back onto the text, which then
 	# read "taa", and who mended what the screen showed answered something else ( hpcp asks for a destination path so )
 	import pty
 	master, slave = pty.openpty()
 	program = tmp_path / "ask.py"
-	program.write_text(ASK % ("", 11))
+	program.write_text((ASK % ("", 11)).replace("'Answer'", repr(prompt)))
 	proc = subprocess.Popen([sys.executable, str(program)], stdin=slave, stdout=slave, stderr=slave,
 		env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])))
 	try:
@@ -663,6 +664,8 @@ def test_countdown_at_a_terminal_leaves_the_cursor_behind_what_is_typed(tmp_path
 	assert b"GOT '/data' " in ended
 	# ( a count one digit shorter leaves a blank )
 	assert last_line_on_screen(written.decode()).split(": ") == ["Answer [8s]", " /data"]
+	# the lines above the prompt's last one are written once: a redraw would put them where what is typed stands
+	assert written.count(b"Pick a folder.") == prompt.count("\n")
 
 
 @posix_only

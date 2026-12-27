@@ -4236,6 +4236,8 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 	except (AttributeError, ValueError):
 		# ( no stderr, or one the program closed )
 		save = back = ''
+	# ( a redraw writes the prompt's last line alone: the lines above it stay as they are )
+	last = str(prompt).rsplit('\n', 1)[-1]
 	deadline = time.monotonic() + timeout
 	typed = bytearray()
 	shown = None
@@ -4244,7 +4246,7 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		seconds = max(math.ceil(remaining), 0)
 		if seconds and seconds != shown:
 			shown = seconds
-			_write_error(f"{save}\r{prompt} [{seconds}s]: {back}", end='')
+			_write_error(f"{save}\r{last} [{seconds}s]: {back}", end='')
 		# stdin is watched until the next whole second, and asked once more when the countdown ends
 		wait = remaining - (seconds - 1) if seconds else 0
 		# ended: nothing waited for stdin this second ( none to watch, the console, or its end ), so time.sleep() waits
