@@ -3107,7 +3107,7 @@ def _whole_number(word, line):
 	except ValueError:
 		return None
 
-def _shell_template(template, comments=True):
+def _shell_template(template):
 	'''
 	Turn a shell command template into a script that takes its input line as "$1" ( internal )
 	Each {} is replaced to suit where it sits, so the line is one argument and never part of the script's own code:
@@ -3150,17 +3150,6 @@ def _shell_template(template, comments=True):
 					quote = None if quote == '"' else '"'
 				out.append(template[i:i + 2])
 				i += 2
-				continue
-			if comments and quote is None and char == '#' and (not out or out[-1] in tuple(' \t\n;&|(<>')) and template.rfind('${', 0, i) <= template.rfind('}', 0, i):
-				# a comment, to the end of its line, or of the backticks it stands in: a quote in it ( don't ) begins nothing. ( None is taken
-				# right behind a $( ) or `...`, nor in ${v%% #*} )
-				comment = re.compile('[^\n`]*' if '`' in [end] + [around[1] for around in outer] else '[^\n]*').match(template, i)
-				# one that holds a {} may be none ( a line of a here-document is text ): then the whole template is read as up to 1.85, with no
-				# comments ( by halves, two quotes that paired there would stop pairing )
-				if '{}' in comment.group():
-					return _shell_template(template, False)
-				out.append(comment.group())
-				i = comment.end()
 				continue
 			if template.startswith('$((', i):
 				outer += [(quote, end), ('((', ')')]

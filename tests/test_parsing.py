@@ -65,18 +65,15 @@ _TEMPLATES = ['printf "<%s>" {}', 'printf "<%s>" "{}"', "printf '<%s>' '{}'", 'e
 	'echo "$(case x in (x) printf "<%s>" {};; esac)"', '{ printf "<%s>" {}; } | cat', 'echo "$(printf "<%s>" {}; echo "$((2*3))")" {}',
 	'f() { printf "<%s>" "$1"; }; f {}', 'echo "`(printf \\"<%s>\\" \\"{}\\")`"', 'x=$( (printf "<%s>" {}; :) | cat); echo "$x" $((1+2))',
 	'printf "<%s>" "$(printf %s {})" $(( $(printf %s {} | wc -c) * (2+3) ))',
-	# a comment, whose quotes and brackets are none ( up to 1.85 a later {} stayed text ), and a # that begins no word
-	"# don't\nprintf '<%s>' {}", 'echo a;#"\nprintf "<%s>" {}', "echo `printf 'x' # it's` >/dev/null; printf '<%s>' {}",
+	# a # that begins no comment for the shell: what stands behind it is read as the rest is
 	"printf '<%s>' a#'b {} c' {}", "printf '<%s>' \\ #'b {} c' {}", "printf '<%s>' $#'b {} c' {}",
 	# a # where the shell has no comment: in ${v%% #*}, and right behind a $( ) or `...`
 	'h={}; h=${h%% #*}; printf "<%s>" {}', 'h={}; h=${h%%[ #]*}; printf "<%s>" {}', 'printf "<%s>" $(echo a)#{} {}', 'printf "<%s>" `echo a`#{} {}',
 	'h=${h#x #}; printf "%s" "\n<{}>"', 'printf "%s" $(echo a)#"\n<{}>"', 'printf "%s" `echo a`#"\n<{}>"',
 	# and a line of a here-document that begins with one: it is text, and its {} is filled as the line reads
-	'cat <<E\n# "<{}>"\nE', "cat <<E\n# $(printf '<%s>' '{}')\nE",
-	# with a {} behind a # no comment is skipped, so that two quotes which paired up to 1.85 still do; a # inside a word is no such one
-	"# it's\n# {} it's\nprintf '<%s>' {}", "v=; : ${#v} {}\n# don't\nprintf '<%s>' {}"]
-# the same where a pattern's ) has no ( before it, or a comment a lone quote, inside "$( ... )": macOS's sh and bash ( 3.2 ) misread that themselves
-_BARE_PATTERNS = ['echo "$(: # it\'s\n)" "<{}>"', 'echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
+	'cat <<E\n# "<{}>"\nE', "cat <<E\n# $(printf '<%s>' '{}')\nE"]
+# the same where a pattern's ) has no ( before it: macOS's sh and bash ( 3.2 ) end the "$( ... )" there themselves
+_BARE_PATTERNS = ['echo "$(case x in x) printf "<%s>" {};; esac) <{}>"',
 	'x="$(case {} in "") ;; *) echo "$(case y in z) ;; y) printf "<%s>" "{}";; esac)";; esac)"; echo "$x" {}',
 	'echo "$(echo in case of x; case x in x) echo y;; esac)" "<{}>"', 'echo "$(case "$(case {} in *) echo y;; esac)" in y) echo y;; esac)" "<{}>"']
 

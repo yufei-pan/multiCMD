@@ -619,8 +619,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   stopped (a pager left on its first page, a reader that slow, a log on a stalled mount), `mcmd` ends without it, and that
   output is lost; up to 1.85 it waited for such a reader.
 - Fix: a line that ends in CR CR LF (`ssh -tt`, `docker exec -t`, a serial console) is recorded and shown as its text, not empty.
-- Fix: with `-p`, a comma inside `{...}` belongs to the expression: `host[{range(1,4)}]`. With `--shell -a`, an apostrophe in a
-  comment of the template no longer leaves a later `{}` unfilled (where no comment of it holds a `{}`).
+- Fix: with `-p`, a comma inside `{...}` belongs to the expression: `host[{range(1,4)}]`.
 - Fix: the summary names each command whole where stdout is no terminal; up to 1.85 it was cut to the width of stdin's terminal
   or `COLUMNS`, else at 240 columns.
 - Fix, in the library: after a stdout that failed, output shows again on one that the program puts in its place
