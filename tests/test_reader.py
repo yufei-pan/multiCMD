@@ -1,10 +1,12 @@
 import errno
 import io
 import sys
+import time
 
 import pytest
 
 import multiCMD
+from multiCMD import run_command, run_commands
 
 
 def _reference_handle_stream(stream, target, pre='', post='', quiet=False):
@@ -154,3 +156,65 @@ def test_reader_treats_eio_as_end_of_output():
 	task = multiCMD.Task(['x'])
 	multiCMD._read_stream(io.BufferedReader(EioAfterData()), task.stdout, task, quiet=True)
 	assert task.stdout == ['done', 'x']
+
+
+@pytest.fixture
+def readers(monkeypatch):
+	'''The streams whose reader thread was started, by their lists' index in ( stdout, stderr )'''
+	started, start = [], multiCMD._BareThread.start
+	def counted(self):
+		if self._target is multiCMD._read_stream:
+			_, target, task = self._args[:3]
+			started.append([target is task.stdout, target is task.stderr].index(True))
+		start(self)
+	monkeypatch.setattr(multiCMD._BareThread, 'start', counted)
+	return started
+
+
+linux_only = pytest.mark.skipif(not sys.platform.startswith('linux'), reason='elsewhere both readers start with the command')
+
+
+@linux_only
+@pytest.mark.parametrize('pty', [False, True], ids=['pipes', 'pty'])
+def test_a_command_that_prints_nothing_starts_no_reader(readers, pty):
+	# hpcp runs one cp for each small file: 1.85 started two readers for each, a quarter of the CPU time that a `true` cost
+	assert run_commands([['true'], ['sh', '-c', 'exit 3']] * 10, quiet=True, pty=pty, return_code_only=True) == [0, 3] * 10
+	assert readers == []
+
+
+@linux_only
+def test_a_reader_starts_for_the_stream_that_has_something_to_read(readers):
+	task = run_command(['sh', '-c', 'echo out'], quiet=True, return_object=True)
+	assert (task.stdout, task.stderr, readers) == (['out'], [], [0])
+	task = run_command(['sh', '-c', 'exec >&-; echo err >&2'], quiet=True, return_object=True)
+	assert (task.stdout, task.stderr, readers) == ([], ['err'], [0, 1])
+
+
+def test_what_a_command_prints_as_it_ends_is_read_whole():
+	# its last words and its end can come between two looks, whichever comes first
+	tasks = run_commands([['sh', '-c', 'printf "a\nb"; printf c >&2']] * 300, max_threads=8, quiet=True, return_object=True)
+	assert {(task.returncode, tuple(task.stdout), tuple(task.stderr)) for task in tasks} == {(0, ('a', 'b'), ('c',))}
+
+
+def test_a_command_silent_at_first_is_read_later(readers):
+	task = run_command(['sh', '-c', 'sleep 0.4; echo late; exec >&-; sleep 0.2; echo later >&2'], quiet=True, return_object=True)
+	assert (task.returncode, task.stdout, task.stderr) == (0, ['late'], ['later'])
+	assert sorted(readers) == [0, 1]
+
+
+def test_a_command_that_leaves_its_output_to_another_is_read_to_the_end():
+	# it has gone long before its output ends: nothing but its exit says so, and what holds the output is still read
+	task = run_command(['sh', '-c', '(sleep 0.4; echo left) & exit 4'], quiet=True, return_object=True)
+	assert (task.returncode, task.stdout) == (4, ['left'])
+
+
+def test_a_stop_and_a_timeout_reach_a_command_whose_readers_have_not_started():
+	begun = time.monotonic()
+	task = run_command(['sleep', '30'], timeout=0.03, quiet=True, return_object=True)
+	assert (task.returncode, task.stderr) == (124, ['Timeout!'])
+	task = run_commands([['sleep', '30']], quiet=True, wait_for_return=False, return_object=True)[0]
+	while task.start_time is None:
+		time.sleep(0.001)
+	task.stop = True
+	task.thread.join(10)
+	assert task.returncode == -2 and time.monotonic() - begun < 3

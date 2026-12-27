@@ -173,7 +173,7 @@ mcmd --shell -m 4 "dmesg | tail -n 5" "journalctl -n 5 > /tmp/j.log"
 
 > Each positional argument is one command. It is split into arguments with shell
 > quoting rules (`shlex`), but not run through a shell unless you pass `--shell`.
-> With `-m/--max_threads > 1`, at most that many commands run at once, each with two
+> With `-m/--max_threads > 1`, at most that many commands run at once, each with up to two
 > threads draining its output. `-m 0` (and `max_threads=0` in `run_commands`, the default of `ping()`) runs them all at
 > once, as far as the open-file limit (`ulimit -n`) lets them: on pipes a running command holds two descriptors, so
 > about 500 run at once under a limit of 1,024 (about 1,000 on a pty, which holds one), and the rest start as others end

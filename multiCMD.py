@@ -2726,6 +2726,45 @@ def _child_env(task, pager=False):
 		_apply_extra_env(env, extra)
 	return env
 
+def _start_readers(task, proc, timeout, unread):
+	'''
+	Start the reader of each output stream of a command once the stream has something to read ( internal ). One that ends with nothing in
+	it is closed here, with no thread for it: most short commands ( cp, rm, mkdir ) print nothing, and the two threads were a quarter of
+	the CPU time that such a command cost. The readers of a command that is still silent after 0.1 s start then: next to so long a run
+	their start costs nothing ( 0.1 ms ), and from there on a stop and the end of the output wake the wait ( _watch ) as they always do
+	@params:
+		task, proc, timeout: As for _watch
+		unread: The ( stream, reader ) pairs
+	'''
+	unread = list(unread)
+	# ( Linux: a Mac's poll() does not know every terminal )
+	until = time.monotonic() + (0.1 if timeout <= 0 else min(timeout, 0.1)) if sys.platform.startswith('linux') else 0
+	while unread and time.monotonic() < until:
+		watch = select.poll()
+		for stream, _ in unread:
+			watch.register(stream, select.POLLIN)
+		# ( 2 ms: 1.79's step of 1.6 ms in whole ones, for what does not end it: a stop, an exit while something holds the output open )
+		ready = dict(watch.poll(2))
+		if not ready and (_stops(task) or proc.poll() is not None):
+			break
+		for pair in unread[:]:
+			stream, reader = pair
+			if stream.fileno() not in ready:
+				continue
+			unread.remove(pair)
+			try:
+				# ( what it finds stays in the stream's buffer, for the reader; it cannot wait, as there is something or the end )
+				ended = not stream.peek(1)
+			except OSError as e:
+				# ( a pty whose command has gone; the reader meets and tells any other )
+				ended = e.errno == errno.EIO
+			if ended:
+				stream.close()
+			else:
+				reader.start()
+	for _, reader in unread:
+		reader.start()
+
 def _stop_command(proc, pgid, quiet=False):
 	'''Kill a command with everything it started ( _kill_commands; quiet as there ) ( internal )'''
 	_kill_commands([(proc, pgid)], signal.SIGINT, quiet)
@@ -2786,8 +2825,7 @@ def _execute(task, timeout, quiet, decor, use_pty=False):
 		task.start_time = time.time()
 		task._last_output = time.monotonic()
 		readers = [_BareThread(_read_stream, (stream, target, task, decor, quiet)) for stream, target in streams]
-		for reader in readers:
-			reader.start()
+		_start_readers(task, proc, timeout, [(stream, reader) for (stream, _), reader in zip(streams, readers)])
 		reason = _watch(task, proc, timeout, streams)
 	except BaseException:
 		# ( it may never have started: the caller records why, 127, 126 or -1 )
