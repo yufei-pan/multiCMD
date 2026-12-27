@@ -147,9 +147,8 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 (every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
 ([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
-On sudo 1.8.23 (CentOS 7) a command under `--sudo` takes no signal from you, so there a timeout, a stop or a Ctrl-C has
-`sudo -n kill` send it. Where sudo runs no `kill` for you (a remembered password ran out, or your rules allow some commands
-only), the command runs on as root; `sudo mcmd ...` stops it in any case.
+On sudo 1.8.23 (CentOS 7) a command under `--sudo` takes no signal from you: after a timeout, a stop or a Ctrl-C it runs on
+as root. An `mcmd` that is root stops it: `sudo "$(command -v mcmd)" ...`.
 
 Preview what a range expands to without running anything:
 
@@ -613,8 +612,6 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Two things a script may meet; otherwise nothing needs doing. `mcmd -a FILE ''`, as with an unset `"$CMD"`, is a usage error
   (2), where it ran each line of FILE as a program: write `'{}'` if that is meant. With `-p` / `parse=True`, a range from a digit
   to one of A-F is hexadecimal: `[0-F]` gives 16 names, before 42.
-- Fix: with sudo 1.8.23 (CentOS 7), a timeout, a stop or a Ctrl-C stops a command under `--sudo` / `use_sudo`; up to 1.85 it ran
-  on as root ([where it still does](#examples)).
 - Fix: after a Ctrl-C, `Ctrl-\`, SIGTERM or SIGHUP, `mcmd` ends within seconds while nobody takes its stdout (a pager left on
   its first page); up to 1.85 it stayed until somebody read. The output that waited is lost.
 - On Linux a short command that prints nothing costs less CPU time: a `true` 0.58 ms, in 1.85 0.71 to 0.77 and in 1.83 0.59 to 0.63

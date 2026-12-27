@@ -115,6 +115,13 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it, or Python tells the number before the exec is over.
 - Approved: chief's decision C1358, 2026-12-25, not the user's words: a known limitation.
 
+### A stop does not reach a command under `--sudo` on sudo 1.8.23
+- Kind: deferred, for the version after 1.86
+- What the operator sees: on CentOS 7, after a timeout, a stop or a Ctrl-C a command under `--sudo` / `use_sudo` runs on as
+  root. An `mcmd` that is root stops it: `sudo "$(command -v mcmd)" ...`.
+- Why: that sudo takes no signal from the user. The stop through sudo comes as a version of its own.
+- Revisit when: that version is built.
+
 ### Where stdout's pipe is not asked, a reader that quit is found only by a failed write
 - Kind: known limitation
 - What the operator sees: on Linux and macOS `mcmd` asks its stdout's pipe as it waits, so `mcmd 'sleep 3' | head -1` ends as

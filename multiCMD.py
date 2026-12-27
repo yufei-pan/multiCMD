@@ -1896,42 +1896,20 @@ def _send(proc, pgid, sig):
 	Send sig to a command's process group, or to the process alone without a group ( internal )
 	Before Python 3.11 the exec wrapper's Python makes the group only once it runs: a command stopped right after
 	it started may have no group yet, and then gets sig as a process, before it can become the command.
-	@returns:
-		bool: Whether it was refused and sudo may send it ( see _send_all )
 	'''
 	try:
 		if pgid is not None:
 			try:
 				os.killpg(pgid, sig)
-				return False
+				return
 			except ProcessLookupError:
 				pass
 		if proc.poll() is None:
 			# ( send_signal() polls first, from Python 3.9 )
 			proc.send_signal(sig)
-	except PermissionError:
-		# not ours to signal. ( Asked again: once a command is reaped, its group's number may be another's )
-		task = proc.__dict__.get('_multicmd_task')
-		return proc.poll() is None and task is not None and task.command[0] == SUDO_PATH
 	except OSError:
-		# already gone
+		# already gone, or not ours to signal ( a root command under sudo: sudo relays the signal )
 		pass
-	return False
-
-def _send_all(commands, sig):
-	'''
-	Send sig to each of the commands ( internal ). sudo 1.8.23 ( CentOS 7 ) runs with no uid but root's ( 1.9.5 keeps the user's ), so that no
-	signal of this user's reaches it or its command: there sudo itself sends it, once for all of them, where it runs a kill for this
-	user ( not once a remembered password ran out, nor by rules that allow some commands only )
-	'''
-	refused = [str(proc.pid if pgid is None else -pgid) for proc, pgid in commands if _send(proc, pgid, sig)]
-	if refused:
-		try:
-			# ( not subprocess.run( timeout= ): it cannot kill a root sudo that hangs, and would wait for it )
-			subprocess.Popen([SUDO_PATH, '-n', 'kill', '-s', str(int(sig)), '--'] + refused, stdin=subprocess.DEVNULL,
-				stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(1)
-		except (OSError, subprocess.TimeoutExpired):
-			pass
 
 def _group_alive(proc, pgid):
 	'''
@@ -2027,13 +2005,16 @@ def _kill_commands(commands, first_signal, quiet=False):
 		for proc, _ in commands:
 			_unregister(proc)
 		return
-	_send_all(commands, first_signal)
+	for proc, pgid in commands:
+		_send(proc, pgid, first_signal)
 	time.sleep(0.01)
-	_send_all(commands, signal.SIGTERM)
-	_send_all(commands, signal.SIGCONT)
+	for proc, pgid in commands:
+		_send(proc, pgid, signal.SIGTERM)
+		_send(proc, pgid, signal.SIGCONT)
 	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
-	_send_all(leftovers, signal.SIGKILL)
+	for proc, pgid in leftovers:
+		_send(proc, pgid, signal.SIGKILL)
 	if not _wait_all(leftovers, 1):
 		_give_up_on(leftovers, quiet)
 	for proc, _ in commands:
@@ -2111,16 +2092,14 @@ def _kill_running_at_exit():
 		return _kill_registered()
 	except BaseException:
 		# nothing stops the commands after the hook: what is still to be stopped is killed now, with no more waiting
-		commands = _killed_at_exit()
-		if _IS_POSIX:
-			_send_all(commands, signal.SIGKILL)
-		else:
-			for proc, _ in commands:
-				if proc.poll() is None:
-					try:
-						proc.kill()
-					except OSError:
-						pass
+		for proc, pgid in _killed_at_exit():
+			if _IS_POSIX:
+				_send(proc, pgid, signal.SIGKILL)
+			elif proc.poll() is None:
+				try:
+					proc.kill()
+				except OSError:
+					pass
 		_display.shut_at_exit(True)
 		raise
 

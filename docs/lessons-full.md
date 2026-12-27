@@ -266,12 +266,6 @@
 - Not taken: leaving the thread beside the main one out in a worker process of `multiprocessing`. hpcp's workers have a handler that raises there too: of 2,000 signals in such a worker 1.83 left a command running after 195 to 384, 1.85 and 1.86 after none. Nor an option to run a command on the calling thread: the program's handler would have to record its stop only and end the command by another way, one more path for every stop, and nothing is left to gain by it.
 - Lesson: when a safeguard costs too much, look for what else the same path pays for and does not need, before making the safeguard optional.
 
-## 2026-12-26 multiCMD: a stop that the kernel refuses goes through what started the command
-- Changed: where the kernel refuses a stop's signal (EPERM) to a command that multiCMD started with `--sudo` / `use_sudo` and that still runs, `sudo -n kill` sends it, one call for all such commands. Where sudo runs no `kill` for the user, the command runs on as before.
-- Why we had to change: sudo 1.8.23 (CentOS 7) runs with no user id but root's, so no signal of the user's reached it: a timeout, a stop, a Ctrl-C and a program's exit each gave up after 2 to 5 s, and the command ran on as root.
-- Original design was wrong because: it took "sudo relays the signal" for "the signal reaches sudo", which holds for newer versions only, and dropped the refusal without a word.
-- Lesson: a refused signal is an answer, not "already gone". What was started with another's rights is stopped with the same rights, and only while it is certain that the number still names what was started.
-
 ## 2026-12-26 multiCMD: a stop ends the program too, not only what it runs
 - Changed: after a Ctrl-C, SIGTERM, SIGHUP or SIGQUIT `mcmd` tries a flush of its stdout on a thread, and where that is not through within 1 s it leaves by `os._exit()` with the stop's status. The output that waited is lost.
 - Why we had to change: with a pager left on its first page the commands were stopped at once, but a thread was inside a write to that stdout, and the last flush waited for it where no signal is heard: only `kill -9` ended `mcmd`.
