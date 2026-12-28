@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import _thread,argparse,atexit,collections,collections.abc,errno,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
+import _thread,argparse,atexit,collections,collections.abc,errno,functools,io,itertools,math,operator,os,re,select,shlex,shutil,signal,stat,string,subprocess,sys,threading,time,traceback
 from pprint import pformat
 _STARTS_MAY_WAIT=True
 if sys.version_info<(3,14)and sys.platform.startswith('linux'):
@@ -7,9 +7,9 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	except Exception:
 		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
 		except(AttributeError,OSError,ValueError):pass
-version='1.86'
+version='1.87'
 __version__=version
-COMMIT_DATE='2026-12-26'
+COMMIT_DATE='2026-12-28'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -30,6 +30,7 @@ _watching={}
 _PTY_WARNED=False
 _exiting=False
 class Task:
+	_under_sudo=False
 	def __init__(self,command):self.command=command;self.returncode=None;self.stdout=[];self.stderr=[];self.thread=None;self.stop=False;self.start_time=None;self.end_time=None;self._last_output=None;self._finalized=False;self._pty=False;self._error=False;self._env=None;self._extra_env=None;self._pass_fds=();self._at_exit=False;self._unread=[]
 	def __iter__(self):yield from(('command',self.command),('returncode',self.returncode),('stdout',self.stdout),('stderr',self.stderr))
 	def __repr__(self):return f"""Task(command={pformat(self.command)},
@@ -524,12 +525,26 @@ def _unregister(proc):
 	if proc.poll()is None:return
 	_live_procs.pop(proc,None)
 def _send(proc,pgid,sig):
+	task=proc.__dict__.get('_multicmd_task');under_sudo=_HAS_PROCESS_GROUP and task is not None and task._under_sudo
 	try:
 		if pgid is not None:
-			try:os.killpg(pgid,sig);return
+			try:os.killpg(pgid,sig);return under_sudo and sig==signal.SIGKILL
 			except ProcessLookupError:pass
 		if proc.poll()is None:proc.send_signal(sig)
+	except PermissionError:return under_sudo
 	except OSError:pass
+	return False
+def _send_all(commands,sig):
+	asks=[command for command in commands if _send(*command,sig)]
+	if sig==signal.SIGKILL:_wait_all(asks,.1,True)
+	sudos,until=[],time.monotonic()+5
+	for(proc,pgid)in asks:
+		while proc.poll()is None or _group_alive(proc,pgid):
+			try:sudos.append((subprocess.Popen([SUDO_PATH,'-n','timeout','9','/bin/kill','-%d'%sig,'--','-%d'%pgid],process_group=pgid,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL),None))
+			except OSError as e:
+				if e.errno in _OUT_OF_DESCRIPTORS and time.monotonic()<until:time.sleep(.05);continue
+			break
+	return _wait_all(sudos,5)
 def _group_alive(proc,pgid):
 	if pgid is None:return proc.poll()is None
 	try:os.killpg(pgid,0)
@@ -566,11 +581,7 @@ def _kill_commands(commands,first_signal,quiet=False):
 			if not _wait_all(commands,1):_give_up_on(commands,quiet)
 		for(proc,_)in commands:_unregister(proc)
 		return
-	for(proc,pgid)in commands:_send(proc,pgid,first_signal)
-	time.sleep(.01)
-	for(proc,pgid)in commands:_send(proc,pgid,signal.SIGTERM);_send(proc,pgid,signal.SIGCONT)
-	_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)]
-	for(proc,pgid)in leftovers:_send(proc,pgid,signal.SIGKILL)
+	_send_all(commands,first_signal);time.sleep(.01);_send_all(commands,signal.SIGTERM);_send_all(commands,signal.SIGCONT);_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)];_send_all(leftovers,signal.SIGKILL)
 	if not _wait_all(leftovers,1):_give_up_on(leftovers,quiet)
 	for(proc,_)in commands:_unregister(proc)
 def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.copy().items());_kill_commands(commands,signal.SIGTERM if sig is None else sig)
@@ -581,12 +592,17 @@ def _kill_running_at_exit():
 	global _exiting;_exiting=True
 	try:return _kill_registered()
 	except BaseException:
-		for(proc,pgid)in _killed_at_exit():
-			if _IS_POSIX:_send(proc,pgid,signal.SIGKILL)
-			elif proc.poll()is None:
-				try:proc.kill()
-				except OSError:pass
-		_display.shut_at_exit(True);raise
+		commands=_killed_at_exit()
+		try:
+			if _IS_POSIX:
+				if _send_all(commands,signal.SIGKILL):_send_all([(proc,pgid)for(proc,pgid)in commands if proc.poll()is None or _group_alive(proc,pgid)],signal.SIGKILL)
+			else:
+				for(proc,_)in commands:
+					if proc.poll()is None:
+						try:proc.kill()
+						except OSError:pass
+		finally:_display.shut_at_exit(True)
+		raise
 def _killed_at_exit():return list(_live_procs.copy().items())+[command for command in _draining.copy().items()if _stops(command[0]._multicmd_task)]
 def _kill_registered():
 	cut=bool(_executing or _starting or _live_procs);deadline=time.monotonic()+_EXIT_START_WAIT
@@ -945,6 +961,10 @@ def _shell_template(template):
 		elif char==quote:quote=None
 		out.append(char);i+=1
 	return''.join(out).split('\x00'),words
+@functools.lru_cache(None)
+def _refusals_count(sudo):
+	try:return b'1.9.9'in subprocess.run([sudo,'-V'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL).stdout.split(b'\n')[0]
+	except OSError:return True
 def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_env=None,pass_fds=(),dry_run=False):
 	global USE_SUDO;global SUDO_PATH
 	if use_sudo is...:use_sudo=USE_SUDO
@@ -953,8 +973,10 @@ def _build_tasks(commands,parse=False,use_sudo=...,shell=False,env=None,extra_en
 	for command in commands:formatedCommands.extend(__format_command(command,expand=parse,shell=shell,variables=variables))
 	env=_check_env(env,'env',drop_empty=True);extra_env=_check_env(extra_env,'extra_env',allow_none=True);pass_fds=_check_pass_fds(pass_fds)
 	if use_sudo:sudo=_sudo(dry_run);formatedCommands=[sudo+command for command in formatedCommands]
-	tasks=[Task(command)for command in formatedCommands];at_exit=_exiting and threading.current_thread()is threading.main_thread();unread=[]
-	for task in tasks:task._env=env;task._extra_env=extra_env;task._pass_fds=pass_fds;task._at_exit=at_exit;task._unread=unread
+	through_sudo=use_sudo and _IS_POSIX and not dry_run and not _refusals_count(SUDO_PATH);tasks=[Task(command)for command in formatedCommands];at_exit=_exiting and threading.current_thread()is threading.main_thread();unread=[]
+	for task in tasks:
+		task._env=env;task._extra_env=extra_env;task._pass_fds=pass_fds;task._at_exit=at_exit;task._unread=unread
+		if through_sudo:task._under_sudo=True
 	return tasks
 def _terminal():
 	if not _IS_POSIX:return
