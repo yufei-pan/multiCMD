@@ -116,13 +116,26 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision C1358, 2026-12-25, not the user's words: a known limitation.
 
 ### A stop may not reach a command under `--sudo`
-- Kind: deferred, for the version after 1.86
-- What the operator sees: after a timeout, a stop or a Ctrl-C a command under `--sudo` / `use_sudo` runs on as root: on sudo
-  1.8.23 (CentOS 7) every one; on newer sudo one that ignores SIGINT and SIGTERM, and what a shell had started. An `mcmd`
-  that is root stops it: `sudo "$(command -v mcmd)" ...`.
-- Why: you cannot send a root command SIGKILL through sudo, and through 1.8.23 no signal at all. The stop through sudo comes
-  as a version of its own.
-- Revisit when: that version is built.
+- Kind: known limitation
+- What the operator sees: on Python before 3.11, and on macOS, a command under `--sudo` / `use_sudo` can run on as root after a
+  timeout, a stop or a Ctrl-C: on sudo 1.8.23 (CentOS 7) every one, on newer sudo one that ignores SIGINT and SIGTERM, and what a
+  shell had started. On any Python a shell's background job (`sh -c 'a & b'`) can run on at a terminal where sudo runs with
+  `use_pty` (the default from sudo 1.9.14, and as Ubuntu 22.04 ships it). A command also runs on where sudo wants a password for
+  the signal (a remembered one ran out, after 5 to 15 minutes) or your rules do not allow it: add, after your other rules,
+  `youruser ALL=(root) NOPASSWD: /usr/bin/timeout 9 /bin/kill *` (it lets that user signal any process; a rule for `kill` does
+  not match it, and one for `timeout` alone would run anything as root), or run `sudo -v` at that terminal before the stop
+  (Ctrl-Z, `sudo -v`, `fg`). In `timeout 900 sh -c 'a & b'` the job `a` runs on: leave the inner `timeout` out and use `-t` (it
+  counts the seconds without output, not the whole run). Several Ctrl-C within a moment can leave some commands running: one is
+  enough. An `mcmd` that is root stops them all: `sudo "$(command -v mcmd)" ...`.
+- Why: sudo sends the signal from inside the command's process group, which takes `Popen(process_group=)` (Python 3.11) and
+  `timeout` (not on macOS). With `use_pty` the command runs in a session of its own, where only what sudo hands on arrives. The
+  signal needs the same right of sudo as a command does, `timeout` gives itself a process group, and a further Ctrl-C cuts the
+  stop before it short.
+- Revisit when: somebody meets it on one of these.
+- Approved: the user, 2026-12-27: "Build it for 1.87 (Recommended)", of an option that read "That form alone, after a review of its
+  own, security too. Two limits stay and are written down: Python before 3.11 and macOS, and a background job of a shell at a
+  terminal where sudo runs with use_pty." The password, `timeout` and Ctrl-C cases: chief's decision C1729, 2026-12-28, not the user's
+  words.
 
 ### With `--shell -a`, a lone quote in a comment of the template keeps a later `{}` as it is
 - Kind: known limitation
@@ -288,12 +301,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   where pam_faillock is on: on a terminal it fails after about 2 s (`mcmd --sudo a b c &` with nothing
   remembered leaves 3 records and locks the account at `deny=3`; 1.70: the hang, 1 record), and with no terminal
   one a command, as in 1.70 and 1.71 (3 for 3), where other sudo versions count one a run since 1.72. A sudo
-  that signs in with no question is not refused there.
+  that signs in with no question is not refused there. No stop sends a signal through sudo on this version, as
+  each refused one would be such a failed login: a shell's background job, and outside a terminal with `use_pty`
+  a command that ignores SIGINT and SIGTERM, run on as root after a timeout, a stop or a Ctrl-C, as in 1.86, also
+  where your rules would have let the signal through. A newer sudo with `Defaults noninteractive_auth` is asked,
+  and counts each refusal: with the remembered password run out, a Ctrl-C over 5 such commands locked the account
+  at `deny=4` (1.86: no failed login). The rule in "A stop may not reach a command under `--sudo`" prevents that.
 - Why: it is what `sudo -n` does on that version; plain sudo is the hang on a terminal, and `sudo -S` is counted
   on every version.
 - Revisit when: someone hits it.
 - Approved: chief's decision, 2026-11-30 (C312), not the user's words: one known limitation for sudo 1.9.9, on a
-  terminal or not.
+  terminal or not. That no stop sends a signal through it, and the sentence on `noninteractive_auth`: chief's decision C1728,
+  2026-12-28, not the user's words. To undo, the user says: "send the stop through sudo 1.9.9 too".
 
 ### A sudo of your own inside a command stops, or under `mcmd` repeats its prompt, until a Ctrl-C
 - Kind: known limitation
@@ -406,11 +425,13 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   once with -1, `Resource temporarily unavailable` or `can't start new thread`. Of 500 `sleep 0.2` under a limit of 256, 20 to
   50 fail in most runs and about half in some, on a busy host; in 1.85 about half in most. On Linux none is stopped after its
   start for it but one that prints for the first time, or exits leaving something that holds its output open, while still no
-  thread is to be had.
+  thread is to be had. Under `--sudo` the sudo that a stop starts for a command counts against the limit too: where none can
+  start, the command runs on (of 193 commands under a tight limit about 140 did).
 - Way out: `-m N` (`max_threads=N`): all 500 ran with 50.
 - Why: the threads that wait count against the same limit, so waiting alone can stand still.
 - Revisit when: somebody hits it and `-m N` does not help.
-- Approved: chief's decision C1557, 2026-12-26 (not the user's words; to undo: "QM2 again"). Asked for: no.
+- Approved: chief's decision C1557, 2026-12-26 (not the user's words; to undo: "QM2 again"). Asked for: no. The sentence on
+  `--sudo`: chief's decision C1729, 2026-12-28, not the user's words.
 
 ### An empty line after the program's own last line, when the exit cut a command short
 - Kind: known limitation

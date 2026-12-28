@@ -147,9 +147,14 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 (every rule NOPASSWD and the command outside them), each refused command still counts one failed login, as before
 ([limitations](docs/limitations.md#where-sudo--v-needs-no-password-but-a-command-does-each-refused-command-counts-as-a-failed-login)).
 
-A timeout, a stop or a Ctrl-C may not reach a command under `--sudo`, which then runs on as root: on sudo 1.8.23 (CentOS 7) it
-takes no signal from you; on newer sudo one that ignores SIGINT and SIGTERM, or what a shell started, can run on. An `mcmd` that
-is root stops it: `sudo "$(command -v mcmd)" ...`.
+On Linux with Python 3.11 or newer a timeout, a stop, a Ctrl-C or the end of the program also ends a command under `--sudo` with
+its process group: where your signal does not reach it (on sudo 1.8.23, CentOS 7, none does), sudo sends it
+(`sudo -n timeout 9 /bin/kill ...`, a line in its log). What can still run on as root: a command where sudo wants a password for
+that or your rules do not allow it, one on macOS or on Python before 3.11, a shell's background job at a terminal where sudo runs with `use_pty`
+([limitations](docs/limitations.md#a-stop-may-not-reach-a-command-under---sudo)), and on sudo 1.9.9 (Ubuntu 22.04) every one that
+your own signal does not stop: nothing is sent through that sudo
+([limitations](docs/limitations.md#on-sudo-199-a-password-sudos-refused-commands-count-as-failed-logins)). An `mcmd` that is root
+stops them all: `sudo "$(command -v mcmd)" ...`.
 
 Preview what a range expands to without running anything:
 
@@ -511,7 +516,7 @@ multiCMD never touches SIGINT's handler (`mcmd` sets its own SIGTERM / SIGHUP / 
 SIGCHLD back to its default, nothing else). A program whose parent ignores SIGCHLD does that last itself, or every command
 exits 0 for it, as for `subprocess`: `signal.signal(signal.SIGCHLD, signal.SIG_DFL)`. What your handler raises while a call waits for its commands is handled as a Ctrl-C.
 
-Python raises a Ctrl-C on the main thread only, and no command starts or runs there (but for the one `sudo -v` before `--sudo`
+Python raises a Ctrl-C on the main thread only, and no command starts or runs there (but for a `sudo -v` or `-V` before `--sudo`
 commands): a call made there runs its commands on threads of multiCMD's, one at a time too, and waits. So a Ctrl-C lands in the
 wait, never in the middle of a start.
 
@@ -609,6 +614,19 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.87 from 1.86
+
+- Fix, on Linux with Python 3.11 or newer: with `--sudo` / `use_sudo`, a timeout, a stop or a Ctrl-C ends the command with its
+  process group. Up to 1.86 it could run on as root: with sudo 1.8.23 (CentOS 7) always, with a newer one what a shell had started
+  and a command that ignores SIGINT and SIGTERM. On sudo 1.9.9 (Ubuntu 22.04) nothing is sent through sudo, and those run on as
+  before ([where it still can](#examples)).
+- What a script may meet: a few more lines a stopped command in sudo's log. A background process that a finished `--sudo`
+  command left with its output open is stopped by a timeout, a stop or a Ctrl-C now, as without sudo: one to keep sends its output
+  elsewhere (`> /dev/null 2>&1`). On sudo 1.8.23 a command that the program did not wait for (`wait_for_return=False`) ends with
+  the program now, as without sudo. And where sudo hangs (a directory server that does not answer), a Ctrl-C or a timeout can
+  take 12 to 23 s (1.86: 3 s, and the command ran on). With `Defaults noninteractive_auth` each signal that sudo refuses counts as
+  a failed login ([limitations](docs/limitations.md#on-sudo-199-a-password-sudos-refused-commands-count-as-failed-logins)).
 
 ## Upgrading to 1.86 from 1.85
 

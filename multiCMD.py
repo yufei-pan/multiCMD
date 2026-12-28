@@ -10,6 +10,7 @@ import atexit
 import collections
 import collections.abc
 import errno
+import functools
 import io
 import itertools
 import math
@@ -49,9 +50,9 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.86'
+version = '1.87'
 __version__ = version
-COMMIT_DATE = '2026-12-26'
+COMMIT_DATE = '2026-12-28'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -177,6 +178,10 @@ class Task:
 			( _watch ); it cannot be deleted, and reads False when the dict has none ( a Task made without __init__ )
 		start_time, end_time: When it started and finished ( time.time(); None until then ), and duration
 	'''
+	# whether sudo is to send a signal of ours that does not reach it ( see _send ): for what multiCMD put under sudo ( _build_tasks ), but
+	# under sudo 1.9.9. Here, not in __init__: the dict of a task under none stays as it was
+	_under_sudo = False
+
 	def __init__(self, command):
 		self.command = command
 		self.returncode = None
@@ -1896,20 +1901,70 @@ def _send(proc, pgid, sig):
 	Send sig to a command's process group, or to the process alone without a group ( internal )
 	Before Python 3.11 the exec wrapper's Python makes the group only once it runs: a command stopped right after
 	it started may have no group yet, and then gets sig as a process, before it can become the command.
+	@returns:
+		bool: Whether sudo is to send it too ( see _send_all ): this user's signal does not reach all of a command that runs under it
 	'''
+	task = proc.__dict__.get('_multicmd_task')
+	under_sudo = _HAS_PROCESS_GROUP and task is not None and task._under_sudo
 	try:
 		if pgid is not None:
 			try:
 				os.killpg(pgid, sig)
-				return
+				# ( a sudo that takes a SIGKILL ends without a word to its command. Any other it hands on )
+				return under_sudo and sig == signal.SIGKILL
 			except ProcessLookupError:
 				pass
 		if proc.poll() is None:
 			# ( send_signal() polls first, from Python 3.9 )
 			proc.send_signal(sig)
+	except PermissionError:
+		# not ours to signal: sudo 1.8.23 ( CentOS 7 ), which runs with no uid but root's, or what a newer one that has ended left in its
+		# group ( a shell's background job )
+		return under_sudo
 	except OSError:
-		# already gone, or not ours to signal ( a root command under sudo: sudo relays the signal )
+		# already gone
 		pass
+	return False
+
+def _send_all(commands, sig):
+	'''
+	Send sig to each of the commands ( internal ), and where this user's does not reach all of one under sudo ( see _send ) have a sudo send
+	it too, one for each command. That is refused, and the command runs on, where sudo wants a password for it or its rules do not allow it.
+	Where no descriptor is free for one it is tried again: a Ctrl-C starts one for every command at the same moment. That and the wait
+	for them to end take 5 s at most each, as long as a call waits for its stopped commands.
+	After a SIGKILL sudo is asked only for a group that still has somebody 0.1 s on. Where sudo's command has a session of its own ( with
+	use_pty ) it ends with its sudo: a kill would signal nobody, at the price of a line in sudo's log or a refusal.
+	The sudo starts in the command's own process group. The kill has a group of its own, by `timeout` ( 9 s, which no kill takes; not 0, which
+	BusyBox's takes for "at once" ): sudo hands on no signal that comes from its own group, and a command that left the group
+	( `timeout 60 ...` does ) gets only what sudo hands on. docs/limitations.md has this line as a rule for sudoers, so it stays as it is, with
+	the path of kill: `timeout` would look a bare name up in PATH, which can be the user's own.
+	( Popen can join a group from Python 3.11 on, and macOS has no `timeout`: there the command runs on )
+
+	@returns:
+		bool: Whether every sudo it started has ended
+	'''
+	asks = [command for command in commands if _send(*command, sig)]
+	if sig == signal.SIGKILL:
+		# ( a killed process is gone within 1 ms, on a busy host within some more )
+		_wait_all(asks, 0.1, True)
+	sudos, until = [], time.monotonic() + 5
+	for proc, pgid in asks:
+		# ( looked at before each try: a group that has gone gets no sudo. poll() first: it reaps the command, and a zombie alone is nobody )
+		while proc.poll() is None or _group_alive(proc, pgid):
+			try:
+				# ( -15, not -s 15: after that the kill of procps, on Debian and Ubuntu, takes a group's number below 94 for a signal, and
+				# sends nothing )
+				sudos.append((subprocess.Popen([SUDO_PATH, '-n', 'timeout', '9', '/bin/kill', '-%d' % sig, '--', '-%d' % pgid],
+					process_group=pgid, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), None))
+			except OSError as e:
+				if e.errno in _OUT_OF_DESCRIPTORS and time.monotonic() < until:
+					time.sleep(0.05)
+					continue
+				# ( else the group has gone, or sudo cannot start )
+			break
+	# ( no longer: a root sudo that hangs cannot be killed. Not less: the kill of one that is late, on a busy host, ends the sudo of the next signal,
+	# which is in the same group, before it has sent it )
+	return _wait_all(sudos, 5)
 
 def _group_alive(proc, pgid):
 	'''
@@ -1972,7 +2027,8 @@ def _kill_commands(commands, first_signal, quiet=False):
 	POSIX: first_signal, 0.01s later SIGTERM and SIGCONT ( a stopped process acts on signals only
 	once continued ), up to 1s for the commands and what they started to exit, then SIGKILL for any group that still has
 	members and up to 1s more. Every signal goes to the whole process group, and each step goes to
-	every command before waiting, so the total stays near 2s however many commands there are.
+	every command before waiting, so the total stays near 2s however many commands there are ( up to 5s more for each signal
+	that sudo sends: see _send_all ).
 	Windows: terminate(), up to 1s, kill(), up to 1s.
 	A command not seen to exit after all that is no longer tracked ( see _give_up_on ), and one that is reaped leaves
 	the registry, as its own call has it do once it is reaped ( one whose call has gone would otherwise cost every
@@ -2005,16 +2061,13 @@ def _kill_commands(commands, first_signal, quiet=False):
 		for proc, _ in commands:
 			_unregister(proc)
 		return
-	for proc, pgid in commands:
-		_send(proc, pgid, first_signal)
+	_send_all(commands, first_signal)
 	time.sleep(0.01)
-	for proc, pgid in commands:
-		_send(proc, pgid, signal.SIGTERM)
-		_send(proc, pgid, signal.SIGCONT)
+	_send_all(commands, signal.SIGTERM)
+	_send_all(commands, signal.SIGCONT)
 	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
-	for proc, pgid in leftovers:
-		_send(proc, pgid, signal.SIGKILL)
+	_send_all(leftovers, signal.SIGKILL)
 	if not _wait_all(leftovers, 1):
 		_give_up_on(leftovers, quiet)
 	for proc, _ in commands:
@@ -2091,16 +2144,25 @@ def _kill_running_at_exit():
 	try:
 		return _kill_registered()
 	except BaseException:
-		# nothing stops the commands after the hook: what is still to be stopped is killed now, with no more waiting
-		for proc, pgid in _killed_at_exit():
+		# nothing stops the commands after the hook: what is still to be stopped is killed now, with no more waiting for it ( only the sudos
+		# that send it are waited for, see _send_all )
+		commands = _killed_at_exit()
+		try:
 			if _IS_POSIX:
-				_send(proc, pgid, signal.SIGKILL)
-			elif proc.poll() is None:
-				try:
-					proc.kill()
-				except OSError:
-					pass
-		_display.shut_at_exit(True)
+				# ( once more to what is still there: a signal of the stop that this one cut short can end the sudo that sends it, in the same group.
+				# Not where a sudo of the first is still there after its wait: it hangs, and so would the next, or it has its kill still to send )
+				if _send_all(commands, signal.SIGKILL):
+					_send_all([(proc, pgid) for proc, pgid in commands if proc.poll() is None or _group_alive(proc, pgid)], signal.SIGKILL)
+			else:
+				for proc, _ in commands:
+					if proc.poll() is None:
+						try:
+							proc.kill()
+						except OSError:
+							pass
+		finally:
+			# ( also when one more interrupt ends the wait for those sudos: a thread inside a write then has the interpreter abort )
+			_display.shut_at_exit(True)
 		raise
 
 def _killed_at_exit():
@@ -3198,11 +3260,24 @@ def _shell_template(template):
 		i += 1
 	return ''.join(out).split('\0'), words
 
+@functools.lru_cache(None)
+def _refusals_count(sudo):
+	'''
+	Whether this sudo is 1.9.9, which counts each refused `sudo -n` as a failed login ( internal ): no signal goes through it. Asked
+	with `sudo -V`, which signs nobody in, once for a program ( 3 to 5 ms; it follows `sudo -v`, so a sudo that hangs has hung there )
+	'''
+	try:
+		# ( 1.9.9 anywhere in the first line: a translation can put the number first )
+		return b'1.9.9' in subprocess.run([sudo, '-V'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.split(b'\n')[0]
+	except OSError:
+		# ( no answer: a stop then sends nothing through it, as up to 1.86 )
+		return True
+
 def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, extra_env=None, pass_fds=(), dry_run=False):
 	'''
 	Format commands into Tasks, prefixing sudo when requested and available ( internal )
 	env / extra_env / pass_fds ( validated here, before anything runs ) are copied onto every Task. Once they are, sudo -v
-	runs here, unless dry_run ( see _sudo )
+	runs here, unless dry_run ( see _sudo ), and the first time sudo -V ( see _refusals_count )
 
 	@returns:
 		list[Task]: The tasks
@@ -3228,6 +3303,9 @@ def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, ext
 	if use_sudo:
 		sudo = _sudo(dry_run)
 		formatedCommands = [sudo + command for command in formatedCommands]
+	# whether sudo is to send a signal of ours that does not reach a command ( see _send ): none through sudo 1.9.9. A dry run starts
+	# nothing, so it asks nothing
+	through_sudo = use_sudo and _IS_POSIX and not dry_run and not _refusals_count(SUDO_PATH)
 	# one snapshot shared by every task of the call
 	tasks = [Task(command) for command in formatedCommands]
 	# a call the main thread makes once the exit hook has begun ( from an atexit handler: see _cut_by_exit )
@@ -3240,6 +3318,8 @@ def _build_tasks(commands, parse=False, use_sudo=..., shell=False, env=None, ext
 		task._pass_fds = pass_fds
 		task._at_exit = at_exit
 		task._unread = unread
+		if through_sudo:
+			task._under_sudo = True
 	return tasks
 
 def _terminal():

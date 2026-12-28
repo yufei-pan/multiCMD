@@ -124,7 +124,8 @@ def test_kill_commands_continues_stopped_commands(launcher):
 		time.sleep(0.02)
 	assert _state(proc.pid) == 'T'
 	multiCMD._kill_commands([(proc, pgid)], signal.SIGINT)
-	assert proc.poll() is not None
+	# by the signals that waited for the SIGCONT, not by the SIGKILL a second later
+	assert proc.poll() in (-signal.SIGINT, -signal.SIGTERM)
 
 
 @pytest.mark.slow

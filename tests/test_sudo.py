@@ -1,5 +1,7 @@
+import errno
 import os
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -7,8 +9,8 @@ import time
 import pytest
 
 import multiCMD
-from conftest import PACKAGE_ROOT, has_sudo_binary
-from multiCMD import run_command, set_sudo
+from conftest import PACKAGE_ROOT, has_sudo_binary, pid_gone
+from multiCMD import run_command, run_commands, set_sudo
 
 
 def test_set_sudo_false():
@@ -175,7 +177,7 @@ print(multiCMD._terminal(), [task.returncode for task in tasks])
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='a controlling terminal is POSIX only')
-@pytest.mark.parametrize('validates, expected', [(0, ['-v', 'id -u', 'true']), (1, ['-v', '-n id -u', '-n true'])])
+@pytest.mark.parametrize('validates, expected', [(0, ['-v', '-V', 'id -u', 'true']), (1, ['-v', '-V', '-n id -u', '-n true'])])
 def test_with_no_terminal_sudo_v_decides_the_prefix(tmp_path, validates, expected):
 	log = tmp_path / 'sudo.log'
 	sudo = tmp_path / 'sudo'
@@ -185,6 +187,338 @@ def test_with_no_terminal_sudo_v_decides_the_prefix(tmp_path, validates, expecte
 		stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, universal_newlines=True, timeout=60)
 	assert (proc.stdout, proc.stderr) == ('None [0, 0]\n', '')
 	assert log.read_text().splitlines() == expected
+
+
+def _refused(*args):
+	raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+
+def _sudo_task():
+	'''A task as `use_sudo` makes one'''
+	task = multiCMD.Task(['sudo', 'x'])
+	task._under_sudo = True
+	return task
+
+
+through_sudo = pytest.mark.skipif(os.name != 'posix' or not multiCMD._HAS_PROCESS_GROUP, reason='process groups are POSIX only, and Popen(process_group=) needs Python 3.11+')
+
+
+@pytest.fixture
+def sudo_log(monkeypatch, tmp_path):
+	'''
+	A sudo like 1.8.23 ( CentOS 7 ), which runs with no uid but root's: the kernel refuses every signal of the user's but SIGCONT. The
+	stand-in notes each kill it runs, with the process group it runs in itself, in the log it returns. It is slow with a SIGINT, by the
+	seconds in the environment's SLOW
+	'''
+	log, sudo = tmp_path / 'sudo.log', tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\n[ "$1" != -v ] || exit 0\nif [ "$2" != timeout ]; then\n\t[ "$1" != -n ] || shift\n\texec "$@"\nfi\n'
+		'[ "$5" != -2 ] || sleep "${SLOW:-0}"\necho "$*, in group" $(ps -o pgid= -p $$) >> %s\nkill -s "${5#-}" -- "$7"\n' % log)
+	sudo.chmod(0o755)
+	real = os.killpg
+	def killpg(pgid, sig):
+		real(pgid, sig if sig == signal.SIGCONT else 0)
+		if sig != signal.SIGCONT:
+			_refused()
+	monkeypatch.setattr(os, 'killpg', killpg)
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(sudo))
+	return log
+
+
+@through_sudo
+def test_where_no_signal_of_ours_reaches_sudo_it_sends_the_stops_itself(sudo_log):
+	# up to 1.86 a stop gave up after 2 s, and the command ran on as root
+	task = run_command(['sh', '-c', 'echo $$; exec sleep 30'], timeout=1, quiet=True, use_sudo=True, return_object=True)
+	assert task.returncode == 124 and pid_gone(task.stdout[0])
+	# each from the group it goes to: not from ours, the terminal's foreground, where several side by side left it raw ( Defaults use_pty )
+	run_commands([['sleep', '30']] * 2, max_threads=2, quiet=True, use_sudo=True, wait_for_return=False)
+	deadline = time.monotonic() + 20
+	while len(multiCMD._live_procs) < 2 and time.monotonic() < deadline:
+		time.sleep(0.01)
+	groups = [proc.pid for proc in multiCMD._live_procs.copy()]
+	multiCMD.kill_all()
+	multiCMD.join_threads(timeout=10)
+	asked = sudo_log.read_text().splitlines()
+	assert not multiCMD._live_procs and len(groups) == 2
+	# ( -15, not -s 15: after that the kill of procps, on Debian and Ubuntu, takes a group's number below 94 for a signal, and sends nothing )
+	assert [group for group in groups if '-n timeout 9 /bin/kill -15 -- -%d, in group %d' % (group, group) not in asked] == [], asked
+
+
+@through_sudo
+def test_a_stop_through_sudo_reaches_what_its_command_left_running(sudo_log):
+	# a shell starts a background job deaf to SIGINT, the first signal: that one ends the shell, and with it sudo, and the job ran on as root.
+	# Here it is deaf to SIGTERM as well, so that the SIGKILL goes through sudo too
+	task = run_command(['sh', '-c', 'trap "" TERM; sleep 30 & echo $!; wait'], timeout=1, quiet=True, use_sudo=True, return_object=True)
+	assert task.returncode == 124 and pid_gone(task.stdout[0])
+
+
+@through_sudo
+@pytest.mark.parametrize('seconds, signals', [('1.5', ['-2', '-15']), ('30', ['-15'])], ids=['slow', 'hangs'])
+def test_a_stop_waits_for_the_sudo_that_sends_a_signal_but_not_for_good(sudo_log, monkeypatch, seconds, signals):
+	# the next signal goes out once this one has arrived; one that hangs ( a directory server that does not answer ) holds a stop up for 5 s
+	monkeypatch.setenv('SLOW', seconds)
+	begun = time.monotonic()
+	# ( deaf to the SIGINT, so that there is somebody left for the SIGTERM )
+	task = run_command(['sh', '-c', 'trap "" INT; sleep 30'], timeout=1, quiet=True, use_sudo=True, return_object=True)
+	assert task.returncode == 124 and time.monotonic() - begun < 20
+	assert [line.split()[4] for line in sudo_log.read_text().splitlines()] == signals
+
+
+# what the sudo that sends a signal says ( `a password is required` ) and reads is not the program's
+_ASIDE = r'''
+import os, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import multiCMD
+def refused(pgid, sig):
+	raise PermissionError
+os.killpg, multiCMD.SUDO_PATH = refused, sys.argv[2]
+proc = subprocess.Popen(['sleep', '30'], stdin=subprocess.DEVNULL, process_group=0)
+proc._multicmd_task = multiCMD.Task(['sudo', 'x'])
+proc._multicmd_task._under_sudo = True
+try:
+	multiCMD._send_all([(proc, proc.pid)], signal.SIGTERM)
+	print(os.read(0, 100).decode(), end='')
+finally:
+	proc.kill()
+	proc.wait()
+'''
+
+
+@through_sudo
+def test_the_sudo_that_sends_a_signal_neither_shows_nor_reads_anything(tmp_path):
+	sudo = tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\necho out\necho err >&2\ncat > %s\nexit 1\n' % (tmp_path / 'read'))
+	sudo.chmod(0o755)
+	proc = subprocess.run([sys.executable, '-c', _ASIDE, str(PACKAGE_ROOT), str(sudo)], input='typed\n', stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+	assert (proc.stdout, proc.stderr, (tmp_path / 'read').read_text()) == ('typed\n', '', '')
+
+
+@through_sudo
+def test_a_sigkill_that_reaches_sudo_alone_goes_to_its_command_through_sudo(monkeypatch, tmp_path):
+	# a sudo newer than 1.8.23 keeps the user's uid: the kernel lets a signal of the user's reach it, and nothing else of its group. It hands
+	# SIGINT and SIGTERM on, but a SIGKILL ends it without a word, and a command deaf to those two ran on as root
+	sudo = tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\n[ "$1" != -v ] || exit 0\n[ "$1" != -n ] || shift\nif [ "$1" = timeout ]; then\n\tkill -s "${4#-}" -- "$6"\n\texit\nfi\ntrap : INT TERM\n"$@"\n')
+	sudo.chmod(0o755)
+	real = os.killpg
+	monkeypatch.setattr(os, 'killpg', lambda pgid, sig: os.kill(pgid, sig) if sig else real(pgid, 0))
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(sudo))
+	task = run_command(['sh', '-c', 'trap "" INT TERM; echo $$; sleep 30; :'], timeout=1, quiet=True, use_sudo=True, return_object=True)
+	assert task.returncode == 124 and pid_gone(task.stdout[0])
+
+
+@through_sudo
+def test_after_a_sigkill_sudo_is_asked_only_for_what_is_still_there_a_moment_later(monkeypatch):
+	# a killed process is not gone as killpg() returns. Here the command goes at the first wait, and what it started at the next: sudo is
+	# asked for neither. With use_pty its command ends with it like this, and a kill would signal nobody
+	proc, pgid = multiCMD._spawn_process(['sh', '-c', 'sleep 30 & echo; wait'], subprocess.PIPE, subprocess.DEVNULL)
+	proc._multicmd_task = _sudo_task()
+	proc.stdout.readline()
+	real_killpg, real_sleep, due, asked = os.killpg, time.sleep, [], []
+	def killpg(pgid, sig):
+		if sig != signal.SIGKILL:
+			return real_killpg(pgid, sig)
+		due[:] = [lambda: os.kill(pgid, sig), lambda: real_killpg(pgid, sig)]
+	def sleep(seconds):
+		if due:
+			due.pop(0)()
+		real_sleep(seconds)
+	def popen(*args, **kwargs):
+		asked.append(args)
+		raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+	monkeypatch.setattr(os, 'killpg', killpg)
+	monkeypatch.setattr(time, 'sleep', sleep)
+	monkeypatch.setattr(subprocess, 'Popen', popen)
+	try:
+		multiCMD._send_all([(proc, pgid)], signal.SIGKILL)
+		assert not asked
+	finally:
+		try:
+			real_killpg(pgid, signal.SIGKILL)
+		except ProcessLookupError:
+			pass
+		proc.wait()
+		proc.stdout.close()
+
+
+@through_sudo
+@pytest.mark.parametrize('lost', [0, 1])
+def test_the_sigkill_of_an_interrupted_exit_goes_through_sudo_too(sudo_log, monkeypatch, lost):
+	# a second Ctrl-C ends the exit hook's own stop: what is still registered gets a SIGKILL at once, and once more where the sudo that
+	# sends it is ended before it has, as by a signal that the stop before had under way to their group. lost: how many of the sudos end so
+	proc, pgid = multiCMD._spawn_process(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
+	proc._multicmd_task = _sudo_task()
+	multiCMD._register(proc, pgid)
+	def interrupted():
+		raise KeyboardInterrupt
+	monkeypatch.setattr(multiCMD, '_kill_registered', interrupted)
+	real, asked = subprocess.Popen, []
+	def popen(args, **kwargs):
+		asked.append(args)
+		if len(asked) <= lost:
+			return real(['sh', '-c', 'kill $$'], **kwargs)
+		started = real(args, **kwargs)
+		# ( a killed command can still be there when the sudo that killed it, in the same group, has ended )
+		proc.wait(10)
+		return started
+	monkeypatch.setattr(subprocess, 'Popen', popen)
+	send, signalled = multiCMD._send, []
+	def noting(*command):
+		signalled.append(command)
+		return send(*command)
+	monkeypatch.setattr(multiCMD, '_send', noting)
+	try:
+		with pytest.raises(KeyboardInterrupt):
+			multiCMD._kill_running_at_exit()
+		assert proc.wait(10) == -signal.SIGKILL
+		assert (len(asked), len(signalled)) == (1 + lost, 1 + lost)
+	finally:
+		proc.kill()
+		proc.wait()
+		multiCMD._unregister(proc)
+
+
+@through_sudo
+def test_an_interrupted_exit_asks_no_second_sudo_where_the_first_hangs(sudo_log, monkeypatch):
+	# a directory server that does not answer: the second SIGKILL would wait 5 s more for a sudo that hangs too
+	proc, pgid = multiCMD._spawn_process(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
+	proc._multicmd_task = _sudo_task()
+	multiCMD._register(proc, pgid)
+	def interrupted():
+		raise KeyboardInterrupt
+	monkeypatch.setattr(multiCMD, '_kill_registered', interrupted)
+	real, sudos = subprocess.Popen, []
+	def hangs(args, **kwargs):
+		sudos.append(real(['sleep', '30'], **kwargs))
+		return sudos[-1]
+	monkeypatch.setattr(subprocess, 'Popen', hangs)
+	try:
+		with pytest.raises(KeyboardInterrupt):
+			multiCMD._kill_running_at_exit()
+		assert len(sudos) == 1
+	finally:
+		for started in sudos + [proc]:
+			started.kill()
+			started.wait()
+		multiCMD._unregister(proc)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='only a sudo makes that kill wait')
+def test_an_interrupt_in_the_last_kill_of_an_interrupted_exit_leaves_the_display_shut(monkeypatch):
+	# that kill waits for the sudos that send it, and one more Ctrl-C ends the wait: a command's output still being written then had the
+	# interpreter abort ( Fatal Python error, 134 )
+	def interrupted(*args):
+		raise KeyboardInterrupt
+	monkeypatch.setattr(multiCMD, '_kill_registered', interrupted)
+	monkeypatch.setattr(multiCMD, '_send_all', interrupted)
+	monkeypatch.setattr(multiCMD, '_display', multiCMD._Display())
+	with pytest.raises(KeyboardInterrupt):
+		multiCMD._kill_running_at_exit()
+	assert multiCMD._display.shut
+
+
+@through_sudo
+@pytest.mark.parametrize('times, reaches', [(2, True), (10 ** 6, False)], ids=['for a moment', 'for good'])
+def test_a_stop_that_finds_no_descriptor_for_its_sudo_tries_again_for_a_while(sudo_log, monkeypatch, times, reaches):
+	# a Ctrl-C over hundreds of commands starts a sudo for each at one moment: under the usual open-file limit ( 1024 ) they took each other's
+	# descriptors, and nearly all the commands ran on as root
+	proc, pgid = multiCMD._spawn_process(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
+	proc._multicmd_task = _sudo_task()
+	real, tried = subprocess.Popen, []
+	def popen(*args, **kwargs):
+		tried.append(args)
+		if len(tried) <= times:
+			raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+		return real(*args, **kwargs)
+	monkeypatch.setattr(subprocess, 'Popen', popen)
+	begun = time.monotonic()
+	try:
+		multiCMD._send_all([(proc, pgid)], signal.SIGTERM)
+		assert time.monotonic() - begun < 20 and len(tried) >= 3
+		assert (proc.wait(10) == -signal.SIGTERM) if reaches else (proc.poll() is None)
+	finally:
+		proc.kill()
+		proc.wait()
+
+
+@through_sudo
+def test_a_stop_looks_again_before_each_try_for_its_sudo(sudo_log, monkeypatch):
+	# the command ends while no descriptor is free: what is left of it is a process not yet reaped, which holds the group but is nobody
+	proc, pgid = multiCMD._spawn_process(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)
+	proc._multicmd_task = _sudo_task()
+	tried = []
+	def popen(*args, **kwargs):
+		tried.append(args)
+		proc.kill()
+		time.sleep(0.2)
+		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+	monkeypatch.setattr(subprocess, 'Popen', popen)
+	try:
+		multiCMD._send_all([(proc, pgid)], signal.SIGTERM)
+		assert len(tried) == 1
+	finally:
+		proc.kill()
+		proc.wait()
+
+
+@through_sudo
+def test_no_sudo_starts_for_a_group_of_another_session_or_one_that_has_gone(sudo_log, monkeypatch):
+	# neither group can be joined, so no sudo starts
+	other = subprocess.Popen(['sleep', '30'], start_new_session=True)
+	gone = subprocess.Popen(['true'], process_group=0)
+	gone.wait()
+	try:
+		other._multicmd_task = gone._multicmd_task = _sudo_task()
+		monkeypatch.setattr(os, 'killpg', _refused)
+		multiCMD._send_all([(other, other.pid), (gone, gone.pid)], signal.SIGTERM)
+		time.sleep(0.2)
+		assert other.poll() is None and not sudo_log.exists()
+	finally:
+		other.kill()
+		other.wait()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='a stand-in for sudo that is a script')
+@pytest.mark.parametrize('first_line, through', [('Sudo version 1.8.23', True), ('Sudo version 1.9.9', False), ('Sudo version 1.9.9p1', False),
+	('1.9.9 sudo bertsioa', False), ('Sudo version 1.9.17p2', True)])
+def test_no_signal_goes_through_sudo_1_9_9(monkeypatch, tmp_path, first_line, through):
+	# each `sudo -n` that it refuses is a failed login: a Ctrl-C over a few commands locked the account ( pam_faillock )
+	log, sudo = tmp_path / 'sudo.log', tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\necho "$*" >> %s\n[ "$1" != -V ] || echo "%s"\n' % (log, first_line))
+	sudo.chmod(0o755)
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(sudo))
+	assert [multiCMD._build_tasks(['x'], use_sudo=True)[0]._under_sudo for _ in range(2)] == [through, through]
+	# asked once for a program, not for each call
+	assert log.read_text().splitlines().count('-V') == 1
+	# one that cannot be asked gets none either
+	assert multiCMD._refusals_count(str(tmp_path / 'none')) is True
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='a stand-in for sudo that is a script')
+def test_a_dry_run_starts_no_sudo(monkeypatch, tmp_path):
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(tmp_path / 'sudo'))
+	monkeypatch.setattr(multiCMD.subprocess, 'run', lambda *args, **kwargs: pytest.fail('a dry run started %r' % (args,)))
+	assert multiCMD._build_tasks(['x'], use_sudo=True, dry_run=True)[0]._under_sudo is False
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='process groups are POSIX only')
+def test_sudo_is_asked_to_signal_only_the_group_of_what_it_was_started_for(monkeypatch):
+	# a refusal, or a SIGKILL that something took, says nothing alone: what runs under no sudo of ours is not root's by our doing, a sudo
+	# that the caller typed too
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', '/usr/bin/sudo')
+	monkeypatch.setattr(multiCMD, '_refusals_count', lambda sudo: False)
+	monkeypatch.setattr(multiCMD, '_validate_sudo', lambda where: True)
+	proc = subprocess.Popen(['sleep', '30'])
+	try:
+		for has_group, command, use_sudo, asked in ((True, 'x', True, True), (True, 'x', False, False), (True, '/usr/bin/sudo x', False, False), (False, 'x', True, False)):
+			monkeypatch.setattr(multiCMD, '_HAS_PROCESS_GROUP', has_group)
+			proc._multicmd_task, = multiCMD._build_tasks([command], use_sudo=use_sudo)
+			for killpg, sig in ((_refused, signal.SIGTERM), (lambda pgid, sig: None, signal.SIGKILL)):
+				monkeypatch.setattr(os, 'killpg', killpg)
+				assert multiCMD._send(proc, proc.pid, sig) is asked
+	finally:
+		proc.kill()
+		proc.wait()
 
 
 @pytest.mark.parametrize('where', [True, False], ids=['foreground', 'background'])
