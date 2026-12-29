@@ -491,6 +491,22 @@ def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it
 
 
 @through_sudo
+def test_a_sudo_that_hangs_keeps_no_second_sigkill_from_the_other_commands(monkeypatch, tmp_path):
+	# one stop of two commands ( kill_all(), the end of a program ): the sudo of the first command's SIGKILL hangs, the other's is ended early
+	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ "$7" != "$(cat %s)" ] || exec sleep 30\n[ -e %s ] || { : > %s; exit 143; }\nkill -s KILL -- "$7"' % (
+		tmp_path / 'hangs', tmp_path / 'lost', tmp_path / 'lost'))
+	commands = _started(2)
+	(tmp_path / 'hangs').write_text('-%d' % commands[0][1])
+	try:
+		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
+		assert commands[1][0].poll() == -signal.SIGKILL
+		assert [line.split()[1] for line in log.read_text().splitlines() if line.startswith('-9 ')].count('-%d' % commands[0][1]) == 1
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+
+
+@through_sudo
 def test_a_sigkill_that_sudo_refuses_is_not_asked_for_again(monkeypatch, tmp_path):
 	# the second one is for a sudo that a signal ended: a refusal would be one more line in the log, and one more failed login
 	log = _sudo_that(monkeypatch, tmp_path, 'exit 1')
