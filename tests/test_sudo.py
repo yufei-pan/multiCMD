@@ -490,6 +490,19 @@ def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it
 
 
 @through_sudo
+def test_a_sigkill_that_sudo_refuses_is_not_asked_for_again(monkeypatch, tmp_path):
+	# the second one is for a sudo that a signal ended: a refusal would be one more line in the log, and one more failed login
+	log = _sudo_that(monkeypatch, tmp_path, 'exit 1')
+	commands = _started(1)
+	try:
+		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
+		assert [line.split()[0] for line in log.read_text().splitlines()] == ['-2', '-15', '-%d' % signal.SIGCONT, '-9']
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+
+
+@through_sudo
 def test_a_stop_looks_again_before_each_try_for_its_sudo(sudo_log, monkeypatch):
 	# the command ends while no descriptor is free: what is left of it is a process not yet reaped, which holds the group but is nobody
 	proc, pgid = multiCMD._spawn_process(['sleep', '30'], subprocess.DEVNULL, subprocess.DEVNULL)

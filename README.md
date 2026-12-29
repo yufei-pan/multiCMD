@@ -150,11 +150,10 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 On Linux with Python 3.11 or newer a timeout, a stop, a Ctrl-C or the end of the program also ends a command under `--sudo` with
 its process group: where your signal does not reach it (on sudo 1.8.23, CentOS 7, none does), sudo sends it
 (`sudo -n timeout 9 /bin/kill ...`, a line in its log). A stop of very many commands takes a while, as each needs a sudo of its
-own: in 1.87, 300 on two cores of CentOS 7 held a Ctrl-C for 5 s where sudo refuses and 9 to 11 s where it allows, and the end of
-the program for 9 to 12 s; where sudo refuses, 1.88 asks once more and takes somewhat longer
-([limitations](docs/limitations.md#a-stop-of-very-many-commands-under---sudo-takes-seconds-longer)). What can still run on as
-root: a command where sudo wants a password for that or your rules do not allow it, one on macOS or on Python before 3.11, a
-shell's background job at a terminal where sudo runs with `use_pty`
+own: 300 on two cores of CentOS 7 hold a Ctrl-C for 5 s where sudo refuses and 9 to 11 s where it allows, and the end of the
+program for 9 to 12 s ([limitations](docs/limitations.md#a-stop-of-very-many-commands-under---sudo-takes-seconds-longer)).
+What can still run on as root: a command where sudo wants a password for that or your rules do not allow it, one on macOS or on
+Python before 3.11, a shell's background job at a terminal where sudo runs with `use_pty`
 ([limitations](docs/limitations.md#a-stop-may-not-reach-a-command-under---sudo)), and on sudo 1.9.9 (Ubuntu 22.04) every one that
 your own signal does not stop: nothing is sent through that sudo
 ([limitations](docs/limitations.md#on-sudo-199-a-password-sudos-refused-commands-count-as-failed-logins)). An `mcmd` that is root
@@ -626,9 +625,8 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   again each second with the seconds left (`[59s]: `), putting the cursor back onto what you were typing. A log of stderr now
   holds the question once (1.87: once for each second); a program that waits for the text `[60s]: ` (`expect`) needs the new one.
   The answers are the same. After a Ctrl-Z and `fg` it is not drawn again, as with the shell's `read -p`.
-- Fix: a stop under `--sudo` could, rarely, leave one of several hundred commands (likely a sudo that signalled late, on a very
-  busy host): the SIGKILL is sent once more to what is still there. Where sudo refuses, that asks it once more for each command:
-  one more line in its log and, with `Defaults noninteractive_auth`, one more failed login.
+- Fix: a stop under `--sudo` could, rarely, leave one of several hundred commands, most likely where a signal that came late, on a
+  very busy host, ended the sudo that was to send the SIGKILL: it is sent once more then.
 - Fix: with `pass_fds`, a command was refused with `descriptor N is not open`, and did not run, although the descriptor was open,
   where its file system could not answer for it (a FUSE or network mount, a file removed meanwhile); a share that is gone could
   hold the call up. Whether a descriptor is open is asked of the program itself now.
