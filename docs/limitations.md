@@ -126,7 +126,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   not match it, and one for `timeout` alone would run anything as root), or run `sudo -v` at that terminal before the stop
   (Ctrl-Z, `sudo -v`, `fg`). In `timeout 900 sh -c 'a & b'` the job `a` runs on: leave the inner `timeout` out and use `-t` (it
   counts the seconds without output, not the whole run). Several Ctrl-C can leave commands running, of several hundred nearly
-  all: one is enough, also where it takes some seconds. An `mcmd` that is root stops them all: `sudo "$(command -v mcmd)" ...`.
+  all: one is enough, also where it takes some seconds. On a very busy host a stop of several hundred commands can leave some
+  running. An `mcmd` that is root stops them all: `sudo "$(command -v mcmd)" ...`.
 - Why: sudo sends the signal from inside the command's process group, which takes `Popen(process_group=)` (Python 3.11) and
   `timeout` (not on macOS). With `use_pty` the command runs in a session of its own, where only what sudo hands on arrives. The
   signal needs the same right of sudo as a command does, `timeout` gives itself a process group, and a further Ctrl-C cuts the
@@ -135,7 +136,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: the user, 2026-12-27: "Build it for 1.87 (Recommended)", of an option that read "That form alone, after a review of its
   own, security too. Two limits stay and are written down: Python before 3.11 and macOS, and a background job of a shell at a
   terminal where sudo runs with use_pty." The password, `timeout` and Ctrl-C cases: chief's decision C1729, 2026-12-28, not the user's
-  words. The sentence on several Ctrl-C reworded in 1.88: chief's decision C1790, 2026-12-29.
+  words. The sentence on several Ctrl-C reworded in 1.88: chief's decision C1790, 2026-12-29. The one on a very busy host, in 1.89: chief's decision
+  C1794, 2026-12-29; to undo: "a deferral: a stop that goes on until nobody is left".
 
 ### A stop of very many commands under `--sudo` takes seconds longer
 - Kind: known limitation
