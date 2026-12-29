@@ -68,8 +68,8 @@ def minify(source):
 
 def b85_is_raw_string_safe(b85):
 	# The blob sits in an r''' ''' literal: it can't contain the closing quotes
-	# or end in a backslash (which would escape them).
-	return "'''" not in b85 and not b85.endswith("\\")
+	# or end in a quote (which would close it early) or a backslash (which would escape them).
+	return "'''" not in b85 and not b85.endswith(("'", "\\"))
 
 def compress(data):
 	"""Return (b85_text, level, mem_level, compressed_size) for the best zlib settings.
