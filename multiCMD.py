@@ -4264,11 +4264,12 @@ def _run_cli():
 #%% misc functions
 def input_with_timeout_and_countdown(timeout, prompt='Please enter your selection'):
 	"""
-	Read a line from the user, counting down timeout seconds. The prompt and its countdown go to stderr, after what is
-	waiting in stdout's buffer ( the caller's question ); one that cannot be written is dropped, and the timeout still applies.
+	Read a line from the user, for timeout seconds. The prompt is written once, with how long and until when it waits by this
+	machine's clock: `Please enter your selection [60 s, until 14:03:20]: `. It goes to stderr, after what is waiting in
+	stdout's buffer ( the caller's question ); one that cannot be written is dropped, and the timeout still applies.
 
 	@params:
-		timeout: The timeout in seconds, an int or a float ( the countdown shows the seconds left, rounded up )
+		timeout: The timeout in seconds, an int or a float ( the prompt shows it rounded up; from a day on, the date too )
 		prompt: The prompt to display to the user
 
 	@returns:
@@ -4278,22 +4279,18 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 			terminal never later ( a stdin that is not a terminal, and Windows: docs/limitations.md )
 
 	"""
-	# the question the caller printed goes out first; the prompt and its countdown are for the person at the terminal, not for
-	# stdout's reader: they go to stderr, as read -p's and rm -i's do, and one that cannot be written is dropped
-	_display.flush()
-	_write_error(f"{prompt} [{math.ceil(timeout)}s]: ", end='')
 	# select() cannot watch stdin on Windows; msvcrt can tell whether a key is waiting
 	try:
 		import msvcrt
 	except ImportError:
 		msvcrt = None
-	# a stdin that is missing or closed is not asked: the countdown runs out
+	# a stdin that is missing or closed is not asked: the timeout runs out
 	no_stdin = sys.stdin is None or getattr(sys.stdin, 'closed', False)
 	fd = None
 	if msvcrt is None and not no_stdin:
 		# a stdin select() cannot watch ( no descriptor: a StringIO ) raises here: it was not asked, so it is not "no answer"
 		fd = sys.stdin.fileno()
-	# the count is by the clock. A terminal is read by its descriptor, and only as far as select() says there is something:
+	# A terminal is read by its descriptor, and only as far as select() says there is something:
 	# input() would wait for a whole line with no timeout ( text typed and then Ctrl-D, a program that loaded readline ). In
 	# its line mode it gives at most a line per read, and must be read in whole reads: macOS tells text that a Ctrl-D handed
 	# over from the end of the input only so; out of its line mode ( cbreak, raw ) one read gives all that was typed, the
@@ -4308,31 +4305,36 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		except Exception:
 			# not a terminal, one that is gone, or no termios
 			pass
+	day = 86400
+	try:
+		until = time.strftime(', until %Y-%m-%d %H:%M:%S' if timeout >= day else ', until %H:%M:%S', time.localtime(time.time() + timeout))
+	except (OverflowError, ValueError, OSError):
+		# ( no date is that far off: a timeout of sys.maxsize )
+		until = ''
+	# the question the caller printed goes out first; the prompt is for the person at the terminal, not for stdout's reader: it goes
+	# to stderr, as read -p's and rm -i's do. Once: drawn again, it would put the cursor back onto what is being typed
+	_display.flush()
+	_write_error(f"{prompt} [{math.ceil(timeout)} s{until}]: ", end='')
+	# ( the wait is by the clock that nobody sets )
 	deadline = time.monotonic() + timeout
 	typed = bytearray()
-	shown = None
 	while True:
 		remaining = deadline - time.monotonic()
-		seconds = max(math.ceil(remaining), 0)
-		if seconds and seconds != shown:
-			shown = seconds
-			_write_error(f"\r{prompt} [{seconds}s]: ", end='')
-		# stdin is watched until the next whole second, and asked once more when the countdown ends
-		wait = remaining - (seconds - 1) if seconds else 0
-		# ended: nothing waited for stdin this second ( none to watch, the console, or its end ), so time.sleep() waits
+		# ended: nothing waited for stdin this time ( none to watch, the console, or its end ), so time.sleep() waits
 		ended = fd is None
 		try:
 			if msvcrt is not None:
 				# the console is asked once a second
 				if not no_stdin and msvcrt.kbhit():
 					return input().strip()
-			elif fd is not None and select.select([fd], [], [], wait)[0]:
+			# ( until the end, and asked once more then. A day at a time: macOS's select() takes no more than 10^8 s )
+			elif fd is not None and select.select([fd], [], [], min(max(remaining, 0), day))[0]:
 				if not tty:
 					return input().strip()
 				data = os.read(fd, 4096 if canon else 1)
 				typed += data
 				if data and b'\n' not in data:
-					# read on at once: the rest of the line is there, or comes. Once the countdown has ended, up to 4096 bytes: the longest
+					# read on at once: the rest of the line is there, or comes. Once the timeout has run out, up to 4096 bytes: the longest
 					# line a terminal's line mode takes in one piece ( Linux 4095 bytes and the newline, macOS 1023; measured ). So a line of
 					# up to that length typed before the end is read to its end, also when that takes many reads ( out of the line mode a
 					# read is a byte; a Ctrl-D splits a line ), and text that keeps coming stops within 4097 reads: more than 4096 bytes with
@@ -4346,20 +4348,20 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 					# decoded as stdin itself decodes: bytes that are not text are kept under the C locale ( surrogateescape ), and a
 					# strict stdin raises, as in 1.65 and as input() does for any other stdin
 					return line.decode(getattr(sys.stdin, 'encoding', None) or 'utf-8', getattr(sys.stdin, 'errors', None) or 'strict').strip()
-				# a Ctrl-D: no answer this second
+				# a Ctrl-D: no answer this time
 				ended = True
 		except io.UnsupportedOperation:
 			# a stdin that cannot be read ( one the program opened for writing ) was not asked: not "no answer", as in 1.65
 			raise
 		except (EOFError, OSError):
-			# no answer this second, as in 1.65. EOFError: input() at the end of the input ( msvcrt's Ctrl-Z too ); OSError: the
+			# no answer this time, as in 1.65. EOFError: input() at the end of the input ( msvcrt's Ctrl-Z too ); OSError: the
 			# descriptor closed, or its terminal gone
 			ended = True
 		if remaining <= 0:
 			return None
-		# an ended stdin is asked again at the next second, not in a busy loop: a terminal can answer after a Ctrl-D
+		# an ended stdin is asked again a second later, not in a busy loop: a terminal can answer after a Ctrl-D
 		if ended:
-			time.sleep(max(deadline - (seconds - 1) - time.monotonic(), 0))
+			time.sleep(min(max(deadline - time.monotonic(), 0), 1))
 
 def _char_width(ch):
 	'''The terminal columns a character takes ( internal ): an East Asian wide character two, a combining mark none'''

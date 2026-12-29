@@ -214,7 +214,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   part of. Widened 2026-11-13: the user chose "Say it in the entry (Recommended)". Re-scoped 2026-11-14: the user chose
   "Terminal only (Recommended)"; the piped part went when a stdin that is not a terminal went back to Python's reader.
 
-### A stdin that is not a terminal can hold the countdown past its timeout
+### A stdin that is not a terminal can hold the prompt past its timeout
 - Kind: known limitation
 - What the operator sees: a stdin that is not a terminal (a pipe, a file, a device) is read through Python's `input()`
   once it has something, as in 1.64 and 1.65. A pipe that sent part of a line and stays open holds
@@ -229,22 +229,22 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it.
 - Approved: 2026-11-14, the user chose "Terminal only (Recommended)".
 
-### A program that loaded readline has only the terminal's own editing at the countdown
+### A program that loaded readline has only the terminal's own editing at the prompt
 - Kind: known limitation
 - What the operator sees: in a program that loaded `readline` (it imported it, or created a `pdb.Pdb()`), the prompt of
   `input_with_timeout_and_countdown()` at a terminal has only the terminal's own editing (Backspace, Ctrl-U, Ctrl-W):
   `readline`'s arrow keys and history come in as text. `ab`, Left, `c`, Enter gives `'ab\x1b[Dc'` (1.65: `'acb'`). No cas
   tool loads `readline`.
 - Why: `readline` edits only inside `input()`, which has no timeout: in 1.65 a half-typed line or a Ctrl-D there held the
-  call past its end, against the user's pick that the default applies when the countdown ends. Python's `readline`
+  call past its end, against the user's pick that the default applies when the timeout runs out. Python's `readline`
   module has no read with a timeout.
 - Revisit when: someone hits it.
 - Approved: 2026-11-13, the user chose "Known limitation (Recommended)".
 
-### On Windows, a key pressed with no Enter holds the countdown
+### On Windows, a key pressed with no Enter holds the prompt
 - Kind: known limitation
 - What the operator sees: on Windows, a key pressed with no Enter at the prompt of `input_with_timeout_and_countdown()`
-  stops the countdown: the call waits past its timeout until Enter. A redirected stdin is not read there: only the
+  has the call wait past its timeout until Enter. A redirected stdin is not read there: only the
   console's keys are asked. The same in 1.64 and 1.65. Untested: there is no Windows host.
 - Why: the Windows path asks `msvcrt.kbhit()` and then reads the line with `input()`, which has no timeout. Reading
   the keys one at a time means a line editor of our own (the echo, Backspace, two-part special keys, Ctrl-C and

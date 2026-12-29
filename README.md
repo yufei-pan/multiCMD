@@ -588,8 +588,8 @@ class AsyncExecutor: # run_command(s), wait, join, stop, cleanup, get_results, g
 
 The module also bundles a few terminal/formatting helpers used internally and
 reusable on their own: `pretty_format_table`, `parseTable`, `print_progress_bar`,
-`format_bytes`, `get_terminal_size`, `input_with_timeout_and_countdown` (its prompt and countdown go to
-stderr), and `slugify`.
+`format_bytes`, `get_terminal_size`, `input_with_timeout_and_countdown` (its prompt goes to
+stderr, once: `Please enter your selection [60 s, until 14:03:20]: `), and `slugify`.
 A progress bar counts its blocks as one column each, so a terminal set to draw East Asian ambiguous-width
 characters wide wraps it ([docs/limitations.md](docs/limitations.md)).
 
@@ -614,6 +614,14 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.88 from 1.87
+
+- Changed, library: `input_with_timeout_and_countdown()` draws its prompt once and says until when it waits:
+  `Please enter your selection [60 s, until 14:03:20]: ` (from a timeout of a day on, with the date). Up to 1.87 it drew
+  `Please enter your selection [60s]: ` again each second, over what you were typing. A log of stderr has one line in place of one
+  a second; a program that waits for the text `[60s]: ` (`expect`) needs the new one. The answers are the same. After a Ctrl-Z
+  and `fg` it is not drawn again, as with the shell's `read -p`.
 
 ## Upgrading to 1.87 from 1.86
 

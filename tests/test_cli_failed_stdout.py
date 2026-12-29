@@ -734,7 +734,7 @@ def test_the_countdown_prompt_is_on_stderr_and_a_dead_stdout_raises_nothing(tmp_
 			proc.kill()
 			proc.wait()
 	assert 'GOT None\n' in err
-	assert 'Answer [1s]: ' in err
+	assert 'Answer [1 s, until ' in err
 	if reader == 'stays':
 		with os.fdopen(read_end) as out:
 			assert out.read() == 'Go on?\n'

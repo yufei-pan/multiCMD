@@ -1,5 +1,6 @@
 import builtins
 import io
+import math
 import os
 import re
 import select
@@ -324,10 +325,10 @@ def test_countdown_at_the_end_of_stdin_asks_again_each_second_and_runs_out(pipe_
 	os.close(pipe_stdin)
 	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: True))
 	assert input_with_timeout_and_countdown(3, "Answer") is None
-	assert fake_clock.waited == [1, 1, 1, 0]
+	assert fake_clock.waited == [3, 2, 1, 0]
 	assert fake_clock.slept == [1, 1, 1]
 	assert fake_clock.now == 1003.0
-	assert capsys.readouterr().err == "Answer [3s]: \rAnswer [3s]: \rAnswer [2s]: \rAnswer [1s]: "
+	assert capsys.readouterr().err == "Answer [3 s, until 14:02:23]: "
 
 
 def test_countdown_at_the_end_of_stdin_lets_a_ctrl_c_abort_it(pipe_stdin, fake_clock, monkeypatch):
@@ -354,12 +355,13 @@ def test_countdown_takes_an_answer_typed_in_its_last_second(pipe_stdin, fake_clo
 	os.write(pipe_stdin, b" n \n")
 	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: clock.now >= 1003.0))
 	assert input_with_timeout_and_countdown(3, "Answer") == "n"
-	assert fake_clock.waited == [1, 1, 1, 0] and fake_clock.slept == []
+	# nothing wakes it before: what is drawn does not change
+	assert fake_clock.waited == [3, 0] and fake_clock.slept == []
 
 
-def test_countdown_returns_at_its_end_when_stdin_ends_inside_a_second(pipe_stdin, fake_clock, monkeypatch, capsys):
-	# the end of the input ( a Ctrl-D, a pipe that closes ) seen 0.6 s into a second: the wait goes on to that second's end
-	# only, not for a whole second more ( the first 1.66 build returned up to a second late )
+def test_countdown_returns_at_its_end_when_stdin_ends_inside_a_second(pipe_stdin, fake_clock, monkeypatch):
+	# the end of the input ( a Ctrl-D, a pipe that closes ) seen 0.6 s after it was asked: the last wait goes to the end only,
+	# not for a whole second more ( the first 1.66 build returned up to a second late )
 	os.close(pipe_stdin)
 	def ends_inside_the_second(r, w, x, timeout=None):
 		fake_clock.waited.append(timeout)
@@ -369,18 +371,19 @@ def test_countdown_returns_at_its_end_when_stdin_ends_inside_a_second(pipe_stdin
 	monkeypatch.setattr(select, "select", ends_inside_the_second)
 	assert input_with_timeout_and_countdown(2, "Answer") is None
 	assert fake_clock.now == pytest.approx(1002.0)
-	assert capsys.readouterr().err == "Answer [2s]: \rAnswer [2s]: \rAnswer [1s]: "
 
 
-@pytest.mark.parametrize("timeout, frames", [(2.5, ["3", "3", "2", "1"]), (0.5, ["1", "1"]), (3.0, ["3", "3", "2", "1"])],
-	ids=["2.5", "0.5", "3.0"])
-def test_countdown_takes_a_float_timeout(pipe_stdin, fake_clock, monkeypatch, capsys, timeout, frames):
-	# by the clock: it returns when the timeout has run out, and shows the seconds left rounded up ( 1.65: TypeError )
-	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: False))
-	assert input_with_timeout_and_countdown(timeout, "Answer") is None
-	assert fake_clock.now == 1000.0 + timeout
-	err = capsys.readouterr().err
-	assert err == "\r".join("Answer [%ss]: " % seconds for seconds in frames)
+@pytest.mark.parametrize("timeout, shown", [(60, "60 s, until 14:03:20"), (0, "0 s, until 14:02:20"), (0.5, "1 s, until 14:02:20"),
+	(2.5, "3 s, until 14:02:22"), (3.0, "3 s, until 14:02:23"), (3600, "3600 s, until 15:02:20"), (36000, "36000 s, until 00:02:20"),
+	(86400, "86400 s, until 2026-12-29 14:02:20"), (sys.maxsize, "%d s" % sys.maxsize)])
+def test_the_prompt_is_drawn_once_and_says_until_when_it_waits(pipe_stdin, fake_clock, monkeypatch, capsys, timeout, shown):
+	# up to 1.87 it was drawn again each second with the seconds left, over what was being typed. By the clock: it returns when the
+	# timeout has run out, a float's too ( 1.65: TypeError )
+	os.write(pipe_stdin, b"yes\n")
+	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: clock.now >= 1000.0 + timeout or clock.now > 1e6))
+	assert input_with_timeout_and_countdown(timeout, "Answer") == "yes"
+	assert fake_clock.now == 1000.0 + min(timeout, 86400 * 12)
+	assert capsys.readouterr().err == "Answer [%s]: " % shown
 
 
 def test_countdown_says_so_when_select_cannot_watch_stdin(monkeypatch):
@@ -432,7 +435,7 @@ def answered_none_after_the_timeout(got, timeout=1):
 	words = out.split()
 	assert status == 0 and words[:2] == ["GOT", "None"], got
 	assert timeout <= float(words[2]) < 6.0, got
-	assert "Answer [1s]: " in err, got
+	assert len(re.findall(r"Answer \[%d s, until \d\d:\d\d:\d\d\]: " % math.ceil(timeout), err)) == 1 and "\r" not in err, got
 	return True
 
 
@@ -498,7 +501,7 @@ def test_countdown_takes_an_answer_typed_after_ctrl_d_at_a_terminal(tmp_path):
 
 
 def read_until(fd, marker, seconds=20):
-	# reads fd until marker has come ( the countdown has printed its last second ), or until it stays quiet once marker is None
+	# reads fd until marker has come ( the prompt ), or until it stays quiet once marker is None
 	seen, deadline = b"", time.monotonic() + seconds
 	while time.monotonic() < deadline and (marker is None or marker not in seen):
 		if select.select([fd], [], [], 0.2)[0]:
@@ -514,7 +517,8 @@ def test_countdown_takes_a_line_sent_in_its_last_second(tmp_path):
 	# a pipe that stays open: "n" sent once the last second has begun is the answer, at the end ( 1.64 and 981bbc2: None )
 	read_end, write_end = os.pipe()
 	def in_the_last_second(proc):
-		read_until(proc.stderr.fileno(), b"Answer [1s]: ")
+		read_until(proc.stderr.fileno(), b"Answer [2 s, ")
+		time.sleep(1.2)
 		os.write(write_end, b"n\n")
 	try:
 		status, out, err = ask(tmp_path, stdin=read_end, timeout=2, feed=in_the_last_second)
@@ -537,7 +541,8 @@ def test_countdown_at_a_terminal_takes_an_answer_typed_after_ctrl_d_in_its_last_
 		env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])))
 	try:
 		os.write(master, b"\x04")
-		read_until(master, b"Answer [1s]: ")
+		read_until(master, b"Answer [2 s, ")
+		time.sleep(1.2)
 		os.write(master, b"n\n")
 		proc.wait(30)
 		# its answer line is on the terminal: the program has ended, so what it wrote is all there to read
@@ -604,7 +609,7 @@ def test_countdown_at_a_terminal_with_readline_loaded_returns_at_its_end_after_c
 	proc = subprocess.Popen([sys.executable, str(program)], stdin=slave, stdout=slave, stderr=slave,
 		env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])))
 	try:
-		read_until(master, b"Answer [1s]: ")
+		read_until(master, b"Answer [1 s, ")
 		os.write(master, b"\x04")
 		answer_after(proc, lambda: os.write(master, b"n\n"))
 		proc.wait(30)
@@ -709,7 +714,7 @@ def test_countdown_takes_the_line_after_the_one_the_program_read_of_a_pipe_fed_a
 	# Python's reader and gave "z" )
 	read_end, write_end = os.pipe()
 	def feed(proc):
-		read_until(proc.stderr.fileno(), b"Answer [3s]: ")
+		read_until(proc.stderr.fileno(), b"Answer [3 s, ")
 		os.write(write_end, b"z\n")
 	try:
 		os.write(write_end, b"a\ny\n")
@@ -871,6 +876,27 @@ def test_countdown_at_a_terminal_stopped_across_its_end_takes_the_line_typed_mea
 		assert input_with_timeout_and_countdown(2, "Answer") == "yes"
 
 
+@posix_only
+def test_countdown_at_a_terminal_takes_an_answer_after_a_stop_and_a_continue(tmp_path):
+	# Ctrl-Z and `fg`: the wait goes on to its end, and the prompt is not drawn again
+	import pty
+	import signal
+	master, slave = pty.openpty()
+	def feed(proc):
+		assert read_until(proc.stderr.fileno(), b"]: ").count(b"Answer") == 1
+		proc.send_signal(signal.SIGSTOP)
+		time.sleep(0.5)
+		proc.send_signal(signal.SIGCONT)
+		time.sleep(0.5)
+		os.write(master, b"yes\n")
+	try:
+		status, out, err = ask(tmp_path, stdin=slave, timeout=20, feed=feed)
+	finally:
+		os.close(slave)
+		os.close(master)
+	assert status == 0 and out.split()[:2] == ["GOT", "'yes'"] and float(out.split()[2]) < 10 and err == "", (status, out, err)
+
+
 def test_countdown_raises_for_a_stdin_the_program_opened_for_writing(tmp_path, monkeypatch):
 	# not readable: it was not asked, so it is not "no answer" ( as 1.65 )
 	monkeypatch.setitem(sys.modules, "msvcrt", None)
@@ -937,9 +963,9 @@ def test_countdown_on_real_descriptors_lets_a_ctrl_c_abort_it(tmp_path):
 	import signal
 	read_end, write_end = os.pipe()
 	def interrupt(proc):
-		# the countdown's own first frame ( "\r" ): the prompt alone comes before the function looks for msvcrt, and a Ctrl-C
-		# inside that failed import can land in a weakref callback of the import system, where Python drops it
-		read_until(proc.stderr.fileno(), b"\rAnswer [5s]: ")
+		# ( the prompt comes once the function has looked for msvcrt: a Ctrl-C inside that failed import can land in a weakref callback
+		# of the import system, where Python drops it )
+		read_until(proc.stderr.fileno(), b"Answer [5 s, ")
 		proc.send_signal(signal.SIGINT)
 	try:
 		status, out, err = ask(tmp_path, stdin=read_end, timeout=5, feed=interrupt)
