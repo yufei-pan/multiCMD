@@ -2730,7 +2730,7 @@ def _check_pass_fds(pass_fds):
 	'''
 	The descriptors a command inherits, as a sorted tuple of ints, checked before anything runs ( internal )
 	It takes an int, an object with fileno(), or an iterable of either ( None or empty: none ), as subprocess's pass_fds
-	does with the first. A descriptor that is negative, a bool, or not open ( os.fstat says so ) is the caller's mistake,
+	does with the first. A descriptor that is negative, a bool, or not open ( F_GETFD says so ) is the caller's mistake,
 	which a command started without it would hide: a ValueError naming it. So is 0, 1 or 2, which the command's own stdin,
 	stdout and stderr take over in the child ( it would read or write something else, with no error ), and any off POSIX,
 	where no command can inherit one. multiCMD neither closes nor duplicates them: the caller keeps them open until the
@@ -2766,7 +2766,9 @@ def _check_pass_fds(pass_fds):
 		if fd <= 2:
 			raise ValueError(f'pass_fds: descriptor {fd} is a standard one ( 0 to 2 ): the command gets its own stdin, stdout and stderr there')
 		try:
-			os.fstat(fd)
+			# ( F_GETFD asks the process's own table. fstat() asks the file system, which can fail for an open file, or not answer at all )
+			import fcntl
+			fcntl.fcntl(fd, fcntl.F_GETFD)
 		except OSError as e:
 			raise ValueError(f'pass_fds: descriptor {fd} is not open ( {e.strerror} )') from None
 		fds.add(fd)

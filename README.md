@@ -629,6 +629,9 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 - Fix: a stop under `--sudo` could, rarely, leave one of several hundred commands (likely a sudo that signalled late, on a very
   busy host): the SIGKILL is sent once more to what is still there. Where sudo refuses, that asks it once more for each command:
   one more line in its log and, with `Defaults noninteractive_auth`, one more failed login.
+- Fix: with `pass_fds`, a command was refused with `descriptor N is not open`, and did not run, although the descriptor was open,
+  where its file system could not answer for it (a FUSE or network mount, a file removed meanwhile); a share that is gone could
+  hold the call up. Whether a descriptor is open is asked of the program itself now.
 
 ## Upgrading to 1.87 from 1.86
 

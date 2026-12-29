@@ -300,3 +300,9 @@
 - Original design was wrong because: the last signal went out once, and what ends the sudo that sends it can end it unseen.
 - Not taken: the first sudo of a stop asked alone, its refusal speaking for all the others, so that a stop of very many commands where sudo refuses is shorter. Built for 1.88 and taken out before its release. A sudo that refuses and a sudo that fails for a moment (a directory server, no free process) end alike, with 1 and the command still running, so one passing failure left every command running as root.
 - Lesson: an answer that one call got holds for the next one only if a refusal can be told from a failure. Where they look alike, ask each time and pay for it in time.
+
+## 2026-12-29 multiCMD: whether a descriptor is open is asked of the process's table, not of its file system
+- Changed: `pass_fds` checks each descriptor with `fcntl(fd, F_GETFD)`, no longer with `os.fstat(fd)`. What is refused stays the same: a number under which the process has nothing open.
+- Why we had to change: on a FUSE or network mount `fstat()` can fail for a file that is open (one removed meanwhile), or wait on a share that is gone: the command was refused, `descriptor N is not open`, and nothing of it ran.
+- Original design was wrong because: it asked the file system what only the process's own table says, and took the file system's error for the answer.
+- Lesson: ask the table that knows, not a file system behind it.
