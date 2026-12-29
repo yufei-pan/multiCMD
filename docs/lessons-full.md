@@ -293,3 +293,10 @@
 - Original design was wrong because: it drew over a line that somebody else writes on: from the prompt's end on, the line is the terminal's echo of what is typed, and the program cannot know how far that has come.
 - Not taken: the count kept, with the terminal's own codes that save and restore the cursor. Built for 1.86 and taken out before its release: it failed with a prompt of several lines, on a terminal without these codes (`TERM=dumb`), and in a program whose stderr shows control characters as text.
 - Lesson: once a program has asked, the line belongs to the person who answers. What a counter would tell goes into the question itself, as a time that stays true: when it ends, not how long is left.
+
+## 2026-12-28 multiCMD: one command's refusal does not answer for the next: a sudo that fails looks the same
+- Changed: a stop sends the SIGKILL once more to what is still there after it, in the normal stop as in the exit's since 1.87, unless a sudo of the first is still at work. Each command is still asked for with a sudo of its own, as in 1.87.
+- Why we had to change: one of 300 commands was left once on CentOS 7 with 1.87. The likely cause: a sudo that takes longer than the 5 s a stop waits for it signals the group later, and ends the next signal's sudo, which is in it, before that has sent its own. This was seen between the signals before the SIGKILL, not with the SIGKILL itself.
+- Original design was wrong because: the last signal went out once, and what ends the sudo that sends it can end it unseen.
+- Not taken: the first sudo of a stop asked alone, its refusal speaking for all the others, so that a stop of very many commands where sudo refuses is shorter. Built for 1.88 and taken out before its release. A sudo that refuses and a sudo that fails for a moment (a directory server, no free process) end alike, with 1 and the command still running, so one passing failure left every command running as root.
+- Lesson: an answer that one call got holds for the next one only if a refusal can be told from a failure. Where they look alike, ask each time and pay for it in time.

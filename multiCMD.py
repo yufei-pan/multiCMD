@@ -665,7 +665,7 @@ class _Display:
 
 	def flush(self):
 		'''
-		Flush stdout as a write does, so that what another writer left in its buffer ( argparse; the countdown's caller ) meets the
+		Flush stdout as a write does, so that what another writer left in its buffer ( argparse; the prompt's caller ) meets the
 		same rule ( internal )
 		Without the lock: main() calls it at exit, where a lock a signal left held ( docs/limitations.md ) must not hang the exit,
 		and input_with_timeout_and_countdown() before its prompt. A reader a stop gave up on may write meanwhile: at worst a
