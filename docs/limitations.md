@@ -135,10 +135,10 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: the user, 2026-12-27: "Build it for 1.87 (Recommended)", of an option that read "That form alone, after a review of its
   own, security too. Two limits stay and are written down: Python before 3.11 and macOS, and a background job of a shell at a
   terminal where sudo runs with use_pty." The password, `timeout` and Ctrl-C cases: chief's decision C1729, 2026-12-28, not the user's
-  words. Reworded in 1.88, to be approved (QM8).
+  words. The sentence on several Ctrl-C reworded in 1.88: chief's decision C1790, 2026-12-29.
 
 ### A stop of very many commands under `--sudo` takes seconds longer
-- Kind: known limitation, to be approved (QM8)
+- Kind: known limitation
 - What the operator sees: a stop of several hundred commands under `--sudo` / `use_sudo` takes seconds longer than a stop of a
   few, and ends by itself. 300 commands on two cores of CentOS 7 (sudo 1.8.23), measured with 1.87: a Ctrl-C takes 5 s where sudo
   refuses the signal and 9 to 11 s where it allows it, the end of the program 9 to 12 s (1.86: 3 s, and all of them ran on). Where
@@ -146,6 +146,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Why: each command needs a sudo of its own to signal it. A form in which the first refusal spoke for the rest was built and taken
   out before its release: a sudo that fails for a moment looked the same, and left every command running.
 - Revisit when: somebody stops hundreds of commands so, often.
+- Approved: 2026-12-29, chief's decision C1790 (not the user's words). The user did not ask for it. Undo: "the first as a deferral".
 
 ### With `--shell -a`, a lone quote in a comment of the template keeps a later `{}` as it is
 - Kind: known limitation
