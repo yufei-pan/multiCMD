@@ -50,7 +50,7 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.87'
+version = '1.88'
 __version__ = version
 COMMIT_DATE = '2026-12-28'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
