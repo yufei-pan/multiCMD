@@ -142,8 +142,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### A stop of very many commands under `--sudo` takes seconds longer
 - Kind: known limitation
 - What the operator sees: a stop of several hundred commands under `--sudo` / `use_sudo` takes seconds longer than a stop of a
-  few, and ends by itself. 300 commands on two cores of CentOS 7 (sudo 1.8.23), measured with 1.87: a Ctrl-C takes 5 s where sudo
-  refuses the signal and 9 to 11 s where it allows it, the end of the program 9 to 15 s. 1.86 took 3 s and 2 s, and all of them ran on.
+  few, and ends by itself. 300 commands on two cores of CentOS 7 (sudo 1.8.23), measured with 1.88: a Ctrl-C takes 5 s where sudo
+  refuses the signal (now and then 10) and 6 to 10 s where it allows it, the end of the program 8 to 14 s. 1.86 took 3 s and 2 s, and all of them ran on.
 - Why: each command needs a sudo of its own to signal it. A form in which the first refusal spoke for the rest was built and taken
   out before its release: a sudo that fails for a moment looked the same, and left every command running.
 - Revisit when: somebody stops hundreds of commands so, often.
