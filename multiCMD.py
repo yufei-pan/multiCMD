@@ -50,9 +50,9 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 			pass
 
 #%% global vars
-version = '1.87'
+version = '1.88'
 __version__ = version
-COMMIT_DATE = '2026-12-28'
+COMMIT_DATE = '2026-12-29'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -665,7 +665,7 @@ class _Display:
 
 	def flush(self):
 		'''
-		Flush stdout as a write does, so that what another writer left in its buffer ( argparse; the countdown's caller ) meets the
+		Flush stdout as a write does, so that what another writer left in its buffer ( argparse; the prompt's caller ) meets the
 		same rule ( internal )
 		Without the lock: main() calls it at exit, where a lock a signal left held ( docs/limitations.md ) must not hang the exit,
 		and input_with_timeout_and_countdown() before its prompt. A reader a stop gave up on may write meanwhile: at worst a
@@ -1941,7 +1941,7 @@ def _send_all(commands, sig):
 	( Popen can join a group from Python 3.11 on, and macOS has no `timeout`: there the command runs on )
 
 	@returns:
-		bool: Whether every sudo it started has ended
+		list: The exit code of each sudo that it started, None for one that has not ended
 	'''
 	asks = [command for command in commands if _send(*command, sig)]
 	if sig == signal.SIGKILL:
@@ -1964,7 +1964,12 @@ def _send_all(commands, sig):
 			break
 	# ( no longer: a root sudo that hangs cannot be killed. Not less: the kill of one that is late, on a busy host, ends the sudo of the next signal,
 	# which is in the same group, before it has sent it )
-	return _wait_all(sudos, 5)
+	_wait_all(sudos, 5)
+	return [sudo.returncode for sudo, _ in sudos]
+
+def _still_there(proc, pgid):
+	'''Whether anybody is left of a command ( internal ). poll() first: it reaps the command, and a zombie alone is nobody'''
+	return proc.poll() is None or _group_alive(proc, pgid)
 
 def _group_alive(proc, pgid):
 	'''
@@ -2067,7 +2072,11 @@ def _kill_commands(commands, first_signal, quiet=False):
 	_send_all(commands, signal.SIGCONT)
 	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
-	_send_all(leftovers, signal.SIGKILL)
+	codes = _send_all(leftovers, signal.SIGKILL)
+	# ( a signal sent before it that comes late can end the sudo that sends the SIGKILL, in the same group, or its `timeout` ( 143 ): once more
+	# then. Not after a refusal ( 1 ), which would be a refusal more, nor where a sudo hangs: so would the next )
+	if None not in codes and any(code not in (1, -signal.SIGKILL) for code in codes):
+		_send_all([command for command in leftovers if _still_there(*command)], signal.SIGKILL)
 	if not _wait_all(leftovers, 1):
 		_give_up_on(leftovers, quiet)
 	for proc, _ in commands:
@@ -2151,8 +2160,8 @@ def _kill_running_at_exit():
 			if _IS_POSIX:
 				# ( once more to what is still there: a signal of the stop that this one cut short can end the sudo that sends it, in the same group.
 				# Not where a sudo of the first is still there after its wait: it hangs, and so would the next, or it has its kill still to send )
-				if _send_all(commands, signal.SIGKILL):
-					_send_all([(proc, pgid) for proc, pgid in commands if proc.poll() is None or _group_alive(proc, pgid)], signal.SIGKILL)
+				if None not in _send_all(commands, signal.SIGKILL):
+					_send_all([command for command in commands if _still_there(*command)], signal.SIGKILL)
 			else:
 				for proc, _ in commands:
 					if proc.poll() is None:
@@ -2720,7 +2729,7 @@ def _check_pass_fds(pass_fds):
 	'''
 	The descriptors a command inherits, as a sorted tuple of ints, checked before anything runs ( internal )
 	It takes an int, an object with fileno(), or an iterable of either ( None or empty: none ), as subprocess's pass_fds
-	does with the first. A descriptor that is negative, a bool, or not open ( os.fstat says so ) is the caller's mistake,
+	does with the first. A descriptor that is negative, a bool, or not open ( F_GETFD says so ) is the caller's mistake,
 	which a command started without it would hide: a ValueError naming it. So is 0, 1 or 2, which the command's own stdin,
 	stdout and stderr take over in the child ( it would read or write something else, with no error ), and any off POSIX,
 	where no command can inherit one. multiCMD neither closes nor duplicates them: the caller keeps them open until the
@@ -2756,7 +2765,9 @@ def _check_pass_fds(pass_fds):
 		if fd <= 2:
 			raise ValueError(f'pass_fds: descriptor {fd} is a standard one ( 0 to 2 ): the command gets its own stdin, stdout and stderr there')
 		try:
-			os.fstat(fd)
+			# ( F_GETFD asks the process's own table. fstat() asks the file system, which can fail for an open file, or not answer at all )
+			import fcntl
+			fcntl.fcntl(fd, fcntl.F_GETFD)
 		except OSError as e:
 			raise ValueError(f'pass_fds: descriptor {fd} is not open ( {e.strerror} )') from None
 		fds.add(fd)
@@ -4264,11 +4275,12 @@ def _run_cli():
 #%% misc functions
 def input_with_timeout_and_countdown(timeout, prompt='Please enter your selection'):
 	"""
-	Read a line from the user, counting down timeout seconds. The prompt and its countdown go to stderr, after what is
-	waiting in stdout's buffer ( the caller's question ); one that cannot be written is dropped, and the timeout still applies.
+	Read a line from the user, for timeout seconds. The prompt is written once, with how long and until when it waits by this
+	machine's clock: `Please enter your selection [60 s, until 14:03:20]: `. It goes to stderr, after what is waiting in
+	stdout's buffer ( the caller's question ); one that cannot be written is dropped, and the timeout still applies.
 
 	@params:
-		timeout: The timeout in seconds, an int or a float ( the countdown shows the seconds left, rounded up )
+		timeout: The timeout in seconds, an int or a float ( the prompt shows it rounded up; from a day on, the date too )
 		prompt: The prompt to display to the user
 
 	@returns:
@@ -4278,22 +4290,18 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 			terminal never later ( a stdin that is not a terminal, and Windows: docs/limitations.md )
 
 	"""
-	# the question the caller printed goes out first; the prompt and its countdown are for the person at the terminal, not for
-	# stdout's reader: they go to stderr, as read -p's and rm -i's do, and one that cannot be written is dropped
-	_display.flush()
-	_write_error(f"{prompt} [{math.ceil(timeout)}s]: ", end='')
 	# select() cannot watch stdin on Windows; msvcrt can tell whether a key is waiting
 	try:
 		import msvcrt
 	except ImportError:
 		msvcrt = None
-	# a stdin that is missing or closed is not asked: the countdown runs out
+	# a stdin that is missing or closed is not asked: the timeout runs out
 	no_stdin = sys.stdin is None or getattr(sys.stdin, 'closed', False)
 	fd = None
 	if msvcrt is None and not no_stdin:
 		# a stdin select() cannot watch ( no descriptor: a StringIO ) raises here: it was not asked, so it is not "no answer"
 		fd = sys.stdin.fileno()
-	# the count is by the clock. A terminal is read by its descriptor, and only as far as select() says there is something:
+	# A terminal is read by its descriptor, and only as far as select() says there is something:
 	# input() would wait for a whole line with no timeout ( text typed and then Ctrl-D, a program that loaded readline ). In
 	# its line mode it gives at most a line per read, and must be read in whole reads: macOS tells text that a Ctrl-D handed
 	# over from the end of the input only so; out of its line mode ( cbreak, raw ) one read gives all that was typed, the
@@ -4308,31 +4316,38 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		except Exception:
 			# not a terminal, one that is gone, or no termios
 			pass
+	# the question the caller printed goes out first. Before the clock is read: it can wait for stdout's reader ( a pager )
+	_display.flush()
+	try:
+		# ( from a day on, the date too )
+		until = time.strftime(', until %Y-%m-%d %H:%M:%S' if timeout >= 86400 else ', until %H:%M:%S', time.localtime(time.time() + timeout))
+	except (OverflowError, ValueError, OSError):
+		# ( no date is that far off: a timeout of sys.maxsize )
+		until = ''
+	# the prompt is for the person at the terminal, not for stdout's reader: it goes to stderr, as read -p's and rm -i's do. Once: drawn
+	# again, it would put the cursor back onto what is being typed
+	_write_error(f"{prompt} [{math.ceil(timeout)} s{until}]: ", end='')
+	# ( the wait is by the clock that nobody sets )
 	deadline = time.monotonic() + timeout
 	typed = bytearray()
-	shown = None
 	while True:
 		remaining = deadline - time.monotonic()
-		seconds = max(math.ceil(remaining), 0)
-		if seconds and seconds != shown:
-			shown = seconds
-			_write_error(f"\r{prompt} [{seconds}s]: ", end='')
-		# stdin is watched until the next whole second, and asked once more when the countdown ends
-		wait = remaining - (seconds - 1) if seconds else 0
-		# ended: nothing waited for stdin this second ( none to watch, the console, or its end ), so time.sleep() waits
+		# ended: nothing waited for stdin this time ( none to watch, the console, or its end ), so time.sleep() waits
 		ended = fd is None
 		try:
 			if msvcrt is not None:
 				# the console is asked once a second
 				if not no_stdin and msvcrt.kbhit():
 					return input().strip()
-			elif fd is not None and select.select([fd], [], [], wait)[0]:
+			# ( a second at a time, and once more at the end. After Ctrl-Z and `fg` Linux's select() goes on with what was left of its wait at the
+			# stop, not less the time stopped: a wait to the end would take answers that long after the time the prompt names )
+			elif fd is not None and select.select([fd], [], [], min(max(remaining, 0), 1))[0]:
 				if not tty:
 					return input().strip()
 				data = os.read(fd, 4096 if canon else 1)
 				typed += data
 				if data and b'\n' not in data:
-					# read on at once: the rest of the line is there, or comes. Once the countdown has ended, up to 4096 bytes: the longest
+					# read on at once: the rest of the line is there, or comes. Once the timeout has run out, up to 4096 bytes: the longest
 					# line a terminal's line mode takes in one piece ( Linux 4095 bytes and the newline, macOS 1023; measured ). So a line of
 					# up to that length typed before the end is read to its end, also when that takes many reads ( out of the line mode a
 					# read is a byte; a Ctrl-D splits a line ), and text that keeps coming stops within 4097 reads: more than 4096 bytes with
@@ -4346,20 +4361,20 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 					# decoded as stdin itself decodes: bytes that are not text are kept under the C locale ( surrogateescape ), and a
 					# strict stdin raises, as in 1.65 and as input() does for any other stdin
 					return line.decode(getattr(sys.stdin, 'encoding', None) or 'utf-8', getattr(sys.stdin, 'errors', None) or 'strict').strip()
-				# a Ctrl-D: no answer this second
+				# a Ctrl-D: no answer this time
 				ended = True
 		except io.UnsupportedOperation:
 			# a stdin that cannot be read ( one the program opened for writing ) was not asked: not "no answer", as in 1.65
 			raise
 		except (EOFError, OSError):
-			# no answer this second, as in 1.65. EOFError: input() at the end of the input ( msvcrt's Ctrl-Z too ); OSError: the
+			# no answer this time, as in 1.65. EOFError: input() at the end of the input ( msvcrt's Ctrl-Z too ); OSError: the
 			# descriptor closed, or its terminal gone
 			ended = True
 		if remaining <= 0:
 			return None
-		# an ended stdin is asked again at the next second, not in a busy loop: a terminal can answer after a Ctrl-D
+		# an ended stdin is asked again a second later, not in a busy loop: a terminal can answer after a Ctrl-D
 		if ended:
-			time.sleep(max(deadline - (seconds - 1) - time.monotonic(), 0))
+			time.sleep(min(max(deadline - time.monotonic(), 0), 1))
 
 def _char_width(ch):
 	'''The terminal columns a character takes ( internal ): an East Asian wide character two, a combining mark none'''

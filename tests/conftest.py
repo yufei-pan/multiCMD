@@ -194,6 +194,13 @@ class FakeClock:
 		self.slept.append(seconds)
 		self.now += seconds
 
+	localtime = staticmethod(time.localtime)
+	strftime = staticmethod(time.strftime)
+
+	# the machine's clock, for the prompt's "until": it stands at 14:02:20 on 2026-12-28 in the zone the test runs in
+	def time(self):
+		return time.mktime((2026, 12, 28, 14, 2, 20, 0, 0, -1)) + self.now - 1000
+
 
 @pytest.fixture
 def fake_clock(monkeypatch):

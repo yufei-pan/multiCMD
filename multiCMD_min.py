@@ -7,9 +7,9 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	except Exception:
 		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
 		except(AttributeError,OSError,ValueError):pass
-version='1.87'
+version='1.88'
 __version__=version
-COMMIT_DATE='2026-12-28'
+COMMIT_DATE='2026-12-29'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -544,7 +544,8 @@ def _send_all(commands,sig):
 			except OSError as e:
 				if e.errno in _OUT_OF_DESCRIPTORS and time.monotonic()<until:time.sleep(.05);continue
 			break
-	return _wait_all(sudos,5)
+	_wait_all(sudos,5);return[sudo.returncode for(sudo,_)in sudos]
+def _still_there(proc,pgid):return proc.poll()is None or _group_alive(proc,pgid)
 def _group_alive(proc,pgid):
 	if pgid is None:return proc.poll()is None
 	try:os.killpg(pgid,0)
@@ -581,7 +582,8 @@ def _kill_commands(commands,first_signal,quiet=False):
 			if not _wait_all(commands,1):_give_up_on(commands,quiet)
 		for(proc,_)in commands:_unregister(proc)
 		return
-	_send_all(commands,first_signal);time.sleep(.01);_send_all(commands,signal.SIGTERM);_send_all(commands,signal.SIGCONT);_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)];_send_all(leftovers,signal.SIGKILL)
+	_send_all(commands,first_signal);time.sleep(.01);_send_all(commands,signal.SIGTERM);_send_all(commands,signal.SIGCONT);_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)];codes=_send_all(leftovers,signal.SIGKILL)
+	if None not in codes and any(code not in(1,-signal.SIGKILL)for code in codes):_send_all([command for command in leftovers if _still_there(*command)],signal.SIGKILL)
 	if not _wait_all(leftovers,1):_give_up_on(leftovers,quiet)
 	for(proc,_)in commands:_unregister(proc)
 def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.copy().items());_kill_commands(commands,signal.SIGTERM if sig is None else sig)
@@ -595,7 +597,7 @@ def _kill_running_at_exit():
 		commands=_killed_at_exit()
 		try:
 			if _IS_POSIX:
-				if _send_all(commands,signal.SIGKILL):_send_all([(proc,pgid)for(proc,pgid)in commands if proc.poll()is None or _group_alive(proc,pgid)],signal.SIGKILL)
+				if None not in _send_all(commands,signal.SIGKILL):_send_all([command for command in commands if _still_there(*command)],signal.SIGKILL)
 			else:
 				for(proc,_)in commands:
 					if proc.poll()is None:
@@ -798,7 +800,7 @@ def _check_pass_fds(pass_fds):
 		if not isinstance(fd,int):raise TypeError(f"pass_fds: {item!r} is not a descriptor or an object with fileno()")
 		if fd<0:raise ValueError(f"pass_fds: {fd} is not a descriptor")
 		if fd<=2:raise ValueError(f"pass_fds: descriptor {fd} is a standard one ( 0 to 2 ): the command gets its own stdin, stdout and stderr there")
-		try:os.fstat(fd)
+		try:import fcntl;fcntl.fcntl(fd,fcntl.F_GETFD)
 		except OSError as e:raise ValueError(f"pass_fds: descriptor {fd} is not open ( {e.strerror} )")from None
 		fds.add(fd)
 	return tuple(sorted(fds))
@@ -1262,7 +1264,6 @@ def _run_cli():
 	if len(tasks)>1 and args.summary!='none':_display.message(_summary(tasks,show_all=args.summary=='all'))
 	return _exit_status(tasks)
 def input_with_timeout_and_countdown(timeout,prompt='Please enter your selection'):
-	_display.flush();_write_error(f"{prompt} [{math.ceil(timeout)}s]: ",end='')
 	try:import msvcrt
 	except ImportError:msvcrt=None
 	no_stdin=sys.stdin is None or getattr(sys.stdin,'closed',False);fd=None
@@ -1271,15 +1272,16 @@ def input_with_timeout_and_countdown(timeout,prompt='Please enter your selection
 	if fd is not None:
 		try:import termios;canon=bool(termios.tcgetattr(fd)[3]&termios.ICANON);tty=True
 		except Exception:pass
-	deadline=time.monotonic()+timeout;typed=bytearray();shown=None
+	_display.flush()
+	try:until=time.strftime(', until %Y-%m-%d %H:%M:%S'if timeout>=86400 else', until %H:%M:%S',time.localtime(time.time()+timeout))
+	except(OverflowError,ValueError,OSError):until=''
+	_write_error(f"{prompt} [{math.ceil(timeout)} s{until}]: ",end='');deadline=time.monotonic()+timeout;typed=bytearray()
 	while True:
-		remaining=deadline-time.monotonic();seconds=max(math.ceil(remaining),0)
-		if seconds and seconds!=shown:shown=seconds;_write_error(f"\r{prompt} [{seconds}s]: ",end='')
-		wait=remaining-(seconds-1)if seconds else 0;ended=fd is None
+		remaining=deadline-time.monotonic();ended=fd is None
 		try:
 			if msvcrt is not None:
 				if not no_stdin and msvcrt.kbhit():return input().strip()
-			elif fd is not None and select.select([fd],[],[],wait)[0]:
+			elif fd is not None and select.select([fd],[],[],min(max(remaining,0),1))[0]:
 				if not tty:return input().strip()
 				data=os.read(fd,4096 if canon else 1);typed+=data
 				if data and b'\n'not in data:
@@ -1290,7 +1292,7 @@ def input_with_timeout_and_countdown(timeout,prompt='Please enter your selection
 		except io.UnsupportedOperation:raise
 		except(EOFError,OSError):ended=True
 		if remaining<=0:return
-		if ended:time.sleep(max(deadline-(seconds-1)-time.monotonic(),0))
+		if ended:time.sleep(min(max(deadline-time.monotonic(),0),1))
 def _char_width(ch):
 	if ch<'̀':return 1
 	import unicodedata

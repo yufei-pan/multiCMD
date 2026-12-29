@@ -101,15 +101,15 @@ def test_input_countdown_runs_out_at_the_end_of_stdin_when_msvcrt_says_a_key_is_
 
 
 def test_input_countdown_on_msvcrt_takes_a_float_timeout(monkeypatch, fake_clock):
-	# by the clock ( 1.65: TypeError ): no key, asked at 0, 0.5 and 1.5 s and at the end
+	# by the clock ( 1.65: TypeError ): no key, asked at 0, 1 and 2 s and at the end
 	asked = []
 	def no_key():
 		asked.append(fake_clock.now)
 		return False
 	monkeypatch.setitem(sys.modules, 'msvcrt', types.SimpleNamespace(kbhit=no_key))
 	assert multiCMD.input_with_timeout_and_countdown(2.5, 'pick') is None
-	assert asked == [1000.0, 1000.5, 1001.5, 1002.5]
-	assert fake_clock.slept == [0.5, 1, 1]
+	assert asked == [1000.0, 1001.0, 1002.0, 1002.5]
+	assert fake_clock.slept == [1, 1, 0.5]
 
 
 @pytest.mark.parametrize('stdin', ['missing', 'closed'])

@@ -125,8 +125,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   `youruser ALL=(root) NOPASSWD: /usr/bin/timeout 9 /bin/kill *` (it lets that user signal any process; a rule for `kill` does
   not match it, and one for `timeout` alone would run anything as root), or run `sudo -v` at that terminal before the stop
   (Ctrl-Z, `sudo -v`, `fg`). In `timeout 900 sh -c 'a & b'` the job `a` runs on: leave the inner `timeout` out and use `-t` (it
-  counts the seconds without output, not the whole run). Several Ctrl-C within a moment can leave some commands running: one is
-  enough. An `mcmd` that is root stops them all: `sudo "$(command -v mcmd)" ...`.
+  counts the seconds without output, not the whole run). Several Ctrl-C can leave commands running, of several hundred nearly
+  all: one is enough, also where it takes some seconds. An `mcmd` that is root stops them all: `sudo "$(command -v mcmd)" ...`.
 - Why: sudo sends the signal from inside the command's process group, which takes `Popen(process_group=)` (Python 3.11) and
   `timeout` (not on macOS). With `use_pty` the command runs in a session of its own, where only what sudo hands on arrives. The
   signal needs the same right of sudo as a command does, `timeout` gives itself a process group, and a further Ctrl-C cuts the
@@ -135,7 +135,17 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: the user, 2026-12-27: "Build it for 1.87 (Recommended)", of an option that read "That form alone, after a review of its
   own, security too. Two limits stay and are written down: Python before 3.11 and macOS, and a background job of a shell at a
   terminal where sudo runs with use_pty." The password, `timeout` and Ctrl-C cases: chief's decision C1729, 2026-12-28, not the user's
-  words.
+  words. The sentence on several Ctrl-C reworded in 1.88: chief's decision C1790, 2026-12-29.
+
+### A stop of very many commands under `--sudo` takes seconds longer
+- Kind: known limitation
+- What the operator sees: a stop of several hundred commands under `--sudo` / `use_sudo` takes seconds longer than a stop of a
+  few, and ends by itself. 300 commands on two cores of CentOS 7 (sudo 1.8.23), measured with 1.87: a Ctrl-C takes 5 s where sudo
+  refuses the signal and 9 to 11 s where it allows it, the end of the program 9 to 15 s. 1.86 took 3 s and 2 s, and all of them ran on.
+- Why: each command needs a sudo of its own to signal it. A form in which the first refusal spoke for the rest was built and taken
+  out before its release: a sudo that fails for a moment looked the same, and left every command running.
+- Revisit when: somebody stops hundreds of commands so, often.
+- Approved: 2026-12-29, chief's decision C1790 (not the user's words). The user did not ask for it. To undo: "the slow stop as a deferral".
 
 ### With `--shell -a`, a lone quote in a comment of the template keeps a later `{}` as it is
 - Kind: known limitation
@@ -214,7 +224,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   part of. Widened 2026-11-13: the user chose "Say it in the entry (Recommended)". Re-scoped 2026-11-14: the user chose
   "Terminal only (Recommended)"; the piped part went when a stdin that is not a terminal went back to Python's reader.
 
-### A stdin that is not a terminal can hold the countdown past its timeout
+### A stdin that is not a terminal can hold the prompt past its timeout
 - Kind: known limitation
 - What the operator sees: a stdin that is not a terminal (a pipe, a file, a device) is read through Python's `input()`
   once it has something, as in 1.64 and 1.65. A pipe that sent part of a line and stays open holds
@@ -229,22 +239,22 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits it.
 - Approved: 2026-11-14, the user chose "Terminal only (Recommended)".
 
-### A program that loaded readline has only the terminal's own editing at the countdown
+### A program that loaded readline has only the terminal's own editing at the prompt
 - Kind: known limitation
 - What the operator sees: in a program that loaded `readline` (it imported it, or created a `pdb.Pdb()`), the prompt of
   `input_with_timeout_and_countdown()` at a terminal has only the terminal's own editing (Backspace, Ctrl-U, Ctrl-W):
   `readline`'s arrow keys and history come in as text. `ab`, Left, `c`, Enter gives `'ab\x1b[Dc'` (1.65: `'acb'`). No cas
   tool loads `readline`.
 - Why: `readline` edits only inside `input()`, which has no timeout: in 1.65 a half-typed line or a Ctrl-D there held the
-  call past its end, against the user's pick that the default applies when the countdown ends. Python's `readline`
+  call past its end, against the user's pick that the default applies when the timeout runs out. Python's `readline`
   module has no read with a timeout.
 - Revisit when: someone hits it.
 - Approved: 2026-11-13, the user chose "Known limitation (Recommended)".
 
-### On Windows, a key pressed with no Enter holds the countdown
+### On Windows, a key pressed with no Enter holds the prompt
 - Kind: known limitation
 - What the operator sees: on Windows, a key pressed with no Enter at the prompt of `input_with_timeout_and_countdown()`
-  stops the countdown: the call waits past its timeout until Enter. A redirected stdin is not read there: only the
+  has the call wait past its timeout until Enter. A redirected stdin is not read there: only the
   console's keys are asked. The same in 1.64 and 1.65. Untested: there is no Windows host.
 - Why: the Windows path asks `msvcrt.kbhit()` and then reads the line with `input()`, which has no timeout. Reading
   the keys one at a time means a line editor of our own (the echo, Backspace, two-part special keys, Ctrl-C and

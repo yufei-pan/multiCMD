@@ -1,5 +1,6 @@
 '''pass_fds ( 1.59 ): a command inherits the descriptors it is given, at the same numbers, and no others.
 Each test runs with Popen(process_group=) ( 3.11+ ) and with the exec wrapper ( the launcher fixture ).'''
+import errno
 import os
 import sys
 
@@ -77,6 +78,28 @@ def test_a_command_reads_a_passed_descriptor(pipes, route):
 	else:
 		out = run_command('cat /dev/fd/%d | cat' % fd, quiet=True, shell=True, pass_fds=(fd,))
 	assert out == ['passed']
+
+
+@pytest.mark.parametrize('error', [errno.EBADF, errno.ESTALE], ids=['EBADF', 'ESTALE'])
+def test_an_open_descriptor_is_taken_whatever_its_file_system_says_of_it(pipes, monkeypatch, error):
+	# fstat() asks the file system, which can fail for a file that is open ( a FUSE or network mount ): up to 1.87 the command was
+	# then refused, "descriptor N is not open", and did not run
+	fd = pipes('passed')
+	real = os.fstat
+	def fstat(asked, *args, **kwargs):
+		if asked == fd:
+			raise OSError(error, os.strerror(error))
+		return real(asked, *args, **kwargs)
+	monkeypatch.setattr(os, 'fstat', fstat)
+	assert run_command(_cat(fd), quiet=True, pass_fds=(fd,)) == ['passed']
+
+
+def test_a_descriptor_that_is_not_open_is_refused_with_its_number():
+	r, w = os.pipe()
+	os.close(r)
+	os.close(w)
+	with pytest.raises(ValueError, match='descriptor %d is not open' % r):
+		multiCMD._check_pass_fds(r)
 
 
 def test_without_pass_fds_nothing_is_inherited(pipes):

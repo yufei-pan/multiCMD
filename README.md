@@ -149,8 +149,10 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 
 On Linux with Python 3.11 or newer a timeout, a stop, a Ctrl-C or the end of the program also ends a command under `--sudo` with
 its process group: where your signal does not reach it (on sudo 1.8.23, CentOS 7, none does), sudo sends it
-(`sudo -n timeout 9 /bin/kill ...`, a line in its log). What can still run on as root: a command where sudo wants a password for
-that or your rules do not allow it, one on macOS or on Python before 3.11, a shell's background job at a terminal where sudo runs with `use_pty`
+(`sudo -n timeout 9 /bin/kill ...`, a line in its log). A stop of several hundred commands takes seconds,
+as each needs a sudo of its own ([limitations](docs/limitations.md#a-stop-of-very-many-commands-under---sudo-takes-seconds-longer)).
+What can still run on as root: a command where sudo wants a password for that or your rules do not allow it, one on macOS or on
+Python before 3.11, a shell's background job at a terminal where sudo runs with `use_pty`
 ([limitations](docs/limitations.md#a-stop-may-not-reach-a-command-under---sudo)), and on sudo 1.9.9 (Ubuntu 22.04) every one that
 your own signal does not stop: nothing is sent through that sudo
 ([limitations](docs/limitations.md#on-sudo-199-a-password-sudos-refused-commands-count-as-failed-logins)). An `mcmd` that is root
@@ -588,8 +590,8 @@ class AsyncExecutor: # run_command(s), wait, join, stop, cleanup, get_results, g
 
 The module also bundles a few terminal/formatting helpers used internally and
 reusable on their own: `pretty_format_table`, `parseTable`, `print_progress_bar`,
-`format_bytes`, `get_terminal_size`, `input_with_timeout_and_countdown` (its prompt and countdown go to
-stderr), and `slugify`.
+`format_bytes`, `get_terminal_size`, `input_with_timeout_and_countdown` (its prompt goes to
+stderr, once: `Please enter your selection [60 s, until 14:03:20]: `), and `slugify`.
 A progress bar counts its blocks as one column each, so a terminal set to draw East Asian ambiguous-width
 characters wide wraps it ([docs/limitations.md](docs/limitations.md)).
 
@@ -614,6 +616,19 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 (`python3 test_watch_perf.py` with no arguments says how).
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
+
+## Upgrading to 1.88 from 1.87
+
+- Changed, library: `input_with_timeout_and_countdown()` draws its prompt once and says until when it waits:
+  `Please enter your selection [60 s, until 14:03:20]: ` (from a timeout of a day on, with the date). Up to 1.87 it drew the line
+  again each second with the seconds left (`[59s]: `), putting the cursor back onto what you were typing. A log of stderr now
+  holds the question once (1.87: once for each second); a program that waits for the text `[60s]: ` (`expect`) needs the new one.
+  The answers are the same. After a Ctrl-Z and `fg` it is not drawn again, as with the shell's `read -p`.
+- Fix: a stop under `--sudo` could, rarely, leave one of several hundred commands, most likely where a signal that came late, on a
+  very busy host, ended the sudo that was to send the SIGKILL: it is sent once more then.
+- Fix: with `pass_fds`, a command was refused with `descriptor N is not open`, and did not run, although the descriptor was open,
+  where its file system could not answer for it (a FUSE or network mount, a file removed meanwhile); a share that is gone could
+  hold the call up. Whether a descriptor is open is asked of the program itself now.
 
 ## Upgrading to 1.87 from 1.86
 
