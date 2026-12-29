@@ -149,8 +149,11 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 
 On Linux with Python 3.11 or newer a timeout, a stop, a Ctrl-C or the end of the program also ends a command under `--sudo` with
 its process group: where your signal does not reach it (on sudo 1.8.23, CentOS 7, none does), sudo sends it
-(`sudo -n timeout 9 /bin/kill ...`, a line in its log). What can still run on as root: a command where sudo wants a password for
-that or your rules do not allow it, one on macOS or on Python before 3.11, a shell's background job at a terminal where sudo runs with `use_pty`
+(`sudo -n timeout 9 /bin/kill ...`, a line in its log). Over 300 commands on two cores of
+CentOS 7 a Ctrl-C took 8 s so, and the end of the program 11 to 13 s. Where sudo refuses the first signal it is asked no more in
+that stop, which then took 2 to 3 s; commands that time out at different moments each ask anew. What can still run on as root: a
+command where sudo wants a password for that or your rules do not allow it, one on macOS or on Python before 3.11, a shell's
+background job at a terminal where sudo runs with `use_pty`
 ([limitations](docs/limitations.md#a-stop-may-not-reach-a-command-under---sudo)), and on sudo 1.9.9 (Ubuntu 22.04) every one that
 your own signal does not stop: nothing is sent through that sudo
 ([limitations](docs/limitations.md#on-sudo-199-a-password-sudos-refused-commands-count-as-failed-logins)). An `mcmd` that is root
@@ -622,6 +625,12 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
   `Please enter your selection [60s]: ` again each second, over what you were typing. A log of stderr has one line in place of one
   a second; a program that waits for the text `[60s]: ` (`expect`) needs the new one. The answers are the same. After a Ctrl-Z
   and `fg` it is not drawn again, as with the shell's `read -p`.
+- Fix: where sudo refuses to send a stop's signal to a command under `--sudo`, it is asked once for a Ctrl-C and no longer up to
+  six times for each command: 3.2 s for 300 commands on two cores of CentOS 7 (1.87: 5 s, 1.86: 3.1 s). With `Defaults
+  noninteractive_auth` that is one failed login, before one or more a command. Commands that time out at different moments still
+  ask once each.
+- Fix: where a signal that sudo sends comes late (a very busy host), one of several hundred commands could outlive the stop: the
+  SIGKILL is sent again to what is still there.
 
 ## Upgrading to 1.87 from 1.86
 

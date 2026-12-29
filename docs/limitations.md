@@ -305,8 +305,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   each refused one would be such a failed login: a shell's background job, and outside a terminal with `use_pty`
   a command that ignores SIGINT and SIGTERM, run on as root after a timeout, a stop or a Ctrl-C, as in 1.86, also
   where your rules would have let the signal through. A newer sudo with `Defaults noninteractive_auth` is asked,
-  and counts each refusal: with the remembered password run out, a Ctrl-C over 5 such commands locked the account
-  at `deny=4` (1.86: no failed login). The rule in "A stop may not reach a command under `--sudo`" prevents that.
+  and counts a refusal: with the remembered password run out, one failed login for a Ctrl-C, however many
+  such commands it stops, and up to one for each command that times out (1.87: one or more a command; 1.86: none).
+  The rule in "A stop may not reach a command under `--sudo`" prevents that.
 - Why: it is what `sudo -n` does on that version; plain sudo is the hang on a terminal, and `sudo -S` is counted
   on every version.
 - Revisit when: someone hits it.
