@@ -491,6 +491,66 @@ def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it
 
 
 @through_sudo
+def test_a_sudo_that_hangs_keeps_no_second_sigkill_from_the_other_commands(monkeypatch, tmp_path):
+	# one stop of two commands ( kill_all(), the end of a program ): the sudo of the first command's SIGKILL hangs, the other's is ended early
+	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ "$7" != "$(cat %s)" ] || exec sleep 30\n[ -e %s ] || { : > %s; exit 143; }\nkill -s KILL -- "$7"' % (
+		tmp_path / 'hangs', tmp_path / 'lost', tmp_path / 'lost'))
+	commands = _started(2)
+	(tmp_path / 'hangs').write_text('-%d' % commands[0][1])
+	try:
+		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
+		assert commands[1][0].poll() == -signal.SIGKILL
+		assert [line.split()[1] for line in log.read_text().splitlines() if line.startswith('-9 ')].count('-%d' % commands[0][1]) == 1
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+
+
+@through_sudo
+def test_a_command_whose_sudo_could_not_start_gets_the_second_sigkill_too(monkeypatch, tmp_path):
+	# few processes are left ( a limit on them ): the sudo of one command's SIGKILL does not start, and the other's `timeout` cannot start its kill
+	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ -e %s ] || { : > %s; exit 125; }\nkill -s KILL -- "$7"' % (tmp_path / 'lost', tmp_path / 'lost'))
+	commands = _started(2)
+	real, failed = subprocess.Popen, []
+	def popen(args, **kwargs):
+		if args[5] == '-9' and not failed:
+			failed.append(args)
+			raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+		return real(args, **kwargs)
+	monkeypatch.setattr(subprocess, 'Popen', popen)
+	try:
+		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
+		assert [proc.poll() for proc, _ in commands] == [-signal.SIGKILL] * 2
+		assert len([line for line in log.read_text().splitlines() if line.startswith('-9 ')]) == 3
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+
+
+@through_sudo
+def test_an_exit_that_is_cut_short_sends_the_second_sigkill_to_each_command(monkeypatch, tmp_path):
+	# the exit cut short: one command's sudo hangs, the other's is ended early
+	_sudo_that(monkeypatch, tmp_path, '[ "$7" != "$(cat %s)" ] || exec sleep 30\n[ -e %s ] || { : > %s; exit 143; }\nkill -s KILL -- "$7"' % (
+		tmp_path / 'hangs', tmp_path / 'lost', tmp_path / 'lost'))
+	commands = _started(2)
+	(tmp_path / 'hangs').write_text('-%d' % commands[0][1])
+	for proc, pgid in commands:
+		multiCMD._register(proc, pgid)
+	def interrupted():
+		raise KeyboardInterrupt
+	monkeypatch.setattr(multiCMD, '_kill_registered', interrupted)
+	try:
+		with pytest.raises(KeyboardInterrupt):
+			multiCMD._kill_running_at_exit()
+		assert commands[1][0].wait(10) == -signal.SIGKILL
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+		for proc, _ in commands:
+			multiCMD._unregister(proc)
+
+
+@through_sudo
 def test_a_sigkill_that_sudo_refuses_is_not_asked_for_again(monkeypatch, tmp_path):
 	# the second one is for a sudo that a signal ended: a refusal would be one more line in the log, and one more failed login
 	log = _sudo_that(monkeypatch, tmp_path, 'exit 1')
