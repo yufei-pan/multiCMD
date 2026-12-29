@@ -617,6 +617,11 @@ pytest -m "not slow"   # skip intentional sleep-heavy cases
 `scripts/realsudo.py` runs `--sudo` against real sudo (1.8.23, 1.9.5, 1.9.9, 1.9.16) in Docker, with pam_faillock on, and
 prints a table of what each version of `multiCMD.py` given to it did (`python3 scripts/realsudo.py` says how).
 
+## Upgrading to 1.89 from 1.88
+
+- Fix: in a stop of several commands under `--sudo` / `use_sudo` at once (`kill_all()`, the end of a program), one sudo that hung kept
+  the second SIGKILL from the other commands: one whose own sudo a late signal had ended ran on. Each command is looked at by itself now.
+
 ## Upgrading to 1.88 from 1.87
 
 - Changed, library: `input_with_timeout_and_countdown()` draws its prompt once and says until when it waits:

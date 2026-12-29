@@ -7,7 +7,7 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 	except Exception:
 		try:_STARTS_MAY_WAIT=not os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc')
 		except(AttributeError,OSError,ValueError):pass
-version='1.88'
+version='1.89'
 __version__=version
 COMMIT_DATE='2026-12-29'
 __running_threads={}
@@ -537,14 +537,14 @@ def _send(proc,pgid,sig):
 def _send_all(commands,sig):
 	asks=[command for command in commands if _send(*command,sig)]
 	if sig==signal.SIGKILL:_wait_all(asks,.1,True)
-	sudos,until=[],time.monotonic()+5
+	asked,sudos,until=[],[],time.monotonic()+5
 	for(proc,pgid)in asks:
 		while proc.poll()is None or _group_alive(proc,pgid):
-			try:sudos.append((subprocess.Popen([SUDO_PATH,'-n','timeout','9','/bin/kill','-%d'%sig,'--','-%d'%pgid],process_group=pgid,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL),None))
+			try:sudos.append((subprocess.Popen([SUDO_PATH,'-n','timeout','9','/bin/kill','-%d'%sig,'--','-%d'%pgid],process_group=pgid,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL),None));asked.append((proc,pgid))
 			except OSError as e:
 				if e.errno in _OUT_OF_DESCRIPTORS and time.monotonic()<until:time.sleep(.05);continue
 			break
-	_wait_all(sudos,5);return[sudo.returncode for(sudo,_)in sudos]
+	_wait_all(sudos,5);return[(command,sudo.poll())for(command,(sudo,_))in zip(asked,sudos)]
 def _still_there(proc,pgid):return proc.poll()is None or _group_alive(proc,pgid)
 def _group_alive(proc,pgid):
 	if pgid is None:return proc.poll()is None
@@ -582,8 +582,7 @@ def _kill_commands(commands,first_signal,quiet=False):
 			if not _wait_all(commands,1):_give_up_on(commands,quiet)
 		for(proc,_)in commands:_unregister(proc)
 		return
-	_send_all(commands,first_signal);time.sleep(.01);_send_all(commands,signal.SIGTERM);_send_all(commands,signal.SIGCONT);_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)];codes=_send_all(leftovers,signal.SIGKILL)
-	if None not in codes and any(code not in(1,-signal.SIGKILL)for code in codes):_send_all([command for command in leftovers if _still_there(*command)],signal.SIGKILL)
+	_send_all(commands,first_signal);time.sleep(.01);_send_all(commands,signal.SIGTERM);_send_all(commands,signal.SIGCONT);_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)];_send_all([command for(command,code)in _send_all(leftovers,signal.SIGKILL)if code not in(None,1,-signal.SIGKILL)and _still_there(*command)],signal.SIGKILL)
 	if not _wait_all(leftovers,1):_give_up_on(leftovers,quiet)
 	for(proc,_)in commands:_unregister(proc)
 def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.copy().items());_kill_commands(commands,signal.SIGTERM if sig is None else sig)
@@ -597,7 +596,7 @@ def _kill_running_at_exit():
 		commands=_killed_at_exit()
 		try:
 			if _IS_POSIX:
-				if None not in _send_all(commands,signal.SIGKILL):_send_all([command for command in commands if _still_there(*command)],signal.SIGKILL)
+				if all(code is not None for(_,code)in _send_all(commands,signal.SIGKILL)):_send_all([command for command in commands if _still_there(*command)],signal.SIGKILL)
 			else:
 				for(proc,_)in commands:
 					if proc.poll()is None:
