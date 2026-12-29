@@ -325,7 +325,7 @@ def test_countdown_at_the_end_of_stdin_asks_again_each_second_and_runs_out(pipe_
 	os.close(pipe_stdin)
 	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: True))
 	assert input_with_timeout_and_countdown(3, "Answer") is None
-	assert fake_clock.waited == [3, 2, 1, 0]
+	assert fake_clock.waited == [1, 1, 1, 0]
 	assert fake_clock.slept == [1, 1, 1]
 	assert fake_clock.now == 1003.0
 	assert capsys.readouterr().err == "Answer [3 s, until 14:02:23]: "
@@ -355,8 +355,8 @@ def test_countdown_takes_an_answer_typed_in_its_last_second(pipe_stdin, fake_clo
 	os.write(pipe_stdin, b" n \n")
 	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: clock.now >= 1003.0))
 	assert input_with_timeout_and_countdown(3, "Answer") == "n"
-	# nothing wakes it before: what is drawn does not change
-	assert fake_clock.waited == [3, 0] and fake_clock.slept == []
+	# a second at a time ( see the stop and continue below ), with nothing written meanwhile
+	assert fake_clock.waited == [1, 1, 1, 0] and fake_clock.slept == []
 
 
 def test_countdown_returns_at_its_end_when_stdin_ends_inside_a_second(pipe_stdin, fake_clock, monkeypatch):
@@ -380,9 +380,10 @@ def test_the_prompt_is_drawn_once_and_says_until_when_it_waits(pipe_stdin, fake_
 	# up to 1.87 it was drawn again each second with the seconds left, over what was being typed. By the clock: it returns when the
 	# timeout has run out, a float's too ( 1.65: TypeError )
 	os.write(pipe_stdin, b"yes\n")
-	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: clock.now >= 1000.0 + timeout or clock.now > 1e6))
+	# ( the answer of a long one comes after 100 s: the prompt is what is looked at )
+	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: clock.now >= 1000.0 + min(timeout, 100)))
 	assert input_with_timeout_and_countdown(timeout, "Answer") == "yes"
-	assert fake_clock.now == 1000.0 + min(timeout, 86400 * 12)
+	assert fake_clock.now == 1000.0 + min(timeout, 100)
 	assert capsys.readouterr().err == "Answer [%s]: " % shown
 
 
@@ -874,6 +875,38 @@ def test_countdown_at_a_terminal_stopped_across_its_end_takes_the_line_typed_mea
 	with monkeypatch.context() as guarded:
 		no_line_reads(guarded, sys.stdin)
 		assert input_with_timeout_and_countdown(2, "Answer") == "yes"
+
+
+@posix_only
+def test_countdown_at_a_terminal_stopped_past_its_end_returns_soon_after_it_goes_on(tmp_path):
+	# Ctrl-Z, and `fg` once the time that the prompt names is up. Linux's select() goes on with what was left of its wait at the stop:
+	# a wait to the end returned that much after `fg`, and still took an answer ( hpcp's "Apply anyway?" )
+	import pty
+	import signal
+	master, slave = pty.openpty()
+	# a mark as each wait begins: the stop comes after the time it waits for has been computed
+	noted = ("import select\n"
+		"real = select.select\n"
+		"def noted(r, w, x, timeout=None):\n"
+		"\tif timeout:\n\t\tos.write(2, b'waiting ')\n"
+		"\treturn real(r, w, x, timeout)\n"
+		"select.select = noted\n")
+	after = []
+	def feed(proc):
+		read_until(proc.stderr.fileno(), b"waiting ")
+		proc.send_signal(signal.SIGSTOP)
+		# ( past the timeout of 8 s, and longer on a slow machine )
+		time.sleep(9)
+		proc.send_signal(signal.SIGCONT)
+		continued = time.monotonic()
+		proc.wait(30)
+		after.append(time.monotonic() - continued)
+	try:
+		status, out, err = ask(tmp_path, before=noted, stdin=slave, timeout=8, feed=feed)
+	finally:
+		os.close(slave)
+		os.close(master)
+	assert status == 0 and out.split()[:2] == ["GOT", "None"] and after[0] < 5, (status, out, err, after)
 
 
 @posix_only

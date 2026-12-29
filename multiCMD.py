@@ -4315,9 +4315,9 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		except Exception:
 			# not a terminal, one that is gone, or no termios
 			pass
-	day = 86400
 	try:
-		until = time.strftime(', until %Y-%m-%d %H:%M:%S' if timeout >= day else ', until %H:%M:%S', time.localtime(time.time() + timeout))
+		# ( from a day on, the date too )
+		until = time.strftime(', until %Y-%m-%d %H:%M:%S' if timeout >= 86400 else ', until %H:%M:%S', time.localtime(time.time() + timeout))
 	except (OverflowError, ValueError, OSError):
 		# ( no date is that far off: a timeout of sys.maxsize )
 		until = ''
@@ -4337,8 +4337,9 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 				# the console is asked once a second
 				if not no_stdin and msvcrt.kbhit():
 					return input().strip()
-			# ( until the end, and asked once more then. A day at a time: macOS's select() takes no more than 10^8 s )
-			elif fd is not None and select.select([fd], [], [], min(max(remaining, 0), day))[0]:
+			# ( a second at a time, and once more at the end. After Ctrl-Z and `fg` Linux's select() goes on with what was left of its wait at the
+			# stop, not less the time stopped: a wait to the end would take answers that long after the time the prompt names )
+			elif fd is not None and select.select([fd], [], [], min(max(remaining, 0), 1))[0]:
 				if not tty:
 					return input().strip()
 				data = os.read(fd, 4096 if canon else 1)
