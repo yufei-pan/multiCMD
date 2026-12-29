@@ -1966,6 +1966,19 @@ def _send_all(commands, sig):
 	# which is in the same group, before it has sent it )
 	return _wait_all(sudos, 5)
 
+def _send_sigkill(commands):
+	'''
+	SIGKILL to each of the commands ( internal ), and once more to what is still there: a signal sent before it that comes late can end
+	the sudo that sends this one, in the same group. Not where a sudo of the first is still there after its wait: it hangs, and so
+	would the next, or it has its kill still to send
+	'''
+	if _send_all(commands, signal.SIGKILL):
+		_send_all([command for command in commands if _still_there(*command)], signal.SIGKILL)
+
+def _still_there(proc, pgid):
+	'''Whether anybody is left of a command ( internal ). poll() first: it reaps the command, and a zombie alone is nobody'''
+	return proc.poll() is None or _group_alive(proc, pgid)
+
 def _group_alive(proc, pgid):
 	'''
 	Whether anything in a command's process group is still running ( internal )
@@ -2067,7 +2080,7 @@ def _kill_commands(commands, first_signal, quiet=False):
 	_send_all(commands, signal.SIGCONT)
 	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
-	_send_all(leftovers, signal.SIGKILL)
+	_send_sigkill(leftovers)
 	if not _wait_all(leftovers, 1):
 		_give_up_on(leftovers, quiet)
 	for proc, _ in commands:
@@ -2149,10 +2162,7 @@ def _kill_running_at_exit():
 		commands = _killed_at_exit()
 		try:
 			if _IS_POSIX:
-				# ( once more to what is still there: a signal of the stop that this one cut short can end the sudo that sends it, in the same group.
-				# Not where a sudo of the first is still there after its wait: it hangs, and so would the next, or it has its kill still to send )
-				if _send_all(commands, signal.SIGKILL):
-					_send_all([(proc, pgid) for proc, pgid in commands if proc.poll() is None or _group_alive(proc, pgid)], signal.SIGKILL)
+				_send_sigkill(commands)
 			else:
 				for proc, _ in commands:
 					if proc.poll() is None:

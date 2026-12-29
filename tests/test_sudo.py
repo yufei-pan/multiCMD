@@ -441,6 +441,54 @@ def test_a_stop_that_finds_no_descriptor_for_its_sudo_tries_again_for_a_while(su
 		proc.wait()
 
 
+def _started(count):
+	'''Commands as `use_sudo` starts them, for a stop: ( Popen, process group id ) pairs'''
+	commands = [multiCMD._spawn_process(['sleep', '30'], subprocess.PIPE, subprocess.DEVNULL) for _ in range(count)]
+	for proc, _ in commands:
+		proc._multicmd_task = _sudo_task()
+	return commands
+
+
+def _end(commands, killpg=os.killpg):
+	for proc, pgid in commands:
+		try:
+			killpg(pgid, signal.SIGKILL)
+		except ProcessLookupError:
+			pass
+		proc.wait()
+		proc.stdout.close()
+
+
+def _sudo_that(monkeypatch, tmp_path, script):
+	'''A sudo that runs script for each kill it is asked for, noted in the log it returns; no signal of ours reaches a command'''
+	log, sudo = tmp_path / 'sudo.log', tmp_path / 'sudo'
+	sudo.write_text('#!/bin/sh\necho "$5 $7" >> %s\n%s\n' % (log, script))
+	sudo.chmod(0o755)
+	real = os.killpg
+	def killpg(pgid, sig):
+		real(pgid, 0)
+		if sig:
+			_refused()
+	monkeypatch.setattr(os, 'killpg', killpg)
+	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(sudo))
+	return log
+
+
+@through_sudo
+def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it(monkeypatch, tmp_path):
+	# a SIGTERM's sudo that took longer than its 5 s, on a busy host, signals its group then, and the SIGKILL's sudo is in it: one command of
+	# 300 was left
+	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ -e %s ] || { : > %s; kill -15 $$; }\nkill -s KILL -- "$7"' % ((tmp_path / 'lost',) * 2))
+	commands = _started(1)
+	try:
+		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
+		assert commands[0][0].poll() == -signal.SIGKILL
+		assert [line.split()[0] for line in log.read_text().splitlines()] == ['-2', '-15', '-18', '-9', '-9']
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+
+
 @through_sudo
 def test_a_stop_looks_again_before_each_try_for_its_sudo(sudo_log, monkeypatch):
 	# the command ends while no descriptor is free: what is left of it is a process not yet reaped, which holds the group but is nobody
