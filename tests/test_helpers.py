@@ -331,6 +331,17 @@ def test_countdown_at_the_end_of_stdin_asks_again_each_second_and_runs_out(pipe_
 	assert capsys.readouterr().err == "Answer [3 s, until 14:02:23]: "
 
 
+def test_the_prompt_names_its_end_from_when_it_is_written(pipe_stdin, fake_clock, monkeypatch, capsys):
+	# the question in stdout's buffer goes out first, and that can wait for who reads it
+	def read_late():
+		fake_clock.now += 6
+	monkeypatch.setattr(multiCMD._display, "flush", read_late)
+	monkeypatch.setattr(select, "select", fake_select(fake_clock, lambda clock: False))
+	assert input_with_timeout_and_countdown(3, "Answer") is None
+	assert fake_clock.now == 1009.0
+	assert capsys.readouterr().err == "Answer [3 s, until 14:02:29]: "
+
+
 def test_countdown_at_the_end_of_stdin_lets_a_ctrl_c_abort_it(pipe_stdin, fake_clock, monkeypatch):
 	os.close(pipe_stdin)
 	def interrupted(seconds):

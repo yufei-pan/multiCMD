@@ -52,7 +52,7 @@ if sys.version_info < (3, 14) and sys.platform.startswith('linux'):
 #%% global vars
 version = '1.88'
 __version__ = version
-COMMIT_DATE = '2026-12-28'
+COMMIT_DATE = '2026-12-29'
 # fire-and-forget threads (run_commands with wait_for_return=False) that join_threads() waits on. multiCMD takes no
 # lock for it: each update is one dict operation and each snapshot one dict.copy(), as for _live_procs below ( a dict used
 # as an ordered set ). A finished one is found by its own done flag ( see _reap_done )
@@ -2073,9 +2073,9 @@ def _kill_commands(commands, first_signal, quiet=False):
 	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
 	codes = _send_all(leftovers, signal.SIGKILL)
-	# ( a signal sent before it that comes late can end the sudo that sends the SIGKILL, in the same group: once more then. Not after a refusal,
-	# which would be a refusal more, nor where a sudo hangs: so would the next )
-	if None not in codes and any(code < 0 and code != -signal.SIGKILL for code in codes):
+	# ( a signal sent before it that comes late can end the sudo that sends the SIGKILL, in the same group, or its `timeout` ( 143 ): once more
+	# then. Not after a refusal ( 1 ), which would be a refusal more, nor where a sudo hangs: so would the next )
+	if None not in codes and any(code not in (1, -signal.SIGKILL) for code in codes):
 		_send_all([command for command in leftovers if _still_there(*command)], signal.SIGKILL)
 	if not _wait_all(leftovers, 1):
 		_give_up_on(leftovers, quiet)
@@ -4316,15 +4316,16 @@ def input_with_timeout_and_countdown(timeout, prompt='Please enter your selectio
 		except Exception:
 			# not a terminal, one that is gone, or no termios
 			pass
+	# the question the caller printed goes out first. Before the clock is read: it can wait for stdout's reader ( a pager )
+	_display.flush()
 	try:
 		# ( from a day on, the date too )
 		until = time.strftime(', until %Y-%m-%d %H:%M:%S' if timeout >= 86400 else ', until %H:%M:%S', time.localtime(time.time() + timeout))
 	except (OverflowError, ValueError, OSError):
 		# ( no date is that far off: a timeout of sys.maxsize )
 		until = ''
-	# the question the caller printed goes out first; the prompt is for the person at the terminal, not for stdout's reader: it goes
-	# to stderr, as read -p's and rm -i's do. Once: drawn again, it would put the cursor back onto what is being typed
-	_display.flush()
+	# the prompt is for the person at the terminal, not for stdout's reader: it goes to stderr, as read -p's and rm -i's do. Once: drawn
+	# again, it would put the cursor back onto what is being typed
 	_write_error(f"{prompt} [{math.ceil(timeout)} s{until}]: ", end='')
 	# ( the wait is by the clock that nobody sets )
 	deadline = time.monotonic() + timeout

@@ -475,10 +475,11 @@ def _sudo_that(monkeypatch, tmp_path, script):
 
 
 @through_sudo
-def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it(monkeypatch, tmp_path):
+@pytest.mark.parametrize('cut', ['kill -15 $$', 'exit 143'], ids=['sudo', 'its timeout'])
+def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it(monkeypatch, tmp_path, cut):
 	# a SIGTERM's sudo that took longer than its 5 s, on a busy host, signals its group then, and the SIGKILL's sudo is in it: one command of
 	# 300 was left
-	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ -e %s ] || { : > %s; kill -15 $$; }\nkill -s KILL -- "$7"' % ((tmp_path / 'lost',) * 2))
+	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ -e %s ] || { : > %s; %s; }\nkill -s KILL -- "$7"' % (tmp_path / 'lost', tmp_path / 'lost', cut))
 	commands = _started(1)
 	try:
 		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)

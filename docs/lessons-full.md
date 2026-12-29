@@ -288,7 +288,7 @@
 - Lesson: a refused signal is an answer, not "already gone". What was started with another's rights is stopped with the same rights. A stop that has to start something needs what the running commands hold.
 
 ## 2026-12-28 multiCMD: a prompt with a timeout is drawn once, with the time it ends
-- Changed: `input_with_timeout_and_countdown()` writes its prompt once, `Please enter your selection [60 s, until 14:03:20]: `, from a timeout of a day on with the date. Up to 1.87 it wrote `Please enter your selection [60s]: ` and then, after a carriage return, the same line with the seconds left, each second. It still wakes once a second, writing nothing: a `select()` that Ctrl-Z stops goes on after `fg` with what was left of its wait, so one that waited until the end would end that long after the time it names. What the call returns is unchanged.
+- Changed: `input_with_timeout_and_countdown()` writes its prompt once, `Please enter your selection [60 s, until 14:03:20]: `, from a timeout of a day on with the date. Up to 1.87 it wrote `Please enter your selection [60s]: ` and then, after a carriage return, the same line with the seconds left, each second. It still wakes once a second, writing nothing: a `select()` that Ctrl-Z stops goes on after `fg` with what was left of its wait, so a wait to the end would run past the time it names by as long as it was stopped. What the call returns is unchanged.
 - Why we had to change: each redraw put the cursor back to where the answer begins, so the next letter of a long answer landed on its first one. The answer was read right, but the person saw another. And a log of stderr held the question once for each second.
 - Original design was wrong because: it drew over a line that somebody else writes on: from the prompt's end on, the line is the terminal's echo of what is typed, and the program cannot know how far that has come.
 - Not taken: the count kept, with the terminal's own codes that save and restore the cursor. Built for 1.86 and taken out before its release: it failed with a prompt of several lines, on a terminal without these codes (`TERM=dumb`), and in a program whose stderr shows control characters as text.
@@ -302,7 +302,7 @@
 - Lesson: an answer that one call got holds for the next one only if a refusal can be told from a failure. Where they look alike, ask each time and pay for it in time.
 
 ## 2026-12-29 multiCMD: whether a descriptor is open is asked of the process's table, not of its file system
-- Changed: `pass_fds` checks each descriptor with `fcntl(fd, F_GETFD)`, no longer with `os.fstat(fd)`. What is refused stays the same: a number under which the process has nothing open.
+- Changed: `pass_fds` checks each descriptor with `fcntl(fd, F_GETFD)`, no longer with `os.fstat(fd)`. Still refused: a number under which the process has nothing open.
 - Why we had to change: on a FUSE or network mount `fstat()` can fail for a file that is open (one removed meanwhile), or wait on a share that is gone: the command was refused, `descriptor N is not open`, and nothing of it ran.
 - Original design was wrong because: it asked the file system what only the process's own table says, and took the file system's error for the answer.
 - Lesson: ask the table that knows, not a file system behind it.

@@ -149,9 +149,8 @@ run, or one `run_commands` call: the one from `sudo -v`), and sudo 1.9.9 counts 
 
 On Linux with Python 3.11 or newer a timeout, a stop, a Ctrl-C or the end of the program also ends a command under `--sudo` with
 its process group: where your signal does not reach it (on sudo 1.8.23, CentOS 7, none does), sudo sends it
-(`sudo -n timeout 9 /bin/kill ...`, a line in its log). A stop of very many commands takes a while, as each needs a sudo of its
-own: 300 on two cores of CentOS 7 hold a Ctrl-C for 5 s where sudo refuses and 9 to 11 s where it allows, and the end of the
-program for 9 to 12 s ([limitations](docs/limitations.md#a-stop-of-very-many-commands-under---sudo-takes-seconds-longer)).
+(`sudo -n timeout 9 /bin/kill ...`, a line in its log). A stop of several hundred commands takes seconds,
+as each needs a sudo of its own ([limitations](docs/limitations.md#a-stop-of-very-many-commands-under---sudo-takes-seconds-longer)).
 What can still run on as root: a command where sudo wants a password for that or your rules do not allow it, one on macOS or on
 Python before 3.11, a shell's background job at a terminal where sudo runs with `use_pty`
 ([limitations](docs/limitations.md#a-stop-may-not-reach-a-command-under---sudo)), and on sudo 1.9.9 (Ubuntu 22.04) every one that
