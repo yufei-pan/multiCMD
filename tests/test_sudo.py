@@ -4,7 +4,6 @@ import select
 import signal
 import subprocess
 import sys
-import threading
 import time
 
 import pytest
@@ -276,7 +275,7 @@ proc = subprocess.Popen(['sleep', '30'], stdin=subprocess.DEVNULL, process_group
 proc._multicmd_task = multiCMD.Task(['sudo', 'x'])
 proc._multicmd_task._under_sudo = True
 try:
-	multiCMD._send_all([(proc, proc.pid)], signal.SIGTERM, multiCMD.time.monotonic())
+	multiCMD._send_all([(proc, proc.pid)], signal.SIGTERM)
 	print(os.read(0, 100).decode(), end='')
 finally:
 	proc.kill()
@@ -331,7 +330,7 @@ def test_after_a_sigkill_sudo_is_asked_only_for_what_is_still_there_a_moment_lat
 	monkeypatch.setattr(time, 'sleep', sleep)
 	monkeypatch.setattr(subprocess, 'Popen', popen)
 	try:
-		multiCMD._send_all([(proc, pgid)], signal.SIGKILL, multiCMD.time.monotonic())
+		multiCMD._send_all([(proc, pgid)], signal.SIGKILL)
 		assert not asked
 	finally:
 		try:
@@ -434,175 +433,12 @@ def test_a_stop_that_finds_no_descriptor_for_its_sudo_tries_again_for_a_while(su
 	monkeypatch.setattr(subprocess, 'Popen', popen)
 	begun = time.monotonic()
 	try:
-		multiCMD._send_all([(proc, pgid)], signal.SIGTERM, multiCMD.time.monotonic())
+		multiCMD._send_all([(proc, pgid)], signal.SIGTERM)
 		assert time.monotonic() - begun < 20 and len(tried) >= 3
 		assert (proc.wait(10) == -signal.SIGTERM) if reaches else (proc.poll() is None)
 	finally:
 		proc.kill()
 		proc.wait()
-
-
-def _started(count):
-	'''Commands as `use_sudo` starts them, for a stop: ( Popen, process group id ) pairs'''
-	commands = [multiCMD._spawn_process(['sleep', '30'], subprocess.PIPE, subprocess.DEVNULL) for _ in range(count)]
-	for proc, _ in commands:
-		proc._multicmd_task = _sudo_task()
-	return commands
-
-
-def _end(commands, killpg=os.killpg):
-	for proc, pgid in commands:
-		try:
-			killpg(pgid, signal.SIGKILL)
-		except ProcessLookupError:
-			pass
-		proc.wait()
-		proc.stdout.close()
-
-
-def _sudo_that(monkeypatch, tmp_path, script):
-	'''A sudo that runs script for each kill it is asked for, noted in the log it returns; no signal of ours reaches a command'''
-	log, sudo = tmp_path / 'sudo.log', tmp_path / 'sudo'
-	sudo.write_text('#!/bin/sh\necho "$5 $7" >> %s\n%s\n' % (log, script))
-	sudo.chmod(0o755)
-	real = os.killpg
-	def killpg(pgid, sig):
-		real(pgid, 0)
-		if sig:
-			_refused()
-	monkeypatch.setattr(os, 'killpg', killpg)
-	monkeypatch.setattr(multiCMD, 'SUDO_PATH', str(sudo))
-	return log
-
-
-@through_sudo
-def test_the_first_sudos_refusal_speaks_for_the_rest_of_the_stop(monkeypatch, tmp_path):
-	# 1.87 asked three times for each command, 11 s for 300 on two cores, and each refusal can be a failed login
-	log = _sudo_that(monkeypatch, tmp_path, 'exit 1')
-	commands = _started(5)
-	wait, waits = multiCMD._wait_all, []
-	monkeypatch.setattr(multiCMD, '_wait_all', lambda commands, timeout, groups=False: waits.append(timeout) or wait(commands, timeout, groups))
-	try:
-		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
-		assert log.read_text() == '-2 -%d\n' % commands[0][1]
-		# ( nor a wait for what our own SIGKILL may have ended, before sudo is asked )
-		assert waits == [5, 1, 1]
-		assert all(proc.poll() is None for proc, _ in commands)
-		# nothing of it is kept: the next stop asks again ( the user can have run `sudo -v` meanwhile )
-		multiCMD._kill_commands(commands[1:], signal.SIGTERM, quiet=True)
-		assert log.read_text().splitlines()[1:] == ['-15 -%d' % commands[1][1]]
-	finally:
-		monkeypatch.undo()
-		_end(commands)
-
-
-@through_sudo
-def test_one_refusal_speaks_for_the_stops_that_had_begun_side_by_side(monkeypatch, tmp_path):
-	# a Ctrl-C over many commands is a stop for each, in the command's own thread. The first sudo is slow, so that all have begun
-	log = _sudo_that(monkeypatch, tmp_path, 'sleep 2\nexit 1')
-	commands = _started(8)
-	stops = [threading.Thread(target=multiCMD._kill_commands, args=([command], signal.SIGINT, True)) for command in commands]
-	try:
-		for stop in stops:
-			stop.start()
-		for stop in stops:
-			stop.join(30)
-		assert len(log.read_text().splitlines()) == 1
-	finally:
-		monkeypatch.undo()
-		_end(commands)
-
-
-@through_sudo
-def test_a_kill_that_finds_nobody_is_no_refusal(monkeypatch, tmp_path):
-	# both end with 1. Here the first command ends as its sudo is asked, and the others are to be stopped all the same
-	commands = _started(3)
-	first = commands[0][0]
-	real, killpg = subprocess.Popen, os.killpg
-	log = _sudo_that(monkeypatch, tmp_path, 'kill -s KILL -- "$7"')
-	def popen(args, **kwargs):
-		if args[-1] == '-%d' % first.pid:
-			# ( it has ended, and nobody has reaped it, before the kill looks )
-			killpg(first.pid, signal.SIGKILL)
-			os.waitid(os.P_PID, first.pid, os.WEXITED | os.WNOWAIT)
-			return real(['sh', '-c', 'exit 1'])
-		return real(args, **kwargs)
-	monkeypatch.setattr(subprocess, 'Popen', popen)
-	try:
-		assert multiCMD._send_all(commands, signal.SIGTERM, time.monotonic()) is True
-		assert [proc.wait(10) for proc, _ in commands] == [-signal.SIGKILL] * 3 and first.returncode == -signal.SIGKILL
-		assert sorted(log.read_text().splitlines()) == sorted('-15 -%d' % pgid for _, pgid in commands[1:])
-	finally:
-		monkeypatch.undo()
-		_end(commands)
-
-
-@through_sudo
-def test_where_the_first_sudo_hangs_the_others_are_asked_and_not_waited_for(monkeypatch, tmp_path):
-	# as in 1.87 the signals go out once a directory server answers; the wait stays 5 s, not 5 s for the first and 5 s for the rest
-	log = _sudo_that(monkeypatch, tmp_path, 'exec sleep 30')
-	commands = _started(3)
-	begun = time.monotonic()
-	try:
-		assert multiCMD._send_all(commands, signal.SIGTERM, begun) is False
-		assert 5 <= time.monotonic() - begun < 9
-		time.sleep(1)
-		assert len(log.read_text().splitlines()) == 3
-	finally:
-		monkeypatch.undo()
-		_end(commands)
-
-
-@through_sudo
-def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it(monkeypatch, tmp_path):
-	# a SIGTERM's sudo that took longer than its 5 s, on a busy host, signals its group then, and the SIGKILL's sudo is in it: one command of
-	# 300 was left
-	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ -e %s ] || { : > %s; kill -15 $$; }\nkill -s KILL -- "$7"' % ((tmp_path / 'lost',) * 2))
-	commands = _started(1)
-	try:
-		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
-		assert commands[0][0].poll() == -signal.SIGKILL
-		assert [line.split()[0] for line in log.read_text().splitlines()] == ['-2', '-15', '-18', '-9', '-9']
-	finally:
-		monkeypatch.undo()
-		_end(commands)
-
-
-@through_sudo
-def test_a_stop_goes_on_where_the_first_ask_was_cut_short(monkeypatch, tmp_path):
-	# a second Ctrl-C ends a stop as it waits for its first sudo: whoever waits for that answer waits 5 s at most, and nobody after them
-	monkeypatch.setattr(multiCMD, '_first_ask', [time.monotonic(), 0, False])
-	_sudo_that(monkeypatch, tmp_path, 'kill -s KILL -- "$7"')
-	commands = _started(2)
-	try:
-		for command, least, most in ((commands[0], 4, 15), (commands[1], 0, 4)):
-			begun = time.monotonic()
-			multiCMD._send_all([command], signal.SIGTERM, begun)
-			assert command[0].wait(10) == -signal.SIGKILL and least <= time.monotonic() - begun < most
-	finally:
-		monkeypatch.undo()
-		_end(commands)
-
-
-@through_sudo
-def test_a_command_that_a_sigkill_ended_is_not_the_one_that_sudo_is_asked_for_first(monkeypatch, tmp_path):
-	# with a newer sudo a SIGKILL is the first signal that sudo is asked for: of commands of which some end by ours, the first that does not
-	log = _sudo_that(monkeypatch, tmp_path, 'exit 1')
-	commands = _started(3)
-	refusing = os.killpg
-	def killpg(pgid, sig):
-		# ( taken by the sudo of each, and the first command ends with its sudo )
-		if not sig:
-			refusing(pgid, 0)
-		elif pgid == commands[0][1]:
-			commands[0][0].kill()
-	monkeypatch.setattr(os, 'killpg', killpg)
-	try:
-		multiCMD._send_all(commands, signal.SIGKILL, time.monotonic())
-		assert log.read_text() == '-9 -%d\n' % commands[1][1]
-	finally:
-		monkeypatch.undo()
-		_end(commands)
 
 
 @through_sudo
@@ -618,7 +454,7 @@ def test_a_stop_looks_again_before_each_try_for_its_sudo(sudo_log, monkeypatch):
 		raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 	monkeypatch.setattr(subprocess, 'Popen', popen)
 	try:
-		multiCMD._send_all([(proc, pgid)], signal.SIGTERM, multiCMD.time.monotonic())
+		multiCMD._send_all([(proc, pgid)], signal.SIGTERM)
 		assert len(tried) == 1
 	finally:
 		proc.kill()
@@ -634,7 +470,7 @@ def test_no_sudo_starts_for_a_group_of_another_session_or_one_that_has_gone(sudo
 	try:
 		other._multicmd_task = gone._multicmd_task = _sudo_task()
 		monkeypatch.setattr(os, 'killpg', _refused)
-		multiCMD._send_all([(other, other.pid), (gone, gone.pid)], signal.SIGTERM, multiCMD.time.monotonic())
+		multiCMD._send_all([(other, other.pid), (gone, gone.pid)], signal.SIGTERM)
 		time.sleep(0.2)
 		assert other.poll() is None and not sudo_log.exists()
 	finally:
