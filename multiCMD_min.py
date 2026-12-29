@@ -9,7 +9,7 @@ if sys.version_info<(3,14)and sys.platform.startswith('linux'):
 		except(AttributeError,OSError,ValueError):pass
 version='1.88'
 __version__=version
-COMMIT_DATE='2026-12-28'
+COMMIT_DATE='2026-12-29'
 __running_threads={}
 _JOIN_MAY_HANG=sys.version_info<(3,9,8)or sys.version_info[:3]==(3,10,0)
 _BRACKET_RX=re.compile('\\[([^\\]]+)\\]')
@@ -583,7 +583,7 @@ def _kill_commands(commands,first_signal,quiet=False):
 		for(proc,_)in commands:_unregister(proc)
 		return
 	_send_all(commands,first_signal);time.sleep(.01);_send_all(commands,signal.SIGTERM);_send_all(commands,signal.SIGCONT);_wait_all(commands,1,True);leftovers=[(proc,pgid)for(proc,pgid)in commands if _group_alive(proc,pgid)];codes=_send_all(leftovers,signal.SIGKILL)
-	if None not in codes and any(code<0 and code!=-signal.SIGKILL for code in codes):_send_all([command for command in leftovers if _still_there(*command)],signal.SIGKILL)
+	if None not in codes and any(code not in(1,-signal.SIGKILL)for code in codes):_send_all([command for command in leftovers if _still_there(*command)],signal.SIGKILL)
 	if not _wait_all(leftovers,1):_give_up_on(leftovers,quiet)
 	for(proc,_)in commands:_unregister(proc)
 def kill_all(sig=None):commands=list(_live_procs.copy().items())+list(_draining.copy().items());_kill_commands(commands,signal.SIGTERM if sig is None else sig)
@@ -1272,9 +1272,10 @@ def input_with_timeout_and_countdown(timeout,prompt='Please enter your selection
 	if fd is not None:
 		try:import termios;canon=bool(termios.tcgetattr(fd)[3]&termios.ICANON);tty=True
 		except Exception:pass
+	_display.flush()
 	try:until=time.strftime(', until %Y-%m-%d %H:%M:%S'if timeout>=86400 else', until %H:%M:%S',time.localtime(time.time()+timeout))
 	except(OverflowError,ValueError,OSError):until=''
-	_display.flush();_write_error(f"{prompt} [{math.ceil(timeout)} s{until}]: ",end='');deadline=time.monotonic()+timeout;typed=bytearray()
+	_write_error(f"{prompt} [{math.ceil(timeout)} s{until}]: ",end='');deadline=time.monotonic()+timeout;typed=bytearray()
 	while True:
 		remaining=deadline-time.monotonic();ended=fd is None
 		try:
