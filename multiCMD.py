@@ -2073,9 +2073,9 @@ def _kill_commands(commands, first_signal, quiet=False):
 	_wait_all(commands, 1, True)
 	leftovers = [(proc, pgid) for proc, pgid in commands if _group_alive(proc, pgid)]
 	codes = _send_all(leftovers, signal.SIGKILL)
-	# ( a signal sent before it that comes late can end the sudo that sends the SIGKILL, in the same group, or its `timeout` ( 143 ), and with no
-	# process free some do not start: once more then. Not after refusals alone ( 1 ), which would be as many more, nor where a command's own sudo
-	# hangs: so would the next )
+	# ( a signal sent before it that comes late can end the sudo that sends the SIGKILL, in the same group, or its `timeout` ( 143 ): once more
+	# then, also to a command whose sudo did not start ( no process was free ). Not after refusals alone ( 1 ), which would be as many more, nor
+	# where a command's own sudo hangs: so would the next )
 	if any(code not in (None, 1, -signal.SIGKILL) for code in codes.values()):
 		_send_all([command for command in leftovers if codes.get(command, 0) is not None and _still_there(*command)], signal.SIGKILL)
 	if not _wait_all(leftovers, 1):
