@@ -483,7 +483,7 @@ def test_a_sigkill_goes_out_again_where_its_sudo_was_ended_before_it_had_sent_it
 	try:
 		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
 		assert commands[0][0].poll() == -signal.SIGKILL
-		assert [line.split()[0] for line in log.read_text().splitlines()] == ['-2', '-15', '-18', '-9', '-9']
+		assert [line.split()[0] for line in log.read_text().splitlines()] == ['-2', '-15', '-%d' % signal.SIGCONT, '-9', '-9']
 	finally:
 		monkeypatch.undo()
 		_end(commands)
