@@ -507,6 +507,27 @@ def test_a_sudo_that_hangs_keeps_no_second_sigkill_from_the_other_commands(monke
 
 
 @through_sudo
+def test_a_command_whose_sudo_could_not_start_gets_the_second_sigkill_too(monkeypatch, tmp_path):
+	# few processes are left ( a limit on them ): the sudo of one command's SIGKILL does not start, and the other's `timeout` cannot start its kill
+	log = _sudo_that(monkeypatch, tmp_path, '[ "$5" = -9 ] || exit 0\n[ -e %s ] || { : > %s; exit 125; }\nkill -s KILL -- "$7"' % (tmp_path / 'lost', tmp_path / 'lost'))
+	commands = _started(2)
+	real, failed = subprocess.Popen, []
+	def popen(args, **kwargs):
+		if args[5] == '-9' and not failed:
+			failed.append(args)
+			raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+		return real(args, **kwargs)
+	monkeypatch.setattr(subprocess, 'Popen', popen)
+	try:
+		multiCMD._kill_commands(commands, signal.SIGINT, quiet=True)
+		assert [proc.poll() for proc, _ in commands] == [-signal.SIGKILL] * 2
+		assert len([line for line in log.read_text().splitlines() if line.startswith('-9 ')]) == 3
+	finally:
+		monkeypatch.undo()
+		_end(commands)
+
+
+@through_sudo
 def test_a_sigkill_that_sudo_refuses_is_not_asked_for_again(monkeypatch, tmp_path):
 	# the second one is for a sudo that a signal ended: a refusal would be one more line in the log, and one more failed login
 	log = _sudo_that(monkeypatch, tmp_path, 'exit 1')

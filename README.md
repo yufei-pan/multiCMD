@@ -620,7 +620,7 @@ prints a table of what each version of `multiCMD.py` given to it did (`python3 s
 ## Upgrading to 1.89 from 1.88
 
 - Fix: in a stop of several commands under `--sudo` / `use_sudo` at once (`kill_all()`, the end of a program), one sudo that hung kept
-  the second SIGKILL from the other commands: one whose own sudo a late signal had ended ran on. Each command is looked at by itself now.
+  the second SIGKILL from the other commands: one whose own sudo a late signal had ended ran on. Now only the command whose own sudo hangs gets no second one.
 
 ## Upgrading to 1.88 from 1.87
 
